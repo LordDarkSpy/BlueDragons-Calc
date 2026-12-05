@@ -42,7 +42,6 @@
   let totalAtual = 0;
   let totalSucesso = 0;
   const quantidades = {};
-  const brutos = {}; // serviços: valor bruto pago, por produto
 
   // ---------------------------------------------------------------- sessão (Discord)
 
@@ -271,14 +270,14 @@
   }
 
   function selecionados() {
-    return produtos.filter((p) => (p.servico ? (brutos[p.id] || 0) > 0 : (quantidades[p.id] || 0) > 0));
+    return produtos.filter((p) => (quantidades[p.id] || 0) > 0);
   }
 
   // Serviço: bruto − % da máquina; do que sobra, − % da organização; o restante volta ao cliente
   // (mesma conta e arredondamento do banco, que recalcula ao registrar).
   const arred = (v) => Math.round(v * 100) / 100;
-  function contaServico(produto) {
-    const bruto = brutos[produto.id] || 0;
+  function contaServico(produto, qtd = quantidades[produto.id] || 0) {
+    const bruto = arred(qtd * Number(produto.valor_bruto || 0));
     const maquina = arred(bruto * Number(produto.taxa_maquina || 0) / 100);
     const organizacao = arred((bruto - maquina) * Number(produto.taxa_organizacao || 0) / 100);
     return { bruto, organizacao, cliente: arred(bruto - maquina - organizacao) };
@@ -295,7 +294,7 @@
       return `<li><span>${icone} ${esc(produto.nome)} x${quantidades[produto.id]}</span><span>${formatarValor(valorItem(produto))}</span></li>`;
     }
     const c = contaServico(produto);
-    return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)}</span><span>${formatarValor(c.organizacao)}</span>
+    return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)} x${quantidades[produto.id]}</span><span>${formatarValor(c.organizacao)}</span>
       <small>Bruto ${formatarValor(c.bruto)} · Organização ${formatarValor(c.organizacao)} · <strong>Devolver ao cliente ${formatarValor(c.cliente)}</strong></small></li>`;
   }
 
@@ -325,20 +324,16 @@
   function atualizarLinha(produto) {
     const linha = $(`linha-${produto.id}`);
     if (!linha) return;
-    if (produto.servico) {
-      const c = contaServico(produto);
-      const input = linha.querySelector('input');
-      if (document.activeElement !== input) input.value = c.bruto || '';
-      linha.querySelector('.servico-organizacao').textContent = formatarValor(c.organizacao);
-      linha.querySelector('.servico-cliente').textContent = formatarValor(c.cliente);
-      linha.querySelector('.item-subtotal').textContent = formatarValor(c.organizacao);
-      linha.classList.toggle('selecionado', c.bruto > 0);
-      return;
-    }
     const qtd = quantidades[produto.id] || 0;
     linha.querySelector('input').value = qtd;
-    linha.querySelector('.item-preco').textContent = `${formatarValor(precoAtual(produto))} / unidade`;
-    linha.querySelector('.item-subtotal').textContent = formatarValor(precoAtual(produto) * qtd);
+    if (produto.servico) {
+      // por unidade: bruto, parte da organização e quanto devolver ao cliente
+      const un = contaServico(produto, 1);
+      linha.querySelector('.item-preco').innerHTML = `Bruto <strong>${formatarValor(un.bruto)}</strong> / unidade · Organização <strong>${formatarValor(un.organizacao)}</strong> · Devolver ao cliente <strong class="servico-cliente">${formatarValor(un.cliente)}</strong>`;
+    } else {
+      linha.querySelector('.item-preco').textContent = `${formatarValor(precoAtual(produto))} / unidade`;
+    }
+    linha.querySelector('.item-subtotal').textContent = formatarValor(valorItem(produto));
     linha.classList.toggle('selecionado', qtd > 0);
   }
 
@@ -346,35 +341,6 @@
     quantidades[produto.id] = Math.max(0, Math.min(99999, qtd || 0));
     atualizarLinha(produto);
     atualizarResumo();
-  }
-
-  function definirBruto(produto, valor) {
-    brutos[produto.id] = Math.max(0, Math.min(999999999, Number.isFinite(valor) ? arred(valor) : 0));
-    atualizarLinha(produto);
-    atualizarResumo();
-  }
-
-  // Serviço: em vez da quantidade, o valor bruto pago; mostra o valor da organização e o do cliente.
-  function linhaServico(produto, linha) {
-    linha.classList.add('item-servico');
-    linha.innerHTML = `
-      ${produto.serve_para
-        ? `<button type="button" class="item-icone tem-dica" data-dica aria-label="Para que serve: ${esc(produto.nome)}" aria-expanded="false">${BD.iconeProduto(produto)}<span class="balao-dica" role="tooltip"><strong>Serve para:</strong> ${esc(produto.serve_para)}</span></button>`
-        : `<span class="item-icone" aria-hidden="true">${BD.iconeProduto(produto)}</span>`}
-      <div>
-        <p class="item-nome">${esc(produto.nome)}</p>
-        <p class="item-preco">Organização: <strong class="servico-organizacao"></strong> · Devolver ao cliente: <strong class="servico-cliente"></strong></p>
-      </div>
-      <label class="item-bruto">
-        <span>Valor bruto pago</span>
-        <input type="number" min="0" step="any" inputmode="decimal" placeholder="0" aria-label="Valor bruto pago em ${esc(produto.nome)}">
-      </label>
-      <div class="item-subtotal"></div>`;
-    els.listaItens.appendChild(linha);
-    const input = linha.querySelector('input');
-    input.addEventListener('input', () => definirBruto(produto, parseFloat(input.value)));
-    input.addEventListener('focus', () => input.select());
-    atualizarLinha(produto);
   }
 
   function renderizarItens() {
@@ -387,7 +353,6 @@
     let categoriaAtual = null;
     produtos.forEach((produto) => {
       quantidades[produto.id] = 0;
-      brutos[produto.id] = 0;
       const categoria = produto.categoria || 'Geral';
       if (categorias.size > 1 && categoria !== categoriaAtual) {
         categoriaAtual = categoria;
@@ -400,7 +365,7 @@
       const linha = document.createElement('div');
       linha.className = 'item-linha';
       linha.id = `linha-${produto.id}`;
-      if (produto.servico) return linhaServico(produto, linha);
+      if (produto.servico) linha.classList.add('item-servico');
       linha.innerHTML = `
         ${produto.serve_para
           ? `<button type="button" class="item-icone tem-dica" data-dica aria-label="Para que serve: ${esc(produto.nome)}" aria-expanded="false">${BD.iconeProduto(produto)}<span class="balao-dica" role="tooltip"><strong>Serve para:</strong> ${esc(produto.serve_para)}</span></button>`
@@ -439,7 +404,7 @@
   }
 
   function limparTudo() {
-    produtos.forEach((p) => { quantidades[p.id] = 0; brutos[p.id] = 0; atualizarLinha(p); });
+    produtos.forEach((p) => { quantidades[p.id] = 0; atualizarLinha(p); });
     els.observacao.value = '';
     els.cliente.value = '';
     atualizarResumo();
@@ -516,9 +481,7 @@
   $('confirmar-ok').addEventListener('click', async () => {
     const botao = $('confirmar-ok');
     if (botao.disabled) return;
-    const itens = selecionados().map((p) => (p.servico
-      ? { produto_id: p.id, quantidade: 1, valor_bruto: brutos[p.id] }
-      : { produto_id: p.id, quantidade: quantidades[p.id] }));
+    const itens = selecionados().map((p) => ({ produto_id: p.id, quantidade: quantidades[p.id] }));
     const parceriaNome = comParceria ? els.selectParceria.selectedOptions[0].textContent : '';
     botao.disabled = true;
     botao.textContent = '⏳ Registrando…';
@@ -581,7 +544,7 @@
 
   async function carregarCatalogo() {
     const [resProdutos, resParcerias] = await Promise.all([
-      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, servico, taxa_maquina, taxa_organizacao').eq('ativo', true).order('ordem').order('nome'),
+      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, servico, valor_bruto, taxa_maquina, taxa_organizacao').eq('ativo', true).order('ordem').order('nome'),
       db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
     ]);
     if (resProdutos.error) {

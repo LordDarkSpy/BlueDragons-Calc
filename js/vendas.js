@@ -70,7 +70,7 @@
   async function carregarBase() {
     const [filtros, prod, cfg] = await Promise.all([
       db.rpc('vendas_filtros'),
-      db.from('produtos').select('id, nome, icone, imagem, ativo, preco_com_parceria, preco_sem_parceria, servico, taxa_maquina, taxa_organizacao'),
+      db.from('produtos').select('id, nome, icone, imagem, ativo, preco_com_parceria, preco_sem_parceria, servico, valor_bruto, taxa_maquina, taxa_organizacao'),
       db.from('configuracoes').select('moeda, percentual_comissao').eq('id', 1).maybeSingle(),
     ]);
     if (cfg.data && cfg.data.moeda) BD.moeda = cfg.data.moeda;
@@ -98,7 +98,7 @@
   // Serviço vendido: valor bruto, parte da organização e quanto voltou ao cliente.
   function textoServico(i) {
     if (i.valor_bruto == null) return '';
-    return `— bruto ${formatarValor(i.valor_bruto)} · organização ${formatarValor(i.subtotal)} · cliente ${formatarValor(i.valor_cliente)}`;
+    return `x${i.quantidade} — bruto ${formatarValor(i.valor_bruto)} · organização ${formatarValor(i.subtotal)} · cliente ${formatarValor(i.valor_cliente)}`;
   }
 
   // ---------------------------------------------------------------- lista
@@ -185,11 +185,10 @@
     const linhas = v.venda_itens.map((i) => {
       const p = produtos.find((x) => x.id === i.produto_id);
       if (!p || !p.ativo) { fora.push(i.produto_nome); return `<li>${BD.iconeProduto(produtoDoItem(i), 'chip-img')} ${esc(i.produto_nome)} x${i.quantidade} — <span class="status erro">fora da calculadora</span></li>`; }
-      if (!!p.servico !== (i.valor_bruto != null)) { fora.push(i.produto_nome); return `<li>${BD.iconeProduto(p, 'chip-img')} ${esc(i.produto_nome)} — <span class="status erro">mudou entre produto e serviço</span></li>`; }
       let sub;
       if (p.servico) {
-        // mesmo valor bruto, com os percentuais atuais do serviço
-        const bruto = Number(i.valor_bruto);
+        // mesma quantidade, com o valor bruto e os percentuais atuais do serviço
+        const bruto = Math.round(i.quantidade * Number(p.valor_bruto) * 100) / 100;
         const maquina = Math.round(bruto * Number(p.taxa_maquina)) / 100;
         sub = Math.round((bruto - maquina) * Number(p.taxa_organizacao)) / 100;
         comissao += Math.round(sub * percentualComissao * 100) / 100;
@@ -199,7 +198,7 @@
       }
       total += sub;
       const mudou = Math.abs(sub - Number(i.subtotal)) > 0.004;
-      return `<li>${BD.iconeProduto(p, 'chip-img')} ${esc(p.nome)} ${p.servico ? '— bruto ' + formatarValor(i.valor_bruto) : 'x' + i.quantidade} — ${mudou ? `<s>${formatarValor(i.subtotal)}</s> → ` : ''}<strong>${formatarValor(sub)}</strong></li>`;
+      return `<li>${BD.iconeProduto(p, 'chip-img')} ${esc(p.nome)} x${i.quantidade} — ${mudou ? `<s>${formatarValor(i.subtotal)}</s> → ` : ''}<strong>${formatarValor(sub)}</strong></li>`;
     });
     const totalMudou = !fora.length && Math.abs(total - Number(v.total)) > 0.004;
     $('refazer-resumo').innerHTML = `

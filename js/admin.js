@@ -1415,7 +1415,7 @@
           <td class="coluna-descricao">${p.serve_para ? esc(p.serve_para) : '<span class="dica">—</span>'}</td>
           <td>${esc(p.categoria)}</td>
           ${p.servico
-            ? `<td class="num" colspan="2">Máquina ${pct(p.taxa_maquina)} · Organização ${pct(p.taxa_organizacao)}</td>`
+            ? `<td class="num" colspan="2">Bruto ${formatarValor(p.valor_bruto)} / un. · Máquina ${pct(p.taxa_maquina)} · Organização ${pct(p.taxa_organizacao)}</td>`
             : `<td class="num">${formatarValor(p.preco_com_parceria)}</td>
           <td class="num">${formatarValor(p.preco_sem_parceria)}</td>`}
           <td class="dica">${esc(textoCraft(p.craft)) || '—'}</td>
@@ -1439,11 +1439,13 @@
         dica: 'Clique para ver as que já existem, ou digite uma nova.' },
       { nome: 'preco_sem_parceria', rotulo: 'Preço pista', tipo: 'number', min: 0, valor: p.preco_sem_parceria },
       { nome: 'preco_com_parceria', rotulo: 'Preço parceria', tipo: 'number', min: 0, valor: p.preco_com_parceria },
+      { nome: 'valor_bruto', rotulo: 'Valor bruto (por unidade)', tipo: 'number', min: 0, passo: 'any', valor: p.valor_bruto,
+        dica: 'Valor bruto pago pelo cliente em cada unidade do serviço.' },
       { nome: 'taxa_maquina', rotulo: 'Percentual da máquina (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_maquina,
         dica: 'Descontado do valor bruto pago.' },
       { nome: 'taxa_organizacao', rotulo: 'Percentual da organização (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_organizacao,
         dica: 'Descontado do que sobra depois da máquina. O restante é pago ao cliente.' },
-      { nome: 'servico_info', tipo: 'html', html: '<p id="servico-info" class="dica">🧾 <strong>Serviço:</strong> na calculadora, o vendedor informa o valor bruto pago e vê o valor da organização e o valor a devolver ao cliente (os percentuais não aparecem lá; se precisar, escreva na descrição). Conta: bruto − % da máquina; do resultado, − % da organização; o restante é do cliente. O valor da venda (e a base da comissão) é a parte da organização.</p>' },
+      { nome: 'servico_info', tipo: 'html', html: '<p id="servico-info" class="dica">🧾 <strong>Serviço:</strong> conta por unidade: valor bruto − % da máquina; do resultado, − % da organização; o restante é devolvido ao cliente. Na calculadora, o vendedor escolhe a quantidade e vê o bruto, o valor da organização e o valor do cliente (os percentuais não aparecem lá; se precisar, escreva na descrição). O valor da venda (e a base da comissão) é a parte da organização.</p>' },
       { nome: 'ordem', rotulo: 'Ordem na lista', tipo: 'number', valor: p.ordem, dica: 'Menor aparece primeiro.' },
       { nome: 'craft', rotulo: 'Craft: materiais usados por unidade', tipo: 'craft', valor: p.craft, sugestoes: materiaisConhecidos(),
         dica: 'Ex.: 1 Ferro, 1 Plástico, 1 Vidro. Escolha um material da lista ou digite um novo.' },
@@ -1455,9 +1457,11 @@
       const categoria = val.categoria.replace(/\s+/g, ' ').trim();
       const catIgual = categoriasConhecidas().find((x) => semAcento(x) === semAcento(categoria));
       const servico = categoriaServico(categoria);
-      let com = 0, sem = 0, maquina = null, organizacao = null;
+      let com = 0, sem = 0, bruto = null, maquina = null, organizacao = null;
       if (servico) {
-        if (val.taxa_maquina === '' || val.taxa_organizacao === '') throw new Error('Informe o percentual da máquina e o da organização.');
+        if (val.valor_bruto === '' || val.taxa_maquina === '' || val.taxa_organizacao === '') throw new Error('Informe o valor bruto, o percentual da máquina e o da organização.');
+        bruto = Number(val.valor_bruto);
+        if (!(bruto > 0)) throw new Error('O valor bruto deve ser maior que zero.');
         maquina = Number(val.taxa_maquina);
         organizacao = Number(val.taxa_organizacao);
         if (!(maquina >= 0 && maquina < 100)) throw new Error('O percentual da máquina deve ser de 0 a menos de 100.');
@@ -1471,7 +1475,7 @@
       const dados = {
         icone: val.icone || '📦', imagem: val.imagem || null, nome: val.nome, categoria: catIgual || categoria || 'Geral',
         preco_com_parceria: com, preco_sem_parceria: sem,
-        taxa_maquina: maquina, taxa_organizacao: organizacao,
+        valor_bruto: bruto, taxa_maquina: maquina, taxa_organizacao: organizacao,
         craft: servico ? [] : val.craft,
         serve_para: val.serve_para || null,
         ordem: parseInt(val.ordem, 10) || 0, ativo: val.ativo,
@@ -1487,7 +1491,7 @@
     const ajustarServico = () => {
       const servico = categoriaServico($('campo-categoria').value);
       ['preco_sem_parceria', 'preco_com_parceria', 'craft'].forEach((n) => { bloco(n).hidden = servico; });
-      ['taxa_maquina', 'taxa_organizacao'].forEach((n) => { bloco(n).hidden = !servico; });
+      ['valor_bruto', 'taxa_maquina', 'taxa_organizacao'].forEach((n) => { bloco(n).hidden = !servico; });
       if (infoServico) infoServico.hidden = !servico;
     };
     $('campo-categoria').addEventListener('input', ajustarServico);
