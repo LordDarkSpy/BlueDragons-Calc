@@ -276,6 +276,15 @@
     return BD.moeda + n.toLocaleString('pt-BR', { minimumFractionDigits: centavos ? 2 : 0, maximumFractionDigits: 2 });
   }
 
+  // Quantidade com separador de milhar (999.999.999).
+  const qtdTexto = (n) => Number(n || 0).toLocaleString('pt-BR');
+
+  // Valor grande no total: fonte menor para caber no quadro.
+  function valorTotal(el, v) {
+    el.textContent = formatarValor(v);
+    el.classList.toggle('valor-longo', el.textContent.length > 13);
+  }
+
   function selecionados() {
     return produtos.filter((p) => (quantidades[p.id] || 0) > 0);
   }
@@ -298,10 +307,10 @@
   // Linha do item no resumo e na confirmação.
   function linhaResumo(produto, icone) {
     if (!produto.servico) {
-      return `<li><span>${icone} ${esc(produto.nome)} x${quantidades[produto.id]}</span><span>${formatarValor(valorItem(produto))}</span></li>`;
+      return `<li><span>${icone} ${esc(produto.nome)} x${qtdTexto(quantidades[produto.id])}</span><span>${formatarValor(valorItem(produto))}</span></li>`;
     }
     const c = contaServico(produto);
-    return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)} x${quantidades[produto.id]}</span><span>${formatarValor(c.organizacao)}</span>
+    return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)} x${qtdTexto(quantidades[produto.id])}</span><span>${formatarValor(c.organizacao)}</span>
       <small>Bruto ${formatarValor(c.bruto)} · Organização ${formatarValor(c.organizacao)} · <strong>Devolver ao cliente ${formatarValor(c.cliente)}</strong></small></li>`;
   }
 
@@ -322,17 +331,20 @@
       : '<li class="resumo-vazio">Nenhum item selecionado</li>';
 
     totalAtual = lista.reduce((soma, p) => soma + valorItem(p), 0);
-    els.total.textContent = formatarValor(totalAtual);
+    valorTotal(els.total, totalAtual);
     const cliente = totalCliente();
     $('total-cliente').hidden = !lista.some((p) => p.servico);
-    $('total-cliente-valor').textContent = formatarValor(cliente);
+    valorTotal($('total-cliente-valor'), cliente);
   }
 
   function atualizarLinha(produto) {
     const linha = $(`linha-${produto.id}`);
     if (!linha) return;
     const qtd = quantidades[produto.id] || 0;
-    linha.querySelector('input').value = qtd;
+    // Enquanto a pessoa digita, o campo fica como está; fora dele, mostra com separador de milhar.
+    const input = linha.querySelector('.item-qtd input');
+    if (document.activeElement !== input) input.value = qtdTexto(qtd);
+    input.style.width = `${Math.max(4, input.value.length) + 2}ch`;
     // Serviço: valor bruto por unidade e, à direita, quantidade × bruto (organização e cliente ficam no resumo).
     const unidade = produto.servico ? Number(produto.valor_bruto || 0) : precoAtual(produto);
     linha.querySelector('.item-preco').textContent = `${valorUnidade(unidade)}/und.`;
@@ -341,7 +353,7 @@
   }
 
   function definirQuantidade(produto, qtd) {
-    quantidades[produto.id] = Math.max(0, Math.min(99999, qtd || 0));
+    quantidades[produto.id] = Math.max(0, Math.min(999999999, qtd || 0));
     atualizarLinha(produto);
     atualizarResumo();
   }
@@ -381,7 +393,7 @@
           <button type="button" class="passo-grande" data-passo="-10" aria-label="Diminuir 10">-10</button>
           <button type="button" class="passo-grande" data-passo="-5" aria-label="Diminuir 5">-5</button>
           <button type="button" data-passo="-1" aria-label="Diminuir 1">−</button>
-          <input type="number" min="0" value="0" inputmode="numeric" aria-label="Quantidade de ${esc(produto.nome)}">
+          <input type="text" value="0" inputmode="numeric" maxlength="11" autocomplete="off" aria-label="Quantidade de ${esc(produto.nome)}">
           <button type="button" data-passo="1" aria-label="Aumentar 1">+</button>
           <button type="button" class="passo-grande" data-passo="5" aria-label="Aumentar 5">+5</button>
           <button type="button" class="passo-grande" data-passo="10" aria-label="Aumentar 10">+10</button>
@@ -393,7 +405,8 @@
         botao.addEventListener('click', () => definirQuantidade(produto, (quantidades[produto.id] || 0) + Number(botao.dataset.passo)));
       });
       const input = linha.querySelector('input');
-      input.addEventListener('input', () => definirQuantidade(produto, parseInt(input.value, 10)));
+      input.addEventListener('input', () => definirQuantidade(produto, parseInt(input.value.replace(/D/g, ''), 10)));
+      input.addEventListener('blur', () => atualizarLinha(produto));
       input.addEventListener('focus', () => input.select());
       atualizarLinha(produto);
     });
@@ -454,9 +467,9 @@
     $('confirmar-tipo').textContent = comParceria ? '🤝 Parceria' : '🛣️ Pista';
     $('confirmar-cliente').textContent = cliente || '— (não informado)';
     $('confirmar-itens').innerHTML = selecionados().map((p) => linhaResumo(p, BD.iconeProduto(p, 'chip-img'))).join('');
-    $('confirmar-total').textContent = formatarValor(totalAtual);
+    valorTotal($('confirmar-total'), totalAtual);
     $('confirmar-cliente-total').hidden = !selecionados().some((p) => p.servico);
-    $('confirmar-cliente-valor').textContent = formatarValor(totalCliente());
+    valorTotal($('confirmar-cliente-valor'), totalCliente());
     const obs = els.observacao.value.trim();
     $('confirmar-observacao').hidden = !obs;
     $('confirmar-observacao').textContent = obs ? '📝 ' + obs : '';
@@ -505,10 +518,10 @@
     }
 
     totalSucesso = Number(data.total);
-    $('confirmar-total').textContent = formatarValor(totalSucesso);
+    valorTotal($('confirmar-total'), totalSucesso);
     els.sucessoDetalhe.textContent = `Venda #${data.numero} · ${comParceria ? 'Parceria — ' + parceriaNome : 'Pista'} · sua comissão ${formatarValor(data.comissao)}`
       + (data.pago_cliente != null ? ` · devolver ao cliente ${formatarValor(data.pago_cliente)}` : '');
-    $('confirmar-cliente-valor').textContent = formatarValor(data.pago_cliente || 0);
+    valorTotal($('confirmar-cliente-valor'), data.pago_cliente || 0);
     els.sucessoCopiar.textContent = '📋 Copiar valor';
     limparTudo();
     atualizarMinhaSemana();

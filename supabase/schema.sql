@@ -433,6 +433,14 @@ alter table public.venda_itens add column if not exists taxa_organizacao numeric
 alter table public.venda_itens add column if not exists valor_maquina numeric(12, 2);
 alter table public.venda_itens add column if not exists valor_cliente numeric(12, 2);
 
+-- Quantidades de até 999.999.999 por item: os valores das vendas cabem até R$ 99 trilhões.
+alter table public.vendas alter column total type numeric(16, 2), alter column comissao type numeric(16, 2);
+alter table public.venda_itens
+  alter column preco_unitario type numeric(16, 2), alter column subtotal type numeric(16, 2),
+  alter column comissao type numeric(16, 2), alter column valor_bruto type numeric(16, 2),
+  alter column valor_maquina type numeric(16, 2), alter column valor_cliente type numeric(16, 2);
+alter table public.pagamentos alter column valor type numeric(16, 2);
+
 -- A categoria é de serviços? ("Serviços", "Servicos", "serviço"…)
 create or replace function public._categoria_servico(p_categoria text)
 returns boolean
@@ -1395,8 +1403,8 @@ declare
   v_pct numeric := coalesce((select percentual_comissao from public.configuracoes where id = 1), 0.15);
   v_id uuid;
   v_numero bigint;
-  v_total numeric(12, 2);
-  v_comissao numeric(12, 2);
+  v_total numeric(16, 2);
+  v_comissao numeric(16, 2);
   v_linhas jsonb;
   v_esperados int;
 begin
@@ -1416,6 +1424,10 @@ begin
     raise exception 'Lista de itens inválida.';
   end if;
 
+  if exists (select 1 from jsonb_to_recordset(p_itens) as i (quantidade bigint) where i.quantidade > 999999999) then
+    raise exception 'A quantidade máxima por item é 999.999.999.';
+  end if;
+
   -- Serviço: quantidade × valor bruto do cadastro; a conta (máquina, organização, cliente) é feita sobre o bruto total.
   select coalesce(jsonb_agg(x), '[]'::jsonb),
          coalesce(sum(x.subtotal), 0),
@@ -1432,7 +1444,7 @@ begin
            case when p.servico then q.quantidade * p.valor_bruto end as valor_bruto,
            p.taxa_maquina, p.taxa_organizacao, s.valor_maquina, s.valor_cliente
     from (select i.produto_id, sum(i.quantidade)::int as quantidade
-          from jsonb_to_recordset(p_itens) as i (produto_id uuid, quantidade int)
+          from jsonb_to_recordset(p_itens) as i (produto_id uuid, quantidade bigint)
           where i.quantidade > 0 group by i.produto_id) q
     join public.produtos p on p.id = q.produto_id and p.ativo
     left join lateral public._calculo_servico(q.quantidade * p.valor_bruto, p.taxa_maquina, p.taxa_organizacao) s on p.servico
@@ -1460,7 +1472,7 @@ begin
   insert into public.venda_itens (venda_id, produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, comissao, craft,
                                   valor_bruto, taxa_maquina, taxa_organizacao, valor_maquina, valor_cliente)
   select v_id, l.produto_id, l.nome, l.icone, l.quantidade, l.preco, l.subtotal, l.comissao,
-         coalesce((select jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::int * l.quantidade))
+         coalesce((select jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::bigint * l.quantidade))
                    from jsonb_array_elements(coalesce(l.craft_un, '[]'::jsonb)) e), '[]'::jsonb),
          l.valor_bruto, l.taxa_maquina, l.taxa_organizacao, l.valor_maquina, l.valor_cliente
   from jsonb_to_recordset(v_linhas) as l (produto_id uuid, nome text, icone text, quantidade int, preco numeric,
@@ -1942,8 +1954,8 @@ declare
   v_pct numeric := coalesce((select percentual_comissao from public.configuracoes where id = 1), 0.15);
   v_parceria public.parcerias;
   v_fora text;
-  v_total numeric(12, 2);
-  v_comissao numeric(12, 2);
+  v_total numeric(16, 2);
+  v_comissao numeric(16, 2);
 begin
   if not public.tem_permissao('cancelar_venda') then raise exception 'Você não tem permissão para refazer vendas.'; end if;
   select * into v from public.vendas where id = p_id for update;
@@ -1977,7 +1989,7 @@ begin
                                   valor_bruto, taxa_maquina, taxa_organizacao, valor_maquina, valor_cliente)
   select v_id, p.id, p.nome, p.icone, i.quantidade, x.preco, case when p.servico then s.valor_organizacao else i.quantidade * x.preco end,
          case when p.servico then round(s.valor_organizacao * v_pct, 2) else round(i.quantidade * p.preco_com_parceria * v_pct, 2) end,
-         coalesce((select jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::int * i.quantidade))
+         coalesce((select jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::bigint * i.quantidade))
                    from jsonb_array_elements(coalesce(p.craft, '[]'::jsonb)) e), '[]'::jsonb),
          case when p.servico then i.quantidade * p.valor_bruto end, p.taxa_maquina, p.taxa_organizacao, s.valor_maquina, s.valor_cliente
   from public.venda_itens i
@@ -2207,7 +2219,7 @@ as $$
     select i.produto_nome, m.material, m.quantidade
     from public.venda_itens i join v on v.id = i.venda_id
     cross join lateral (
-      select e->>'material' as material, (e->>'quantidade')::int as quantidade from jsonb_array_elements(i.craft) e
+      select e->>'material' as material, (e->>'quantidade')::bigint as quantidade from jsonb_array_elements(i.craft) e
       union all select 'Placa', i.craft_placa where i.craft_placa > 0
       union all select coalesce(i.material_nome, 'Material'), i.craft_material where i.craft_material > 0
     ) m
