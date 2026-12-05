@@ -436,6 +436,11 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .resumo-total strong { font-size: 1.6rem; color: var(--ciano); text-shadow: 0 0 12px rgba(47, 224, 255, 0.4); }
 
 /* Serviços: valor bruto pago, parte da organização e quanto devolver ao cliente */
+.confirmar-servico { margin: 6px 0 4px; padding: 8px 10px; border: 1px dashed var(--borda); border-radius: 8px; }
+.resumo-copiar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 0; font-size: 0.95rem; }
+.resumo-copiar strong { margin-left: auto; white-space: nowrap; font-size: 1.1rem; color: var(--azul-claro); }
+.resumo-copiar-cliente strong { color: var(--verde); }
+.resumo-copiar strong.valor-longo { font-size: 0.95rem; }
 .resumo-cliente { display: flex; justify-content: space-between; align-items: baseline; margin: 2px 0 4px; font-size: 0.95rem; }
 .resumo-cliente strong { font-size: 1.2rem; color: var(--verde); }
 .resumo-lista li.resumo-servico { flex-wrap: wrap; }

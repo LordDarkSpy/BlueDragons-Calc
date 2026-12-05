@@ -41,6 +41,7 @@
   let comParceria = false;
   let totalAtual = 0;
   let totalSucesso = 0;
+  const valoresServico = { organizacao: 0, cliente: 0 }; // o que os botões "Copiar" da confirmação copiam
   const quantidades = {};
 
   // ---------------------------------------------------------------- sessão (Discord)
@@ -314,6 +315,20 @@
       <small>Bruto ${formatarValor(c.bruto)} · Organização ${formatarValor(c.organizacao)} · <strong>Devolver ao cliente ${formatarValor(c.cliente)}</strong></small></li>`;
   }
 
+  // Parte da organização nos serviços da venda.
+  function totalOrganizacaoServicos() {
+    return selecionados().filter((p) => p.servico).reduce((soma, p) => soma + contaServico(p).organizacao, 0);
+  }
+
+  // Mostra na confirmação a parte da organização e o valor do cliente (só com serviço na venda).
+  function mostrarValoresServico(organizacao, cliente) {
+    valoresServico.organizacao = organizacao;
+    valoresServico.cliente = cliente;
+    valorTotal($('confirmar-org-valor'), organizacao);
+    valorTotal($('confirmar-cliente-valor'), cliente);
+    document.querySelectorAll('[data-copiar]').forEach((b) => { b.textContent = '📋 Copiar'; });
+  }
+
   // Quanto devolver aos clientes dos serviços da venda (0 se não houver serviço).
   function totalCliente() {
     return selecionados().filter((p) => p.servico).reduce((soma, p) => soma + contaServico(p).cliente, 0);
@@ -468,8 +483,8 @@
     $('confirmar-cliente').textContent = cliente || '— (não informado)';
     $('confirmar-itens').innerHTML = selecionados().map((p) => linhaResumo(p, BD.iconeProduto(p, 'chip-img'))).join('');
     valorTotal($('confirmar-total'), totalAtual);
-    $('confirmar-cliente-total').hidden = !selecionados().some((p) => p.servico);
-    valorTotal($('confirmar-cliente-valor'), totalCliente());
+    $('confirmar-servico').hidden = !selecionados().some((p) => p.servico);
+    mostrarValoresServico(totalOrganizacaoServicos(), totalCliente());
     const obs = els.observacao.value.trim();
     $('confirmar-observacao').hidden = !obs;
     $('confirmar-observacao').textContent = obs ? '📝 ' + obs : '';
@@ -521,12 +536,20 @@
     valorTotal($('confirmar-total'), totalSucesso);
     els.sucessoDetalhe.textContent = `Venda #${data.numero} · ${comParceria ? 'Parceria — ' + parceriaNome : 'Pista'} · sua comissão ${formatarValor(data.comissao)}`
       + (data.pago_cliente != null ? ` · devolver ao cliente ${formatarValor(data.pago_cliente)}` : '');
-    valorTotal($('confirmar-cliente-valor'), data.pago_cliente || 0);
+    if (data.pago_cliente != null) mostrarValoresServico(valoresServico.organizacao, Number(data.pago_cliente));
     els.sucessoCopiar.textContent = '📋 Copiar valor';
     limparTudo();
     atualizarMinhaSemana();
     modoConfirmacao(true);
     els.sucessoCopiar.focus();
+  });
+
+  // Copia só o número (ex.: 1083.5), pronto para colar no jogo.
+  document.querySelectorAll('[data-copiar]').forEach((botao) => {
+    botao.addEventListener('click', () => {
+      const v = Math.round(valoresServico[botao.dataset.copiar] * 100) / 100;
+      BD.copiar(String(v)).then(() => { botao.textContent = '✅ Copiado!'; });
+    });
   });
 
   els.sucessoOk.addEventListener('click', () => BD.fecharModal($('modal-confirmar')));
