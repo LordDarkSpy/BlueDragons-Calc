@@ -269,6 +269,13 @@
     return Number(comParceria ? produto.preco_com_parceria : produto.preco_sem_parceria);
   }
 
+  // Valor por unidade, curto: R$ 3.600 ou, com centavos, R$ 1,50.
+  function valorUnidade(v) {
+    const n = Number(v || 0);
+    const centavos = Math.round(n * 100) % 100 !== 0;
+    return BD.moeda + n.toLocaleString('pt-BR', { minimumFractionDigits: centavos ? 2 : 0, maximumFractionDigits: 2 });
+  }
+
   function selecionados() {
     return produtos.filter((p) => (quantidades[p.id] || 0) > 0);
   }
@@ -328,7 +335,7 @@
     linha.querySelector('input').value = qtd;
     // Serviço: valor bruto por unidade e, à direita, quantidade × bruto (organização e cliente ficam no resumo).
     const unidade = produto.servico ? Number(produto.valor_bruto || 0) : precoAtual(produto);
-    linha.querySelector('.item-preco').textContent = `${produto.servico ? 'Valor bruto: ' : ''}${formatarValor(unidade)} / unidade`;
+    linha.querySelector('.item-preco').textContent = `${valorUnidade(unidade)}/und.`;
     linha.querySelector('.item-subtotal').textContent = formatarValor(produto.servico ? contaServico(produto).bruto : unidade * qtd);
     linha.classList.toggle('selecionado', qtd > 0);
   }
@@ -368,7 +375,7 @@
         <div>
           <p class="item-nome">${esc(produto.nome)}</p>
           <p class="item-preco"></p>
-          ${craft ? `<p class="item-craft">Craft: ${esc(craft)} / un.</p>` : ''}
+          ${craft ? `<p class="item-craft">Craft: ${esc(craft)}/und.</p>` : ''}
         </div>
         <div class="item-qtd">
           <button type="button" class="passo-grande" data-passo="-10" aria-label="Diminuir 10">-10</button>
