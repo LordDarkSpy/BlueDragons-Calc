@@ -70,7 +70,7 @@
   async function carregarBase() {
     const [filtros, prod, cfg] = await Promise.all([
       db.rpc('vendas_filtros'),
-      db.from('produtos').select('id, nome, icone, imagem, ativo, preco_com_parceria, preco_sem_parceria'),
+      db.from('produtos').select('id, nome, icone, imagem, ativo, preco_com_parceria, preco_sem_parceria, servico, taxa_maquina, taxa_organizacao'),
       db.from('configuracoes').select('moeda, percentual_comissao').eq('id', 1).maybeSingle(),
     ]);
     if (cfg.data && cfg.data.moeda) BD.moeda = cfg.data.moeda;
@@ -95,6 +95,12 @@
       || { icone: i.icone };
   }
 
+  // Serviço vendido: valor bruto, parte da organização e quanto voltou ao cliente.
+  function textoServico(i) {
+    if (i.valor_bruto == null) return '';
+    return `— bruto ${formatarValor(i.valor_bruto)} · organização ${formatarValor(i.subtotal)} · cliente ${formatarValor(i.valor_cliente)}`;
+  }
+
   // ---------------------------------------------------------------- lista
 
   async function carregarVendas() {
@@ -104,7 +110,7 @@
     const ate = $('vendas-ate').value;
 
     let consulta = db.from('vendas')
-      .select('id, numero, criado_em, vendedor_id, vendedor_nome, parceria_id, parceria_nome, com_parceria, cliente, total, comissao, observacao, cancelada, cancelada_em, cancelada_motivo, cancelada_por, refeita_como_numero, refeita_de_numero, venda_itens(produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal)')
+      .select('id, numero, criado_em, vendedor_id, vendedor_nome, parceria_id, parceria_nome, com_parceria, cliente, total, comissao, observacao, cancelada, cancelada_em, cancelada_motivo, cancelada_por, refeita_como_numero, refeita_de_numero, venda_itens(produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, valor_bruto, valor_cliente)')
       .order('criado_em', { ascending: false })
       .limit(1000);
     if (de) consulta = consulta.gte('criado_em', new Date(`${de}T00:00:00`).toISOString());
@@ -142,7 +148,7 @@
           <td>${esc(v.vendedor_nome)}</td>
           <td>${esc(v.cliente || (v.com_parceria ? v.parceria_nome : '') || '—')}</td>
           <td>${v.com_parceria ? '<span class="etiqueta parceria">Parceria</span>' : '<span class="etiqueta">Pista</span>'}</td>
-          <td><ul class="itens-venda">${v.venda_itens.map((i) => `<li>${BD.iconeProduto(produtoDoItem(i), 'chip-img')} ${esc(i.produto_nome)} x${i.quantidade}</li>`).join('')}</ul>
+          <td><ul class="itens-venda">${v.venda_itens.map((i) => `<li>${BD.iconeProduto(produtoDoItem(i), 'chip-img')} ${esc(i.produto_nome)} ${textoServico(i) || 'x' + i.quantidade}</li>`).join('')}</ul>
             ${v.cancelada && v.cancelada_motivo ? `<div class="motivo-cancelamento">⛔ Cancelada${v.cancelada_por ? ' por ' + esc(v.cancelada_por) : ''}${v.cancelada_em ? ' em ' + esc(BD.dataHoraBR(v.cancelada_em)) : ''}: ${esc(v.cancelada_motivo)}</div>` : ''}
             ${v.refeita_como_numero ? `<div class="dica">🔁 Refeita como venda #${esc(String(v.refeita_como_numero))}</div>` : ''}
             ${v.observacao ? `<div class="dica">📝 ${esc(v.observacao)}</div>` : ''}</td>
@@ -179,12 +185,21 @@
     const linhas = v.venda_itens.map((i) => {
       const p = produtos.find((x) => x.id === i.produto_id);
       if (!p || !p.ativo) { fora.push(i.produto_nome); return `<li>${BD.iconeProduto(produtoDoItem(i), 'chip-img')} ${esc(i.produto_nome)} x${i.quantidade} — <span class="status erro">fora da calculadora</span></li>`; }
-      const preco = Number(v.com_parceria ? p.preco_com_parceria : p.preco_sem_parceria);
-      const sub = i.quantidade * preco;
+      if (!!p.servico !== (i.valor_bruto != null)) { fora.push(i.produto_nome); return `<li>${BD.iconeProduto(p, 'chip-img')} ${esc(i.produto_nome)} — <span class="status erro">mudou entre produto e serviço</span></li>`; }
+      let sub;
+      if (p.servico) {
+        // mesmo valor bruto, com os percentuais atuais do serviço
+        const bruto = Number(i.valor_bruto);
+        const maquina = Math.round(bruto * Number(p.taxa_maquina)) / 100;
+        sub = Math.round((bruto - maquina) * Number(p.taxa_organizacao)) / 100;
+        comissao += Math.round(sub * percentualComissao * 100) / 100;
+      } else {
+        sub = i.quantidade * Number(v.com_parceria ? p.preco_com_parceria : p.preco_sem_parceria);
+        comissao += Math.round(i.quantidade * Number(p.preco_com_parceria) * percentualComissao * 100) / 100;
+      }
       total += sub;
-      comissao += Math.round(i.quantidade * Number(p.preco_com_parceria) * percentualComissao * 100) / 100;
       const mudou = Math.abs(sub - Number(i.subtotal)) > 0.004;
-      return `<li>${BD.iconeProduto(p, 'chip-img')} ${esc(p.nome)} x${i.quantidade} — ${mudou ? `<s>${formatarValor(i.subtotal)}</s> → ` : ''}<strong>${formatarValor(sub)}</strong></li>`;
+      return `<li>${BD.iconeProduto(p, 'chip-img')} ${esc(p.nome)} ${p.servico ? '— bruto ' + formatarValor(i.valor_bruto) : 'x' + i.quantidade} — ${mudou ? `<s>${formatarValor(i.subtotal)}</s> → ` : ''}<strong>${formatarValor(sub)}</strong></li>`;
     });
     const totalMudou = !fora.length && Math.abs(total - Number(v.total)) > 0.004;
     $('refazer-resumo').innerHTML = `
@@ -272,10 +287,10 @@
   }
 
   $('vendas-csv').addEventListener('click', () => {
-    const linhas = [['Número', 'Data', 'Vendedor', 'Cliente', 'Parceria', 'Produto', 'Quantidade', 'Preço unitário', 'Subtotal', 'Total da venda', 'Comissão da venda', 'Observação', 'Cancelada', 'Justificativa do cancelamento']];
+    const linhas = [['Número', 'Data', 'Vendedor', 'Cliente', 'Parceria', 'Produto', 'Quantidade', 'Preço unitário', 'Subtotal', 'Valor bruto (serviço)', 'Devolvido ao cliente (serviço)', 'Total da venda', 'Comissão da venda', 'Observação', 'Cancelada', 'Justificativa do cancelamento']];
     vendas.forEach((v) => v.venda_itens.forEach((i) => linhas.push([
       v.numero, BD.dataHoraBR(v.criado_em), v.vendedor_nome, v.cliente || (v.com_parceria ? v.parceria_nome : '') || '', v.com_parceria ? v.parceria_nome : 'Pista',
-      i.produto_nome, i.quantidade, i.preco_unitario, i.subtotal, v.total, v.comissao, v.observacao || '', v.cancelada ? 'Sim' : 'Não', v.cancelada_motivo || '',
+      i.produto_nome, i.quantidade, i.preco_unitario, i.subtotal, i.valor_bruto ?? '', i.valor_cliente ?? '', v.total, v.comissao, v.observacao || '', v.cancelada ? 'Sim' : 'Não', v.cancelada_motivo || '',
     ])));
     baixarCSV(`vendas-${$('vendas-de').value || 'inicio'}-a-${$('vendas-ate').value || 'hoje'}.csv`, linhas);
   });

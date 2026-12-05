@@ -415,6 +415,55 @@ alter table public.venda_itens add column if not exists craft jsonb not null def
 -- Para que serve o produto (aparece ao passar o mouse ou clicar na imagem, na calculadora).
 alter table public.produtos add column if not exists serve_para text check (serve_para is null or length(serve_para) <= 300);
 
+-- Serviços (produtos da categoria "Serviços"): não têm preço nem craft. Na venda, o vendedor informa o valor
+-- bruto pago; a máquina desconta o percentual dela, a organização desconta o dela do que sobrou e o restante
+-- é pago ao cliente. O valor da venda (e a base da comissão) é a parte da organização.
+alter table public.produtos add column if not exists servico boolean not null default false;
+alter table public.produtos add column if not exists taxa_maquina numeric(5, 2)
+  check (taxa_maquina is null or (taxa_maquina >= 0 and taxa_maquina < 100));
+alter table public.produtos add column if not exists taxa_organizacao numeric(5, 2)
+  check (taxa_organizacao is null or (taxa_organizacao > 0 and taxa_organizacao <= 100));
+-- O que foi cobrado em cada serviço vendido (o subtotal do item é a parte da organização).
+alter table public.venda_itens add column if not exists valor_bruto numeric(12, 2);
+alter table public.venda_itens add column if not exists taxa_maquina numeric(5, 2);
+alter table public.venda_itens add column if not exists taxa_organizacao numeric(5, 2);
+alter table public.venda_itens add column if not exists valor_maquina numeric(12, 2);
+alter table public.venda_itens add column if not exists valor_cliente numeric(12, 2);
+
+-- A categoria é de serviços? ("Serviços", "Servicos", "serviço"…)
+create or replace function public._categoria_servico(p_categoria text)
+returns boolean
+language sql immutable
+as $$
+  select lower(translate(btrim(coalesce(p_categoria, '')), 'çÇ', 'cc')) in ('servico', 'servicos');
+$$;
+
+-- Conta do serviço: bruto − máquina (% do bruto) − organização (% do que sobrou) = valor do cliente.
+create or replace function public._calculo_servico(p_bruto numeric, p_taxa_maquina numeric, p_taxa_organizacao numeric)
+returns table (valor_maquina numeric, valor_organizacao numeric, valor_cliente numeric)
+language sql immutable
+as $$
+  select m.v, o.v, p_bruto - m.v - o.v
+  from (select round(p_bruto * p_taxa_maquina / 100, 2) as v) m
+  cross join lateral (select round((p_bruto - m.v) * p_taxa_organizacao / 100, 2) as v) o;
+$$;
+
+-- Percentual escrito como no site: 10 → "10%", 2.5 → "2,5%".
+create or replace function public._pct(p_valor numeric)
+returns text
+language sql immutable
+as $$
+  select replace(trim_scale(p_valor)::text, '.', ',') || '%';
+$$;
+
+-- Percentuais de um serviço, para os avisos: "Máquina 10% · Organização 20%".
+create or replace function public._taxas_servico(p_maquina numeric, p_organizacao numeric)
+returns text
+language sql immutable
+as $$
+  select 'Máquina ' || public._pct(p_maquina) || ' · Organização ' || public._pct(p_organizacao);
+$$;
+
 -- Converte o formato antigo (placas + um material) e zera as colunas antigas (roda uma vez só).
 update public.produtos p set
   craft = coalesce((
@@ -663,6 +712,19 @@ begin
   if length(new.categoria) > 30 then raise exception 'A categoria pode ter no máximo 30 caracteres.'; end if;
   select categoria into v_padrao from public.produtos where id <> new.id and lower(categoria) = lower(new.categoria) limit 1;
   new.categoria := coalesce(v_padrao, new.categoria);
+
+  -- Serviço: percentuais obrigatórios, sem preço e sem craft. Os outros produtos não guardam percentuais.
+  new.servico := public._categoria_servico(new.categoria);
+  if new.servico then
+    if new.taxa_maquina is null then raise exception 'Informe o percentual que a máquina cobra.'; end if;
+    if new.taxa_organizacao is null then raise exception 'Informe o percentual que a organização cobra.'; end if;
+    new.preco_com_parceria := 0;
+    new.preco_sem_parceria := 0;
+    new.craft := '[]'::jsonb;
+  else
+    new.taxa_maquina := null;
+    new.taxa_organizacao := null;
+  end if;
 
   if jsonb_typeof(coalesce(new.craft, '[]'::jsonb)) <> 'array' then raise exception 'Craft inválido.'; end if;
   for e in select * from jsonb_array_elements(coalesce(new.craft, '[]'::jsonb)) loop
@@ -1178,7 +1240,8 @@ begin
   if tg_op = 'INSERT' then
     if new.ativo then
       perform public._novidade('produto', 'Novo produto: ' || new.nome,
-        'Pista ' || public._formatar_valor(new.preco_sem_parceria) || ' · Parceria ' || public._formatar_valor(new.preco_com_parceria));
+        case when new.servico then public._taxas_servico(new.taxa_maquina, new.taxa_organizacao)
+          else 'Pista ' || public._formatar_valor(new.preco_sem_parceria) || ' · Parceria ' || public._formatar_valor(new.preco_com_parceria) end);
     end if;
     return null;
   end if;
@@ -1192,7 +1255,8 @@ begin
   end if;
   if new.ativo and not old.ativo then
     perform public._novidade('produto', 'Produto de volta: ' || new.nome,
-      'Pista ' || public._formatar_valor(new.preco_sem_parceria) || ' · Parceria ' || public._formatar_valor(new.preco_com_parceria));
+      case when new.servico then public._taxas_servico(new.taxa_maquina, new.taxa_organizacao)
+        else 'Pista ' || public._formatar_valor(new.preco_sem_parceria) || ' · Parceria ' || public._formatar_valor(new.preco_com_parceria) end);
     return null;
   end if;
   if not new.ativo then return null; end if;
@@ -1203,6 +1267,11 @@ begin
           then 'Pista ' || public._formatar_valor(old.preco_sem_parceria) || ' → ' || public._formatar_valor(new.preco_sem_parceria) end,
         case when new.preco_com_parceria is distinct from old.preco_com_parceria
           then 'Parceria ' || public._formatar_valor(old.preco_com_parceria) || ' → ' || public._formatar_valor(new.preco_com_parceria) end));
+  end if;
+  if new.servico and (new.taxa_maquina is distinct from old.taxa_maquina or new.taxa_organizacao is distinct from old.taxa_organizacao) then
+    perform public._novidade('preco', 'Percentuais atualizados: ' || new.nome,
+      case when old.servico then public._taxas_servico(old.taxa_maquina, old.taxa_organizacao) || ' → ' else '' end
+      || public._taxas_servico(new.taxa_maquina, new.taxa_organizacao));
   end if;
   if new.nome is distinct from old.nome then v_mudou := v_mudou || ('nome (antes: ' || old.nome || ')'); end if;
   if new.serve_para is distinct from old.serve_para then v_mudou := v_mudou || 'descrição'::text; end if;
@@ -1242,7 +1311,12 @@ begin
   select discord_id into v_discord from public.vendedores where id = v.vendedor_id;
 
   select string_agg(coalesce('<:' || e.nome || ':' || e.emoji_id || '> ', i.icone || ' ', '')
-                    || '**' || i.quantidade || 'x ' || i.produto_nome || '** — ' || public._formatar_valor(i.subtotal), E'\n' order by i.id)
+                    || case when i.valor_bruto is not null
+                         then '**' || i.produto_nome || '** — bruto ' || public._formatar_valor(i.valor_bruto)
+                              || E'\n　Organização: **' || public._formatar_valor(i.subtotal) || '**'
+                              || ' · 💵 Devolver ao cliente: **' || public._formatar_valor(i.valor_cliente) || '**'
+                         else '**' || i.quantidade || 'x ' || i.produto_nome || '** — ' || public._formatar_valor(i.subtotal) end,
+                    E'\n' order by i.id)
     into v_itens
     from public.venda_itens i left join public.discord_emojis e on e.produto_id = i.produto_id
     where i.venda_id = v.id;
@@ -1319,6 +1393,7 @@ declare
   v_comissao numeric(12, 2);
   v_linhas jsonb;
   v_esperados int;
+  v_fora text;
 begin
   v_vendedor := public._exigir_vendedor();
   if not public.tem_permissao('registrar_venda') then
@@ -1336,6 +1411,18 @@ begin
     raise exception 'Lista de itens inválida.';
   end if;
 
+  -- Serviço: o valor bruto vem da venda e os percentuais vêm do cadastro do produto.
+  select string_agg(p.nome, ', ') into v_fora
+  from jsonb_to_recordset(p_itens) as i (produto_id uuid, quantidade int, valor_bruto numeric)
+  join public.produtos p on p.id = i.produto_id and p.servico
+  where coalesce(i.valor_bruto, 0) <= 0 and (coalesce(i.quantidade, 0) > 0 or i.valor_bruto is not null);
+  if v_fora is not null then
+    raise exception 'Informe o valor bruto pago do serviço: %.', v_fora;
+  end if;
+  if exists (select 1 from jsonb_to_recordset(p_itens) as i (valor_bruto numeric) where i.valor_bruto > 999999999) then
+    raise exception 'Valor bruto muito alto.';
+  end if;
+
   select coalesce(jsonb_agg(x), '[]'::jsonb),
          coalesce(sum(x.quantidade * x.preco), 0),
          coalesce(sum(x.comissao), 0)
@@ -1344,16 +1431,26 @@ begin
     select p.id as produto_id, p.nome, p.icone, sum(i.quantidade)::int as quantidade,
            case when v_com then p.preco_com_parceria else p.preco_sem_parceria end as preco,
            round(sum(i.quantidade) * p.preco_com_parceria * v_pct, 2) as comissao,
-           p.craft as craft_un
+           p.craft as craft_un,
+           null::numeric as valor_bruto, null::numeric as taxa_maquina, null::numeric as taxa_organizacao,
+           null::numeric as valor_maquina, null::numeric as valor_cliente
     from jsonb_to_recordset(p_itens) as i (produto_id uuid, quantidade int)
-    join public.produtos p on p.id = i.produto_id and p.ativo
+    join public.produtos p on p.id = i.produto_id and p.ativo and not p.servico
     where i.quantidade > 0
     group by p.id
+    union all
+    select p.id, p.nome, p.icone, 1, s.valor_organizacao, round(s.valor_organizacao * v_pct, 2), '[]'::jsonb,
+           b.bruto, p.taxa_maquina, p.taxa_organizacao, s.valor_maquina, s.valor_cliente
+    from (select i.produto_id, round(sum(i.valor_bruto), 2) as bruto
+          from jsonb_to_recordset(p_itens) as i (produto_id uuid, valor_bruto numeric)
+          where i.valor_bruto > 0 group by i.produto_id) b
+    join public.produtos p on p.id = b.produto_id and p.ativo and p.servico
+    cross join lateral public._calculo_servico(b.bruto, p.taxa_maquina, p.taxa_organizacao) s
   ) x;
 
   select count(distinct i.produto_id) into v_esperados
-  from jsonb_to_recordset(p_itens) as i (produto_id uuid, quantidade int)
-  where i.quantidade > 0;
+  from jsonb_to_recordset(p_itens) as i (produto_id uuid, quantidade int, valor_bruto numeric)
+  where i.quantidade > 0 or i.valor_bruto > 0;
 
   if v_esperados = 0 then
     raise exception 'Adicione pelo menos um item.';
@@ -1370,17 +1467,21 @@ begin
           nullif(left(trim(coalesce(p_observacao, '')), 300), ''))
   returning id, numero into v_id, v_numero;
 
-  insert into public.venda_itens (venda_id, produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, comissao, craft)
+  insert into public.venda_itens (venda_id, produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, comissao, craft,
+                                  valor_bruto, taxa_maquina, taxa_organizacao, valor_maquina, valor_cliente)
   select v_id, l.produto_id, l.nome, l.icone, l.quantidade, l.preco, l.quantidade * l.preco, l.comissao,
          coalesce((select jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::int * l.quantidade))
-                   from jsonb_array_elements(coalesce(l.craft_un, '[]'::jsonb)) e), '[]'::jsonb)
+                   from jsonb_array_elements(coalesce(l.craft_un, '[]'::jsonb)) e), '[]'::jsonb),
+         l.valor_bruto, l.taxa_maquina, l.taxa_organizacao, l.valor_maquina, l.valor_cliente
   from jsonb_to_recordset(v_linhas) as l (produto_id uuid, nome text, icone text, quantidade int, preco numeric,
-                                          comissao numeric, craft_un jsonb)
+                                          comissao numeric, craft_un jsonb, valor_bruto numeric, taxa_maquina numeric,
+                                          taxa_organizacao numeric, valor_maquina numeric, valor_cliente numeric)
   order by l.nome;
 
   perform public._notificar_venda(v_id);
 
-  return jsonb_build_object('id', v_id, 'numero', v_numero, 'total', v_total, 'comissao', v_comissao);
+  return jsonb_build_object('id', v_id, 'numero', v_numero, 'total', v_total, 'comissao', v_comissao,
+    'pago_cliente', (select sum(valor_cliente) from public.venda_itens where venda_id = v_id));
 end;
 $$;
 
@@ -1875,6 +1976,13 @@ begin
   if v_fora is not null then
     raise exception 'Não dá para refazer: % não está(ão) mais à venda na calculadora.', v_fora;
   end if;
+  -- Serviço: refaz com o mesmo valor bruto e os percentuais atuais (precisa do valor bruto e não pode ter virado produto comum).
+  select string_agg(i.produto_nome, ', ' order by i.produto_nome) into v_fora
+  from public.venda_itens i join public.produtos p on p.id = i.produto_id
+  where i.venda_id = v.id and p.servico is distinct from (i.valor_bruto is not null);
+  if v_fora is not null then
+    raise exception 'Não dá para refazer: % mudou entre produto e serviço desde a venda.', v_fora;
+  end if;
 
   insert into public.vendas (vendedor_id, vendedor_nome, parceria_id, parceria_nome, com_parceria, cliente, total, comissao, observacao, refeita_de_numero)
   values (v.vendedor_id, v.vendedor_nome, v.parceria_id, coalesce(v_parceria.nome, v.parceria_nome), v.com_parceria,
@@ -1882,14 +1990,18 @@ begin
           left(concat_ws(' · ', 'Refeita da venda #' || v.numero || ' por ' || public._nome_logado() || ' (preços atuais)', v.observacao), 300), v.numero)
   returning id, numero into v_id, v_numero;
 
-  insert into public.venda_itens (venda_id, produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, comissao, craft)
+  insert into public.venda_itens (venda_id, produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, comissao, craft,
+                                  valor_bruto, taxa_maquina, taxa_organizacao, valor_maquina, valor_cliente)
   select v_id, p.id, p.nome, p.icone, i.quantidade, x.preco, i.quantidade * x.preco,
-         round(i.quantidade * p.preco_com_parceria * v_pct, 2),
+         case when p.servico then round(s.valor_organizacao * v_pct, 2) else round(i.quantidade * p.preco_com_parceria * v_pct, 2) end,
          coalesce((select jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::int * i.quantidade))
-                   from jsonb_array_elements(coalesce(p.craft, '[]'::jsonb)) e), '[]'::jsonb)
+                   from jsonb_array_elements(coalesce(p.craft, '[]'::jsonb)) e), '[]'::jsonb),
+         case when p.servico then i.valor_bruto end, p.taxa_maquina, p.taxa_organizacao, s.valor_maquina, s.valor_cliente
   from public.venda_itens i
   join public.produtos p on p.id = i.produto_id
-  cross join lateral (select case when v.com_parceria then p.preco_com_parceria else p.preco_sem_parceria end as preco) x
+  left join lateral public._calculo_servico(i.valor_bruto, p.taxa_maquina, p.taxa_organizacao) s on p.servico
+  cross join lateral (select case when p.servico then s.valor_organizacao
+                                  when v.com_parceria then p.preco_com_parceria else p.preco_sem_parceria end as preco) x
   where i.venda_id = v.id
   order by p.nome;
 

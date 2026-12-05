@@ -72,6 +72,10 @@
         <span>Total</span>
         <strong id="total-valor">R$ 0</strong>
       </div>
+      <div id="total-cliente" class="resumo-cliente" hidden>
+        <span>💵 Devolver ao cliente</span>
+        <strong id="total-cliente-valor">R$ 0</strong>
+      </div>
       <div id="campo-cliente">
         <label class="rotulo" for="cliente">Cliente <span class="opcional">(opcional na pista)</span></label>
         <input id="cliente" type="text" maxlength="60" autocomplete="off" placeholder="Ex.: nome do comprador">
@@ -182,6 +186,7 @@
     </dl>
     <ul id="confirmar-itens" class="resumo-lista"></ul>
     <div class="resumo-total"><span>Total</span><strong id="confirmar-total">R$ 0</strong></div>
+    <div id="confirmar-cliente-total" class="resumo-cliente" hidden><span>💵 Devolver ao cliente</span><strong id="confirmar-cliente-valor">R$ 0</strong></div>
     <p id="confirmar-observacao" class="dica" hidden></p>
     <p id="confirmar-erro" class="status erro" hidden></p>
     <div id="confirmar-botoes">

@@ -23,6 +23,7 @@ Substitui a planilha "VENDAS MERCADO OCULTO" (abas SERRA, PENDRIVE, PAGAMENTO e 
 - **Produtos**: já vêm cadastrados os 5 pendrives (Fajuto, Comum, Incomum, Raro e Especial) e Serra, Chave de Fenda, Silenciador de Sinal e Algema, com preço de pista, preço de parceria e craft (placas + plástico/metal por unidade). Dá para editar tudo no painel.
 - **Comissão (PAGAMENTO)**: 15% sobre *quantidade × preço de parceria*, inclusive nas vendas de pista, igual à fórmula da planilha. O percentual pode ser mudado em **Painel → Discord** e vale para as vendas seguintes. A comissão de cada venda fica gravada, então mudar o percentual não altera vendas antigas.
 - **Craft**: cada venda soma os materiais usados, e o relatório semanal mostra o total de placas, plástico e metal.
+- **Serviços** (produtos da categoria **Serviços**): no painel, o produto guarda o **percentual da máquina** e o **percentual da organização**, sem preço e sem craft. Na calculadora, o vendedor digita o **valor bruto pago** e vê o **valor da organização** e o **valor a devolver ao cliente** (os percentuais não aparecem; se precisar, escreva na descrição do produto). Conta: bruto − % da máquina; do resultado, − % da organização; o restante é do cliente. O valor da venda (total, ranking e relatório) é a parte da organização, e a comissão é o percentual de comissão sobre ela. Cada item vendido guarda o bruto, os percentuais e os valores, então mudar os percentuais não altera vendas antigas.
 
 ## Estrutura
 

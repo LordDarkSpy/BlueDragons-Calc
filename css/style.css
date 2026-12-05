@@ -426,6 +426,21 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .resumo-total strong { font-size: 1.6rem; color: var(--ciano); text-shadow: 0 0 12px rgba(47, 224, 255, 0.4); }
 
+/* Serviços: valor bruto pago, parte da organização e quanto devolver ao cliente */
+.resumo-cliente { display: flex; justify-content: space-between; align-items: baseline; margin: 2px 0 4px; font-size: 0.95rem; }
+.resumo-cliente strong { font-size: 1.2rem; color: var(--verde); }
+.resumo-lista li.resumo-servico { flex-wrap: wrap; }
+.resumo-servico small { flex-basis: 100%; color: var(--texto-suave); font-size: 0.78rem; }
+.resumo-servico small strong { color: var(--verde); }
+.item-servico .item-preco strong { color: var(--texto); }
+.item-servico .servico-cliente { color: var(--verde) !important; }
+.item-bruto { display: flex; flex-direction: column; gap: 2px; font-size: 0.75rem; color: var(--texto-suave); }
+.item-bruto input { width: 140px; padding: 6px 8px; text-align: right; }
+@media (max-width: 600px) {
+  .item-bruto { grid-column: 1 / -1; }
+  .item-bruto input { width: 100%; }
+}
+
 .status {
   margin: 10px 0 0;
   padding: 8px 10px;

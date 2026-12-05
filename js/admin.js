@@ -450,7 +450,7 @@
     }
     const entrada = c.tipo === 'textarea'
       ? `<textarea id="${id}" maxlength="${c.max || 300}" rows="3">${esc(valor)}</textarea>`
-      : `<input id="${id}" type="${c.tipo || 'text'}" value="${esc(valor)}" ${c.sugestoes ? `list="lista-${c.nome}"` : ''} ${c.max ? `maxlength="${c.max}"` : ''} ${c.min !== undefined ? `min="${c.min}"` : ''} ${c.placeholder ? `placeholder="${esc(c.placeholder)}"` : ''} ${c.inputmode ? `inputmode="${c.inputmode}"` : ''} autocomplete="off">`;
+      : `<input id="${id}" type="${c.tipo || 'text'}" value="${esc(valor)}" ${c.sugestoes ? `list="lista-${c.nome}"` : ''} ${c.max ? `maxlength="${c.max}"` : ''} ${c.min !== undefined ? `min="${c.min}"` : ''} ${c.passo ? `step="${c.passo}"` : ''} ${c.placeholder ? `placeholder="${esc(c.placeholder)}"` : ''} ${c.inputmode ? `inputmode="${c.inputmode}"` : ''} autocomplete="off">`;
     return `<div class="${c.largo ? 'largura-total' : ''}">
       <label class="rotulo" for="${id}">${esc(c.rotulo)} ${c.obrigatorio ? '<span class="obrigatorio">*</span>' : ''}</label>
       ${entrada}${c.sugestoes ? `<datalist id="lista-${c.nome}">${c.sugestoes.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>` : ''}${c.dica ? `<p class="dica">${esc(c.dica)}</p>` : ''}</div>`;
@@ -492,8 +492,15 @@
   function categoriasConhecidas() {
     const mapa = new Map();
     cache.produtos.forEach((p) => { const k = semAcento(p.categoria); if (p.categoria && !mapa.has(k)) mapa.set(k, p.categoria); });
+    if (![...mapa.keys()].some(categoriaServico)) mapa.set('servicos', 'Serviços');
     return [...mapa.values()].sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }
+
+  // Categoria "Serviços": o produto tem os percentuais da máquina e da organização, sem preço nem craft.
+  function categoriaServico(cat) {
+    return ['servico', 'servicos'].includes(semAcento(String(cat || '').trim()));
+  }
+  const pct = (v) => `${Number(v || 0).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%`;
 
   function textoCraft(lista) {
     return (lista || []).map((m) => `${m.quantidade} ${m.material}`).join(' · ');
@@ -1407,8 +1414,10 @@
           <td><span class="produto-tabela-icone">${BD.iconeProduto(p, 'produto-img-pequena')}</span> <strong>${esc(p.nome)}</strong></td>
           <td class="coluna-descricao">${p.serve_para ? esc(p.serve_para) : '<span class="dica">—</span>'}</td>
           <td>${esc(p.categoria)}</td>
-          <td class="num">${formatarValor(p.preco_com_parceria)}</td>
-          <td class="num">${formatarValor(p.preco_sem_parceria)}</td>
+          ${p.servico
+            ? `<td class="num" colspan="2">Máquina ${pct(p.taxa_maquina)} · Organização ${pct(p.taxa_organizacao)}</td>`
+            : `<td class="num">${formatarValor(p.preco_com_parceria)}</td>
+          <td class="num">${formatarValor(p.preco_sem_parceria)}</td>`}
           <td class="dica">${esc(textoCraft(p.craft)) || '—'}</td>
           <td>${etiquetaAtivo(p.ativo)}</td>
           <td class="acoes">${pode('gerenciar_produtos') ? `
@@ -1428,8 +1437,13 @@
       { nome: 'nome', rotulo: 'Nome', valor: p.nome, obrigatorio: true, max: 60 },
       { nome: 'categoria', rotulo: 'Categoria', valor: p.categoria, max: 30, placeholder: 'Escolha ou digite uma nova', sugestoes: categoriasConhecidas(),
         dica: 'Clique para ver as que já existem, ou digite uma nova.' },
-      { nome: 'preco_sem_parceria', rotulo: 'Preço pista', tipo: 'number', min: 0, valor: p.preco_sem_parceria, obrigatorio: true },
-      { nome: 'preco_com_parceria', rotulo: 'Preço parceria', tipo: 'number', min: 0, valor: p.preco_com_parceria, obrigatorio: true },
+      { nome: 'preco_sem_parceria', rotulo: 'Preço pista', tipo: 'number', min: 0, valor: p.preco_sem_parceria },
+      { nome: 'preco_com_parceria', rotulo: 'Preço parceria', tipo: 'number', min: 0, valor: p.preco_com_parceria },
+      { nome: 'taxa_maquina', rotulo: 'Percentual da máquina (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_maquina,
+        dica: 'Descontado do valor bruto pago.' },
+      { nome: 'taxa_organizacao', rotulo: 'Percentual da organização (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_organizacao,
+        dica: 'Descontado do que sobra depois da máquina. O restante é pago ao cliente.' },
+      { nome: 'servico_info', tipo: 'html', html: '<p id="servico-info" class="dica">🧾 <strong>Serviço:</strong> na calculadora, o vendedor informa o valor bruto pago e vê o valor da organização e o valor a devolver ao cliente (os percentuais não aparecem lá; se precisar, escreva na descrição). Conta: bruto − % da máquina; do resultado, − % da organização; o restante é do cliente. O valor da venda (e a base da comissão) é a parte da organização.</p>' },
       { nome: 'ordem', rotulo: 'Ordem na lista', tipo: 'number', valor: p.ordem, dica: 'Menor aparece primeiro.' },
       { nome: 'craft', rotulo: 'Craft: materiais usados por unidade', tipo: 'craft', valor: p.craft, sugestoes: materiaisConhecidos(),
         dica: 'Ex.: 1 Ferro, 1 Plástico, 1 Vidro. Escolha um material da lista ou digite um novo.' },
@@ -1437,16 +1451,28 @@
         dica: 'Aparece na lista de produtos e na calculadora ao passar o mouse ou clicar na imagem do produto.' },
       { nome: 'ativo', rotulo: 'Ativo (aparece na calculadora)', tipo: 'checkbox', valor: p.ativo },
     ], async (val) => {
-      const com = Number(val.preco_com_parceria);
-      const sem = Number(val.preco_sem_parceria);
-      if (!(com >= 0) || !(sem >= 0)) throw new Error('Os preços devem ser números maiores ou iguais a zero.');
       // categoria existente: mesma escrita
       const categoria = val.categoria.replace(/\s+/g, ' ').trim();
       const catIgual = categoriasConhecidas().find((x) => semAcento(x) === semAcento(categoria));
+      const servico = categoriaServico(categoria);
+      let com = 0, sem = 0, maquina = null, organizacao = null;
+      if (servico) {
+        if (val.taxa_maquina === '' || val.taxa_organizacao === '') throw new Error('Informe o percentual da máquina e o da organização.');
+        maquina = Number(val.taxa_maquina);
+        organizacao = Number(val.taxa_organizacao);
+        if (!(maquina >= 0 && maquina < 100)) throw new Error('O percentual da máquina deve ser de 0 a menos de 100.');
+        if (!(organizacao > 0 && organizacao <= 100)) throw new Error('O percentual da organização deve ser maior que 0 e até 100.');
+      } else {
+        if (val.preco_sem_parceria === '' || val.preco_com_parceria === '') throw new Error('Preencha o preço pista e o preço parceria.');
+        com = Number(val.preco_com_parceria);
+        sem = Number(val.preco_sem_parceria);
+        if (!(com >= 0) || !(sem >= 0)) throw new Error('Os preços devem ser números maiores ou iguais a zero.');
+      }
       const dados = {
         icone: val.icone || '📦', imagem: val.imagem || null, nome: val.nome, categoria: catIgual || categoria || 'Geral',
         preco_com_parceria: com, preco_sem_parceria: sem,
-        craft: val.craft,
+        taxa_maquina: maquina, taxa_organizacao: organizacao,
+        craft: servico ? [] : val.craft,
         serve_para: val.serve_para || null,
         ordem: parseInt(val.ordem, 10) || 0, ativo: val.ativo,
       };
@@ -1455,6 +1481,17 @@
       atualizarEmojis();
       setTimeout(perguntarNotificacao, 0); // depois que o formulário fecha
     });
+    // Serviço mostra os percentuais; os outros produtos mostram preços e craft.
+    const bloco = (n) => $(`campo-${n}`)?.closest('.grade-form > *');
+    const infoServico = $('servico-info')?.closest('.grade-form > *');
+    const ajustarServico = () => {
+      const servico = categoriaServico($('campo-categoria').value);
+      ['preco_sem_parceria', 'preco_com_parceria', 'craft'].forEach((n) => { bloco(n).hidden = servico; });
+      ['taxa_maquina', 'taxa_organizacao'].forEach((n) => { bloco(n).hidden = !servico; });
+      if (infoServico) infoServico.hidden = !servico;
+    };
+    $('campo-categoria').addEventListener('input', ajustarServico);
+    ajustarServico();
   }
 
   $('produtos-tabela').addEventListener('click', async (e) => {
