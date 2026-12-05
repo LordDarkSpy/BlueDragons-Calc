@@ -432,8 +432,6 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .resumo-lista li.resumo-servico { flex-wrap: wrap; }
 .resumo-servico small { flex-basis: 100%; color: var(--texto-suave); font-size: 0.78rem; }
 .resumo-servico small strong { color: var(--verde); }
-.item-servico .item-preco strong { color: var(--texto); }
-.item-servico .servico-cliente { color: var(--verde) !important; }
 
 .status {
   margin: 10px 0 0;

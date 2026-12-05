@@ -496,7 +496,7 @@
     return [...mapa.values()].sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }
 
-  // Categoria "Serviços": o produto tem os percentuais da máquina e da organização, sem preço nem craft.
+  // Categoria "Serviços": o produto tem o valor bruto e os percentuais da máquina e da organização, sem preço.
   function categoriaServico(cat) {
     return ['servico', 'servicos'].includes(semAcento(String(cat || '').trim()));
   }
@@ -1476,7 +1476,7 @@
         icone: val.icone || '📦', imagem: val.imagem || null, nome: val.nome, categoria: catIgual || categoria || 'Geral',
         preco_com_parceria: com, preco_sem_parceria: sem,
         valor_bruto: bruto, taxa_maquina: maquina, taxa_organizacao: organizacao,
-        craft: servico ? [] : val.craft,
+        craft: val.craft,
         serve_para: val.serve_para || null,
         ordem: parseInt(val.ordem, 10) || 0, ativo: val.ativo,
       };
@@ -1490,7 +1490,7 @@
     const infoServico = $('servico-info')?.closest('.grade-form > *');
     const ajustarServico = () => {
       const servico = categoriaServico($('campo-categoria').value);
-      ['preco_sem_parceria', 'preco_com_parceria', 'craft'].forEach((n) => { bloco(n).hidden = servico; });
+      ['preco_sem_parceria', 'preco_com_parceria'].forEach((n) => { bloco(n).hidden = servico; });
       ['valor_bruto', 'taxa_maquina', 'taxa_organizacao'].forEach((n) => { bloco(n).hidden = !servico; });
       if (infoServico) infoServico.hidden = !servico;
     };

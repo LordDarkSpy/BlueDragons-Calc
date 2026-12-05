@@ -326,14 +326,10 @@
     if (!linha) return;
     const qtd = quantidades[produto.id] || 0;
     linha.querySelector('input').value = qtd;
-    if (produto.servico) {
-      // por unidade: bruto, parte da organização e quanto devolver ao cliente
-      const un = contaServico(produto, 1);
-      linha.querySelector('.item-preco').innerHTML = `Bruto <strong>${formatarValor(un.bruto)}</strong> / unidade · Organização <strong>${formatarValor(un.organizacao)}</strong> · Devolver ao cliente <strong class="servico-cliente">${formatarValor(un.cliente)}</strong>`;
-    } else {
-      linha.querySelector('.item-preco').textContent = `${formatarValor(precoAtual(produto))} / unidade`;
-    }
-    linha.querySelector('.item-subtotal').textContent = formatarValor(valorItem(produto));
+    // Serviço: valor bruto por unidade e, à direita, quantidade × bruto (organização e cliente ficam no resumo).
+    const unidade = produto.servico ? Number(produto.valor_bruto || 0) : precoAtual(produto);
+    linha.querySelector('.item-preco').textContent = `${produto.servico ? 'Valor bruto: ' : ''}${formatarValor(unidade)} / unidade`;
+    linha.querySelector('.item-subtotal').textContent = formatarValor(produto.servico ? contaServico(produto).bruto : unidade * qtd);
     linha.classList.toggle('selecionado', qtd > 0);
   }
 
@@ -365,7 +361,6 @@
       const linha = document.createElement('div');
       linha.className = 'item-linha';
       linha.id = `linha-${produto.id}`;
-      if (produto.servico) linha.classList.add('item-servico');
       linha.innerHTML = `
         ${produto.serve_para
           ? `<button type="button" class="item-icone tem-dica" data-dica aria-label="Para que serve: ${esc(produto.nome)}" aria-expanded="false">${BD.iconeProduto(produto)}<span class="balao-dica" role="tooltip"><strong>Serve para:</strong> ${esc(produto.serve_para)}</span></button>`

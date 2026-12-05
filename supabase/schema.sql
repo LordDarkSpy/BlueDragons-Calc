@@ -415,7 +415,7 @@ alter table public.venda_itens add column if not exists craft jsonb not null def
 -- Para que serve o produto (aparece ao passar o mouse ou clicar na imagem, na calculadora).
 alter table public.produtos add column if not exists serve_para text check (serve_para is null or length(serve_para) <= 300);
 
--- Serviços (produtos da categoria "Serviços"): não têm preço nem craft. O cadastro guarda o valor bruto por
+-- Serviços (produtos da categoria "Serviços"): não têm preço (o craft é opcional). O cadastro guarda o valor bruto por
 -- unidade e os percentuais; na venda, quantidade × bruto: a máquina desconta o percentual dela, a organização
 -- desconta o dela do que sobrou e o restante é devolvido ao cliente. O valor da venda (e a base da comissão) é a parte da organização.
 alter table public.produtos add column if not exists servico boolean not null default false;
@@ -717,7 +717,7 @@ begin
   select categoria into v_padrao from public.produtos where id <> new.id and lower(categoria) = lower(new.categoria) limit 1;
   new.categoria := coalesce(v_padrao, new.categoria);
 
-  -- Serviço: percentuais obrigatórios, sem preço e sem craft. Os outros produtos não guardam percentuais.
+  -- Serviço: valor bruto e percentuais obrigatórios, sem preço (o craft é opcional). Os outros produtos não guardam esses valores.
   new.servico := public._categoria_servico(new.categoria);
   if new.servico then
     if new.valor_bruto is null then raise exception 'Informe o valor bruto do serviço.'; end if;
@@ -725,7 +725,6 @@ begin
     if new.taxa_organizacao is null then raise exception 'Informe o percentual que a organização cobra.'; end if;
     new.preco_com_parceria := 0;
     new.preco_sem_parceria := 0;
-    new.craft := '[]'::jsonb;
   else
     new.valor_bruto := null;
     new.taxa_maquina := null;
