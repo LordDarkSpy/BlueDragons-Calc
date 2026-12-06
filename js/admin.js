@@ -139,14 +139,11 @@
     vendedores: carregarVendedores,
     parcerias: carregarParcerias,
     produtos: carregarProdutos,
-    config: carregarConfig,
     gestao: carregarGestao,
-    logs: carregarLogsLogin,
-    expurgo: carregarExpurgo,
+    dev: () => Promise.all([carregarConfig(), carregarLogsLogin(), carregarExpurgo()]),
   };
-  // Pode abrir a aba? (Discord, opções gerais e expurgo: só o DEV, definido no banco; logs de login: a liderança)
-  const podeAba = (nome) => (nome === 'config' || nome === 'expurgo' ? !!meuPerfil.dev
-    : nome === 'logs' ? !!(meuPerfil.lider || meuPerfil.dev)
+  // Pode abrir a aba? (DEV — Discord e opções gerais, logs de login e expurgo: só o DEV, definido no banco)
+  const podeAba = (nome) => (nome === 'dev' ? !!meuPerfil.dev
     : pode(ABA_PERMISSAO[nome]));
   const abasLiberadas = () => Object.keys(carregadores).filter(podeAba);
 
@@ -2147,7 +2144,7 @@
     caixasExpurgo().forEach((c) => { c.checked = false; });
     $('expurgo-confirmacao').value = '';
     atualizarBotaoExpurgo();
-    await Promise.all([carregarExpurgo(), carregarListasBase()]);
+    await Promise.all([carregarExpurgo(), carregarListasBase(), itens.includes('logs_login') && carregarLogsLogin()]);
   });
 
   // ================================================================ início

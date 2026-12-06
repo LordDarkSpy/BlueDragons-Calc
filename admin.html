@@ -54,10 +54,8 @@
       <button type="button" role="tab" data-aba="vendedores" aria-selected="false" hidden>👤 Usuários</button>
       <button type="button" role="tab" data-aba="parcerias" aria-selected="false" hidden>🤝 Parcerias</button>
       <button type="button" role="tab" data-aba="produtos" aria-selected="false" hidden>📦 Produtos</button>
-      <button type="button" role="tab" data-aba="config" aria-selected="false" hidden>🔔 Discord</button>
       <button type="button" role="tab" data-aba="gestao" aria-selected="false" hidden>🛡️ Gestão</button>
-      <button type="button" role="tab" data-aba="logs" aria-selected="false" hidden>🧾 Logs de login</button>
-      <button type="button" role="tab" data-aba="expurgo" aria-selected="false" hidden>🧹 Expurgo</button>
+      <button type="button" role="tab" data-aba="dev" aria-selected="false" hidden>🛠️ DEV</button>
     </nav>
 
     <p id="sem-abas" class="cartao vazio" hidden>O seu perfil acessa o painel, mas nenhuma aba foi liberada. Peça à liderança para ajustar o perfil.</p>
@@ -163,7 +161,7 @@
       </div>
       <div class="cartao">
         <h2>📊 Relatório semanal automático</h2>
-        <p class="dica">Vai para o canal de relatórios configurado pelo DEV na aba Discord.</p>
+        <p class="dica">Vai para o canal de relatórios configurado pelo DEV na aba DEV.</p>
         <label class="checkbox"><input id="cfg-automatico" type="checkbox"> Enviar o relatório da semana anterior automaticamente</label>
         <div class="grade-form">
           <div><label class="rotulo" for="cfg-relatorio-dia">Dia do envio</label>
@@ -188,7 +186,7 @@
       <button id="permissoes-salvar" type="button" class="botao-primario">💾 Salvar gestão</button>
     </section>
 
-    <section id="aba-config" class="painel" role="tabpanel" hidden>
+    <section id="aba-dev" class="painel" role="tabpanel" hidden>
       <form id="form-config" class="cartao">
         <h2>Notificações no Discord</h2>
         <p class="dica">No Discord: Configurações do canal → Integrações → Webhooks → Novo webhook → Copiar URL. As URLs ficam guardadas só no banco (não aparecem no site público).</p>
@@ -268,9 +266,7 @@
 
         <button id="cfg-salvar" type="submit" class="botao-primario botao-bloco">💾 Salvar configurações</button>
       </form>
-    </section>
 
-    <section id="aba-logs" class="painel" role="tabpanel" hidden>
       <div class="cartao">
         <h2>Logs de login</h2>
         <p class="dica">Cada volta do Discord para o site: a conta que o Discord devolveu (ID, @usuário e nome de exibição), o cadastro encontrado e o aparelho. Toque em "ver tudo" para abrir o que veio completo. Ficam 30 dias.</p>
@@ -280,12 +276,10 @@
         </div>
         <div id="logs-tabela" class="tabela-wrap"></div>
       </div>
-    </section>
 
-    <section id="aba-expurgo" class="painel" role="tabpanel" hidden>
       <form id="form-expurgo" class="cartao" novalidate>
         <h2>Expurgo</h2>
-        <p class="dica">Apaga de vez o que for marcado, sem como desfazer. Produtos, usuários, perfis e configurações nunca saem por aqui. Só o DEV vê esta aba.</p>
+        <p class="dica">Apaga de vez o que for marcado, sem como desfazer. Produtos, usuários, perfis e configurações nunca saem por aqui.</p>
         <div id="expurgo-opcoes">
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="vendas"><span><strong>Vendas e ranking</strong> <span class="etiqueta" data-contagem="vendas"></span><span class="dica">Vendas, itens e os prints enviados. O ranking e o relatório são calculados das vendas e zeram junto.</span></span></label>
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="pagamentos"><span><strong>Pagamentos de comissão</strong> <span class="etiqueta" data-contagem="pagamentos"></span><span class="dica">Pagamentos semanais registrados aos vendedores.</span></span></label>
