@@ -937,6 +937,7 @@ begin
     new.webhook_vendas := null;
     new.webhook_relatorios := null;
     new.webhook_pagamentos := null;
+    new.webhook_prints := null;
     delete from public.discord_cargos where true;
     delete from public.discord_foruns where true;
     delete from public.discord_posts where true;
@@ -3606,6 +3607,87 @@ $$;
 -- Permissões de execução das funções
 -- -----------------------------------------------------------------------------
 
+-- -----------------------------------------------------------------------------
+-- Prints das vendas: na confirmação, o vendedor cola o print da venda; depois de registrar, a imagem vai
+-- para o Storage (bucket "prints", link público para o Discord mostrar) e é publicada no canal do webhook
+-- configurado no painel (aba Discord).
+-- -----------------------------------------------------------------------------
+alter table public.configuracoes add column if not exists webhook_prints text;
+alter table public.vendas add column if not exists print text;  -- caminho no bucket "prints"
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('prints', 'prints', true, 5242880, array['image/png', 'image/jpeg', 'image/webp'])
+on conflict (id) do update set public = true, file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+-- Abre por link direto, mas ninguém lista o bucket; só quem registra vendas envia (sem trocar nem apagar).
+drop policy if exists prints_enviar on storage.objects;
+create policy prints_enviar on storage.objects for insert to authenticated
+  with check (bucket_id = 'prints' and public.tem_permissao('registrar_venda'));
+
+-- O canal de prints está configurado? (a calculadora só mostra o campo do print se estiver)
+create or replace function public.prints_ativo()
+returns boolean
+language sql stable security definer
+set search_path = public
+as $$
+  select coalesce((select webhook_prints from public.configuracoes where id = 1), '') <> '';
+$$;
+
+-- Publica o print de uma venda que o próprio vendedor acabou de registrar (até 1 hora depois).
+-- p_caminho: "<id da venda>.png" (ou .jpg/.webp), já enviado ao bucket "prints".
+create or replace function public.enviar_print_venda(p_venda_id uuid, p_caminho text)
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  c public.configuracoes;
+  v public.vendas;
+  v_vendedor public.vendedores;
+  v_discord text;
+  v_url text;
+  v_corpo jsonb;
+begin
+  v_vendedor := public._exigir_vendedor();
+  select * into c from public.configuracoes where id = 1;
+  if coalesce(c.webhook_prints, '') = '' then raise exception 'O canal dos prints não está configurado no painel.'; end if;
+  select * into v from public.vendas where id = p_venda_id for update;
+  if v.id is null or v.vendedor_id <> v_vendedor.id then raise exception 'Venda não encontrada.'; end if;
+  if v.print is not null then raise exception 'O print desta venda já foi enviado.'; end if;
+  if v.criado_em < now() - interval '1 hour' then raise exception 'O print só pode ser enviado logo depois de registrar a venda.'; end if;
+  if p_caminho !~ ('^' || p_venda_id::text || '\.(png|jpe?g|webp)$') then raise exception 'Arquivo do print inválido.'; end if;
+  if not exists (select 1 from storage.objects where bucket_id = 'prints' and name = p_caminho) then
+    raise exception 'O print não foi encontrado. Tente de novo.';
+  end if;
+
+  update public.vendas set print = p_caminho where id = v.id;
+  v_url := rtrim(c.supabase_url, '/') || '/storage/v1/object/public/prints/' || p_caminho;
+  select discord_id into v_discord from public.vendedores where id = v.vendedor_id;
+
+  v_corpo := jsonb_build_object(
+    'username', c.nome_organizacao || ' — Prints',
+    'allowed_mentions', jsonb_build_object('parse', '[]'::jsonb),
+    'embeds', jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+      'title', '📸 Venda #' || v.numero,
+      'color', case when v.com_parceria then 3447003 else 2001125 end,
+      'fields', jsonb_build_array(
+        jsonb_build_object('name', '👤 Vendedor', 'value', v.vendedor_nome, 'inline', true),
+        jsonb_build_object('name', '🏷️ Tipo de venda', 'value', case when v.com_parceria then '🤝 Parceria' else '🛣️ Pista' end, 'inline', true),
+        jsonb_build_object('name', 'Total', 'value', '**' || public._formatar_valor(v.total) || '**', 'inline', true))
+        || case when coalesce(v.cliente, '') <> '' then jsonb_build_array(jsonb_build_object('name', '🧍 Cliente', 'value', v.cliente, 'inline', true)) else '[]'::jsonb end,
+      'image', jsonb_build_object('url', v_url),
+      'footer', jsonb_build_object('text', 'Calculadora ' || c.nome_organizacao, 'icon_url', public._url_imagem('img/logo.png')),
+      'timestamp', to_char(v.criado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+    )))
+  );
+  if v_discord is not null then
+    v_corpo := v_corpo || jsonb_build_object('content', '||<@' || v_discord || '>||',
+      'allowed_mentions', jsonb_build_object('parse', '[]'::jsonb, 'users', jsonb_build_array(v_discord)));
+  end if;
+  perform net.http_post(url := c.webhook_prints, body := v_corpo);
+end;
+$$;
+
 revoke execute on all functions in schema public from public, anon, authenticated;
 
 grant execute on function public.is_admin() to anon, authenticated;
@@ -3615,6 +3697,8 @@ grant execute on function public.meu_perfil() to authenticated;
 grant execute on function public.registrar_login(jsonb) to anon, authenticated;
 grant execute on function public.logs_login(int) to authenticated;
 grant execute on function public.registrar_venda(jsonb, uuid, text, text) to authenticated;
+grant execute on function public.prints_ativo() to authenticated;
+grant execute on function public.enviar_print_venda(uuid, text) to authenticated;
 grant execute on function public.minha_semana() to authenticated;
 grant execute on function public.ranking_vendedores(date, date) to authenticated;
 grant execute on function public.salvar_vendedor(uuid, text, text, boolean, boolean, uuid, text) to authenticated;

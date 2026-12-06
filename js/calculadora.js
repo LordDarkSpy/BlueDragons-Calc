@@ -25,7 +25,6 @@
     modalVendedor: $('modal-vendedor'),
     erroVendedor: $('modal-vendedor-erro'),
     sucessoDetalhe: $('sucesso-detalhe'),
-    sucessoCopiar: $('sucesso-copiar'),
     sucessoOk: $('sucesso-ok'),
   };
 
@@ -41,7 +40,9 @@
   let comParceria = false;
   let totalAtual = 0;
   let totalSucesso = 0;
-  const valoresServico = { organizacao: 0, cliente: 0 }; // o que os botões "Copiar" da confirmação copiam
+  const valoresServico = { total: 0, organizacao: 0, cliente: 0 }; // o que os botões "Copiar" da confirmação copiam
+  let printsAtivo = false; // canal dos prints configurado no painel
+  let printArquivo = null; // print colado ou escolhido na confirmação (já reduzido)
   const quantidades = {};
 
   // ---------------------------------------------------------------- sessão (Discord)
@@ -187,6 +188,7 @@
       clearInterval(timerAguardando);
       mostrarSemCalculadora(!BD.pode(perfil, "ver_calculadora"));
       definirSessao({ id: perfil.id, nome: perfil.nome, registra: BD.pode(perfil, "registrar_venda") });
+      db.rpc("prints_ativo").then(({ data }) => { printsAtivo = !!data; });
       mostrarErroVendedor("");
       BD.fecharModal(els.modalVendedor);
       // Sem ID para pagamento: pede para cadastrar (volta a pedir a cada entrada até preencher).
@@ -483,6 +485,9 @@
     $('confirmar-cliente').textContent = cliente || '— (não informado)';
     $('confirmar-itens').innerHTML = selecionados().map((p) => linhaResumo(p, BD.iconeProduto(p, 'chip-img'))).join('');
     valorTotal($('confirmar-total'), totalAtual);
+    valoresServico.total = totalAtual;
+    definirPrint(null);
+    $('print-status').hidden = true;
     $('confirmar-servico').hidden = !selecionados().some((p) => p.servico);
     mostrarValoresServico(totalOrganizacaoServicos(), totalCliente());
     const obs = els.observacao.value.trim();
@@ -503,6 +508,7 @@
     $('confirmar-texto').textContent = registrada ? 'Venda salva e enviada para o Discord.' : 'Confira os dados antes de registrar.';
     $('confirmar-botoes').hidden = registrada;
     $('sucesso-botoes').hidden = !registrada;
+    $('print-area').hidden = registrada || !printsAtivo || !sessao || !sessao.registra;
   }
 
   $('confirmar-voltar').addEventListener('click', () => BD.fecharModal($('modal-confirmar')));
@@ -536,12 +542,15 @@
     valorTotal($('confirmar-total'), totalSucesso);
     els.sucessoDetalhe.textContent = `Venda #${data.numero} · ${comParceria ? 'Parceria — ' + parceriaNome : 'Pista'} · sua comissão ${formatarValor(data.comissao)}`
       + (data.pago_cliente != null ? ` · devolver ao cliente ${formatarValor(data.pago_cliente)}` : '');
-    if (data.pago_cliente != null) mostrarValoresServico(valoresServico.organizacao, Number(data.pago_cliente));
-    els.sucessoCopiar.textContent = '📋 Copiar valor';
+    const org = valoresServico.organizacao;
+    mostrarValoresServico(org, data.pago_cliente != null ? Number(data.pago_cliente) : valoresServico.cliente);
+    valoresServico.total = totalSucesso;
+    const print = printArquivo;
     limparTudo();
     atualizarMinhaSemana();
     modoConfirmacao(true);
-    els.sucessoCopiar.focus();
+    els.sucessoOk.focus();
+    if (print) enviarPrint(data.id, print);
   });
 
   // Copia só o número (ex.: 1083.5), pronto para colar no jogo.
@@ -553,9 +562,66 @@
   });
 
   els.sucessoOk.addEventListener('click', () => BD.fecharModal($('modal-confirmar')));
-  els.sucessoCopiar.addEventListener('click', () => {
-    BD.copiar(String(Math.round(totalSucesso))).then(() => { els.sucessoCopiar.textContent = '✅ Copiado!'; });
+  // ---------------------------------------------------------------- print da venda (vai para o canal do Discord)
+
+  function definirPrint(arquivo) {
+    printArquivo = arquivo;
+    const img = $('print-img');
+    if (img.src) URL.revokeObjectURL(img.src);
+    img.removeAttribute('src');
+    if (arquivo) img.src = URL.createObjectURL(arquivo);
+    $('print-previa').hidden = !arquivo;
+    $('print-colar').hidden = !!arquivo;
+    $('print-area').hidden = !printsAtivo || !sessao || !sessao.registra || $('modal-confirmar').classList.contains('registrada');
+  }
+
+  // Reduz o print (no máximo 1920 px de largura, JPEG) para enviar rápido e caber no limite de 5 MB.
+  async function prepararPrint(arquivo) {
+    if (!arquivo || !/^image\/(png|jpeg|webp)$/.test(arquivo.type)) throw new Error('Use uma imagem PNG, JPG ou WEBP.');
+    const bitmap = await createImageBitmap(arquivo);
+    const escala = Math.min(1, 1920 / bitmap.width);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * escala);
+    canvas.height = Math.round(bitmap.height * escala);
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/jpeg', 0.85));
+    if (!blob || blob.size > 5 * 1024 * 1024) throw new Error('O print ficou grande demais (máximo 5 MB).');
+    return blob;
+  }
+
+  async function receberPrint(arquivo) {
+    try {
+      definirPrint(await prepararPrint(arquivo));
+      $('print-status').hidden = true;
+    } catch (erro) {
+      $('print-status').textContent = '⚠️ ' + BD.mensagemErro(erro);
+      $('print-status').hidden = false;
+    }
+  }
+
+  document.addEventListener('paste', (e) => {
+    if ($('modal-confirmar').hidden || $('print-area').hidden) return;
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith('image/'));
+    if (!item) return;
+    e.preventDefault();
+    receberPrint(item.getAsFile());
   });
+  $('print-colar').addEventListener('click', () => $('print-arquivo').click());
+  $('print-colar').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('print-arquivo').click(); } });
+  $('print-arquivo').addEventListener('change', (e) => { if (e.target.files[0]) receberPrint(e.target.files[0]); e.target.value = ''; });
+  $('print-remover').addEventListener('click', () => definirPrint(null));
+
+  // Depois de registrar: envia o print ao Storage e publica no canal (a venda já está gravada, mesmo se falhar).
+  async function enviarPrint(vendaId, arquivo) {
+    const status = $('print-status');
+    status.textContent = '📤 Enviando o print para o Discord…';
+    status.hidden = false;
+    const caminho = `${vendaId}.jpg`;
+    const envio = await db.storage.from('prints').upload(caminho, arquivo, { contentType: 'image/jpeg', upsert: false });
+    const { error } = envio.error ? envio : await db.rpc('enviar_print_venda', { p_venda_id: vendaId, p_caminho: caminho });
+    status.textContent = error ? `⚠️ A venda foi registrada, mas o print não foi enviado: ${BD.mensagemErro(error)}` : '✅ Print publicado no Discord.';
+  }
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Calculadora de Venda — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=31">
+<link rel="stylesheet" href="css/style.css?v=32">
 </head>
 <body>
 
@@ -185,13 +185,26 @@
       <div><dt>Cliente</dt><dd id="confirmar-cliente">—</dd></div>
     </dl>
     <ul id="confirmar-itens" class="resumo-lista"></ul>
-    <div class="resumo-total"><span>Total</span><strong id="confirmar-total">R$ 0</strong></div>
+    <div class="resumo-total resumo-total-copiar"><span>Total</span><strong id="confirmar-total">R$ 0</strong>
+      <button type="button" class="botao botao-pequeno" data-copiar="total">📋 Copiar valor</button></div>
     <div id="confirmar-servico" class="confirmar-servico" hidden>
       <div class="resumo-copiar"><span>🏢 Organização</span><strong id="confirmar-org-valor">R$ 0</strong>
         <button type="button" class="botao botao-pequeno" data-copiar="organizacao">📋 Copiar</button></div>
       <div class="resumo-copiar resumo-copiar-cliente"><span>💵 Devolver ao cliente</span><strong id="confirmar-cliente-valor">R$ 0</strong>
         <button type="button" class="botao botao-pequeno" data-copiar="cliente">📋 Copiar</button></div>
     </div>
+    <div id="print-area" class="print-area" hidden>
+      <span class="rotulo">📸 Print da venda <span class="opcional">(opcional — publicado no canal do Discord)</span></span>
+      <div id="print-colar" class="print-colar" tabindex="0" role="button" aria-label="Colar ou escolher o print da venda">
+        Cole o print aqui (<kbd>Ctrl</kbd>+<kbd>V</kbd>) ou <u>clique para escolher um arquivo</u>
+      </div>
+      <input id="print-arquivo" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+      <div id="print-previa" class="print-previa" hidden>
+        <img id="print-img" alt="Print da venda">
+        <button type="button" id="print-remover" class="botao-perigo botao-pequeno">Remover print</button>
+      </div>
+    </div>
+    <p id="print-status" class="dica" hidden></p>
     <p id="confirmar-observacao" class="dica" hidden></p>
     <p id="confirmar-erro" class="status erro" hidden></p>
     <div id="confirmar-botoes">
@@ -200,7 +213,6 @@
     </div>
     <div id="sucesso-botoes" hidden>
       <p id="sucesso-detalhe" class="sucesso-detalhe"></p>
-      <button id="sucesso-copiar" type="button" class="botao botao-bloco">📋 Copiar valor</button>
       <button id="sucesso-ok" type="button" class="botao-primario botao-bloco">Nova venda</button>
     </div>
   </div>
@@ -209,6 +221,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=10"></script>
-<script src="js/calculadora.js?v=18"></script>
+<script src="js/calculadora.js?v=19"></script>
 </body>
 </html>

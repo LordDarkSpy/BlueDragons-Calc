@@ -1724,6 +1724,7 @@
     $('cfg-webhook-vendas').value = data.webhook_vendas || '';
     $('cfg-webhook-relatorios').value = data.webhook_relatorios || '';
     $('cfg-webhook-pagamentos').value = data.webhook_pagamentos || '';
+    $('cfg-webhook-prints').value = data.webhook_prints || '';
     $('cfg-notificar').checked = data.notificar_vendas;
     $('cfg-automatico').checked = data.relatorio_automatico;
     $('cfg-relatorio-dia').value = String(data.relatorio_dia || 1);
@@ -1743,7 +1744,8 @@
     const vendas = $('cfg-webhook-vendas').value.trim();
     const relatorios = $('cfg-webhook-relatorios').value.trim();
     const pagamentos = $('cfg-webhook-pagamentos').value.trim();
-    for (const url of [vendas, relatorios, pagamentos]) {
+    const prints = $('cfg-webhook-prints').value.trim();
+    for (const url of [vendas, relatorios, pagamentos, prints]) {
       if (url && !REGEX_WEBHOOK.test(url)) return BD.toast('URL de webhook do Discord inválida.', 'erro');
     }
     const categoria = $('cfg-categoria').value.trim();
@@ -1757,6 +1759,7 @@
       webhook_vendas: vendas || null,
       webhook_relatorios: relatorios || null,
       webhook_pagamentos: pagamentos || null,
+      webhook_prints: prints || null,
       notificar_vendas: $('cfg-notificar').checked,
       site_url: site,
       discord_categoria_parceiros: categoria || null,

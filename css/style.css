@@ -435,6 +435,19 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .resumo-lista li > span:nth-child(2) { margin-left: auto; white-space: nowrap; }
 .resumo-total strong { font-size: 1.6rem; color: var(--ciano); text-shadow: 0 0 12px rgba(47, 224, 255, 0.4); }
 
+/* Confirmação: copiar o total e print da venda (publicado no canal do Discord) */
+.resumo-total-copiar { align-items: center; }
+.resumo-total-copiar .botao-pequeno { flex: 0 0 auto; }
+.print-area { margin: 10px 0 4px; text-align: left; }
+.print-colar {
+  padding: 14px; border: 2px dashed var(--borda); border-radius: 8px; text-align: center;
+  font-size: 0.85rem; color: var(--texto-suave); cursor: pointer;
+}
+.print-colar:hover, .print-colar:focus-visible { border-color: var(--azul); color: var(--texto); outline: none; }
+.print-colar kbd { padding: 1px 5px; border: 1px solid var(--borda); border-radius: 4px; font-size: 0.75rem; }
+.print-previa { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.print-previa img { max-width: 100%; max-height: 180px; border-radius: 6px; border: 1px solid var(--borda); object-fit: contain; }
+
 /* Serviços: valor bruto pago, parte da organização e quanto devolver ao cliente */
 .confirmar-servico { margin: 6px 0 4px; padding: 8px 10px; border: 1px dashed var(--borda); border-radius: 8px; }
 .resumo-copiar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 0; font-size: 0.95rem; }
