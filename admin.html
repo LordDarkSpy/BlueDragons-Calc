@@ -57,6 +57,7 @@
       <button type="button" role="tab" data-aba="config" aria-selected="false" hidden>🔔 Discord</button>
       <button type="button" role="tab" data-aba="gestao" aria-selected="false" hidden>🛡️ Gestão</button>
       <button type="button" role="tab" data-aba="logs" aria-selected="false" hidden>🧾 Logs de login</button>
+      <button type="button" role="tab" data-aba="expurgo" aria-selected="false" hidden>🧹 Expurgo</button>
     </nav>
 
     <p id="sem-abas" class="cartao vazio" hidden>O seu perfil acessa o painel, mas nenhuma aba foi liberada. Peça à liderança para ajustar o perfil.</p>
@@ -279,6 +280,25 @@
         </div>
         <div id="logs-tabela" class="tabela-wrap"></div>
       </div>
+    </section>
+
+    <section id="aba-expurgo" class="painel" role="tabpanel" hidden>
+      <form id="form-expurgo" class="cartao" novalidate>
+        <h2>Expurgo</h2>
+        <p class="dica">Apaga de vez o que for marcado, sem como desfazer. Produtos, usuários, perfis e configurações nunca saem por aqui. Só o DEV vê esta aba.</p>
+        <div id="expurgo-opcoes">
+          <label class="checkbox expurgo-opcao"><input type="checkbox" value="vendas"><span><strong>Vendas e ranking</strong> <span class="etiqueta" data-contagem="vendas"></span><span class="dica">Vendas, itens e os prints enviados. O ranking e o relatório são calculados das vendas e zeram junto.</span></span></label>
+          <label class="checkbox expurgo-opcao"><input type="checkbox" value="pagamentos"><span><strong>Pagamentos de comissão</strong> <span class="etiqueta" data-contagem="pagamentos"></span><span class="dica">Pagamentos semanais registrados aos vendedores.</span></span></label>
+          <label class="checkbox expurgo-opcao"><input type="checkbox" value="parcerias"><span><strong>Parcerias</strong> <span class="etiqueta" data-contagem="parcerias"></span><span class="dica">Parcerias, histórico e imagens. O bot apaga os posts do fórum do Discord em alguns minutos.</span></span></label>
+          <label class="checkbox expurgo-opcao"><input type="checkbox" value="novidades"><span><strong>Novidades e notificações</strong> <span class="etiqueta" data-contagem="novidades"></span></span></label>
+          <label class="checkbox expurgo-opcao"><input type="checkbox" value="logs_login"><span><strong>Logs de login</strong> <span class="etiqueta" data-contagem="logs_login"></span></span></label>
+          <label class="checkbox expurgo-opcao"><input type="checkbox" value="solicitacoes"><span><strong>Pedidos de cadastro</strong> <span class="etiqueta" data-contagem="solicitacoes"></span><span class="dica">Pendentes e recusados.</span></span></label>
+        </div>
+        <label class="rotulo" for="expurgo-confirmacao" style="margin-top:16px">Digite APAGAR para confirmar</label>
+        <input id="expurgo-confirmacao" type="text" autocomplete="off" spellcheck="false" placeholder="APAGAR">
+        <p id="expurgo-status" class="status" hidden></p>
+        <button id="expurgo-executar" type="submit" class="botao botao-perigo botao-bloco" disabled>🧹 Apagar o que foi marcado</button>
+      </form>
     </section>
   </div>
 </main>

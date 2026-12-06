@@ -3757,6 +3757,115 @@ grant execute on function public.bot_aparencia() to authenticated;
 grant execute on function public.bot_aparencia_salvar(text, text, boolean) to authenticated;
 
 -- -----------------------------------------------------------------------------
+-- Expurgo (aba DEV do painel): apaga de vez o que for marcado. Produtos, usuários, perfis e
+-- configurações nunca saem por aqui.
+--   vendas       → vendas e itens (o ranking é calculado das vendas) e os prints no Storage
+--   pagamentos   → pagamentos das comissões semanais
+--   parcerias    → parcerias, histórico e imagens no Storage (o fórum do Discord apaga os posts sozinho)
+--   novidades    → todas as novidades / notificações
+--   logs_login   → logs de login
+--   solicitacoes → pedidos de cadastro (pendentes e recusados)
+-- Os arquivos do Storage não podem ser apagados por SQL: a função devolve os caminhos e o painel
+-- apaga pela API do Storage (política abaixo, só para o DEV).
+-- -----------------------------------------------------------------------------
+create or replace function public._expurgo_itens()
+returns text[]
+language sql immutable
+as $$ select array['vendas', 'pagamentos', 'parcerias', 'novidades', 'logs_login', 'solicitacoes']; $$;
+
+create or replace function public.expurgo_contagens()
+returns jsonb
+language plpgsql stable security definer
+set search_path = public
+as $$
+begin
+  if not public._e_dev() then raise exception 'Só o DEV pode fazer o expurgo.'; end if;
+  return jsonb_build_object(
+    'vendas', (select count(*) from public.vendas),
+    'pagamentos', (select count(*) from public.pagamentos),
+    'parcerias', (select count(*) from public.parcerias),
+    'novidades', (select count(*) from public.novidades),
+    'logs_login', (select count(*) from public.login_logs),
+    'solicitacoes', (select count(*) from public.solicitacoes_cadastro),
+    'prints', (select count(*) from storage.objects where bucket_id = 'prints'),
+    'imagens_parcerias', (select count(*) from storage.objects where bucket_id = 'parcerias'));
+end;
+$$;
+
+create or replace function public.expurgar(p_itens text[], p_confirmacao text)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  v_itens text[] := coalesce(p_itens, '{}');
+  v_apagados jsonb := '{}';
+  v_arquivos jsonb := '{}';
+  n bigint;
+begin
+  if not public._e_dev() then raise exception 'Só o DEV pode fazer o expurgo.'; end if;
+  if coalesce(p_confirmacao, '') <> 'APAGAR' then raise exception 'Digite APAGAR para confirmar o expurgo.'; end if;
+  if cardinality(v_itens) = 0 then raise exception 'Marque o que deve ser apagado.'; end if;
+  if not v_itens <@ public._expurgo_itens() then raise exception 'Item de expurgo inválido.'; end if;
+
+  if 'vendas' = any (v_itens) then
+    v_arquivos := v_arquivos || jsonb_build_object('prints', coalesce((
+      select jsonb_agg(o.name) from storage.objects o where o.bucket_id = 'prints'), '[]'::jsonb));
+    delete from public.venda_itens where true;
+    delete from public.vendas where true;
+    get diagnostics n = row_count;
+    v_apagados := v_apagados || jsonb_build_object('vendas', n);
+  end if;
+
+  if 'pagamentos' = any (v_itens) then
+    delete from public.pagamentos where true;
+    get diagnostics n = row_count;
+    v_apagados := v_apagados || jsonb_build_object('pagamentos', n);
+    delete from public.novidades where tipo = 'pagamento';
+  end if;
+
+  if 'parcerias' = any (v_itens) then
+    v_arquivos := v_arquivos || jsonb_build_object('parcerias', coalesce((
+      select jsonb_agg(o.name) from storage.objects o where o.bucket_id = 'parcerias'), '[]'::jsonb));
+    delete from public.parcerias where true;  -- histórico sai por cascade; vendas ficam sem parceria
+    get diagnostics n = row_count;
+    v_apagados := v_apagados || jsonb_build_object('parcerias', n);
+    delete from public.novidades where tipo = 'parceria';
+  end if;
+
+  if 'novidades' = any (v_itens) then
+    delete from public.novidades where true;
+    get diagnostics n = row_count;
+    v_apagados := v_apagados || jsonb_build_object('novidades', n);
+  end if;
+
+  if 'logs_login' = any (v_itens) then
+    delete from public.login_logs where true;
+    get diagnostics n = row_count;
+    v_apagados := v_apagados || jsonb_build_object('logs_login', n);
+  end if;
+
+  if 'solicitacoes' = any (v_itens) then
+    delete from public.solicitacoes_cadastro where true;
+    get diagnostics n = row_count;
+    v_apagados := v_apagados || jsonb_build_object('solicitacoes', n);
+  end if;
+
+  return jsonb_build_object('apagados', v_apagados, 'arquivos', v_arquivos);
+end;
+$$;
+
+-- O DEV apaga os arquivos devolvidos pelo expurgo (prints e imagens das parcerias).
+drop policy if exists expurgo_dev_apagar on storage.objects;
+create policy expurgo_dev_apagar on storage.objects for delete to authenticated
+  using (bucket_id in ('prints', 'parcerias') and public._e_dev());
+
+revoke execute on function public.expurgo_contagens() from public, anon;
+revoke execute on function public.expurgar(text[], text) from public, anon;
+grant execute on function public.expurgo_contagens() to authenticated;
+grant execute on function public.expurgar(text[], text) to authenticated;
+
+-- -----------------------------------------------------------------------------
 -- Agendamentos
 -- -----------------------------------------------------------------------------
 

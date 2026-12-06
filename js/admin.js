@@ -142,9 +142,10 @@
     config: carregarConfig,
     gestao: carregarGestao,
     logs: carregarLogsLogin,
+    expurgo: carregarExpurgo,
   };
-  // Pode abrir a aba? (Discord e opções gerais: só o DEV, definido no banco; logs de login: a liderança)
-  const podeAba = (nome) => (nome === 'config' ? !!meuPerfil.dev
+  // Pode abrir a aba? (Discord, opções gerais e expurgo: só o DEV, definido no banco; logs de login: a liderança)
+  const podeAba = (nome) => (nome === 'config' || nome === 'expurgo' ? !!meuPerfil.dev
     : nome === 'logs' ? !!(meuPerfil.lider || meuPerfil.dev)
     : pode(ABA_PERMISSAO[nome]));
   const abasLiberadas = () => Object.keys(carregadores).filter(podeAba);
@@ -2069,6 +2070,85 @@
       }).join('')}</tbody></table>`;
   }
   $('logs-atualizar').addEventListener('click', carregarLogsLogin);
+
+  // ================================================================ expurgo (só o DEV)
+
+  const NOMES_EXPURGO = {
+    vendas: 'vendas', pagamentos: 'pagamentos', parcerias: 'parcerias', novidades: 'novidades',
+    logs_login: 'logs de login', solicitacoes: 'pedidos de cadastro',
+  };
+  const caixasExpurgo = () => [...document.querySelectorAll('#expurgo-opcoes input[type="checkbox"]')];
+  const marcadosExpurgo = () => caixasExpurgo().filter((c) => c.checked).map((c) => c.value);
+
+  function statusExpurgo(texto, tipo) {
+    const s = $('expurgo-status');
+    s.hidden = !texto;
+    s.className = `status ${tipo || ''}`;
+    s.textContent = texto || '';
+  }
+
+  function atualizarBotaoExpurgo() {
+    $('expurgo-executar').disabled = !marcadosExpurgo().length || $('expurgo-confirmacao').value.trim() !== 'APAGAR';
+  }
+
+  async function carregarExpurgo() {
+    document.querySelectorAll('[data-contagem]').forEach((e) => { e.textContent = '…'; });
+    const { data, error } = await db.rpc('expurgo_contagens');
+    if (error) {
+      document.querySelectorAll('[data-contagem]').forEach((e) => { e.textContent = ''; });
+      return statusExpurgo(BD.mensagemErro(error), 'erro');
+    }
+    document.querySelectorAll('[data-contagem]').forEach((e) => {
+      const n = Number(data[e.dataset.contagem] || 0);
+      let texto = `${n.toLocaleString('pt-BR')} registro${n === 1 ? '' : 's'}`;
+      if (e.dataset.contagem === 'vendas' && data.prints) texto += ` · ${data.prints} print${data.prints === 1 ? '' : 's'}`;
+      if (e.dataset.contagem === 'parcerias' && data.imagens_parcerias) texto += ` · ${data.imagens_parcerias} imagem${data.imagens_parcerias === 1 ? '' : 'ns'}`;
+      e.textContent = texto;
+    });
+  }
+
+  // Apaga do Storage em lotes (a API aceita listas, mas lotes menores evitam pedidos enormes).
+  async function apagarArquivos(bucket, caminhos) {
+    let falhas = 0;
+    for (let i = 0; i < caminhos.length; i += 100) {
+      const { error } = await db.storage.from(bucket).remove(caminhos.slice(i, i + 100));
+      if (error) falhas += Math.min(100, caminhos.length - i);
+    }
+    return falhas;
+  }
+
+  caixasExpurgo().forEach((c) => c.addEventListener('change', atualizarBotaoExpurgo));
+  $('expurgo-confirmacao').addEventListener('input', atualizarBotaoExpurgo);
+
+  $('form-expurgo').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const itens = marcadosExpurgo();
+    if (!itens.length || $('expurgo-confirmacao').value.trim() !== 'APAGAR') return;
+    const botao = $('expurgo-executar');
+    botao.disabled = true;
+    statusExpurgo('⏳ Apagando…', 'info');
+    const { data, error } = await db.rpc('expurgar', { p_itens: itens, p_confirmacao: 'APAGAR' });
+    if (error) {
+      statusExpurgo(BD.mensagemErro(error), 'erro');
+      atualizarBotaoExpurgo();
+      return;
+    }
+    const arquivos = data.arquivos || {};
+    let falhas = 0;
+    if (arquivos.prints && arquivos.prints.length) falhas += await apagarArquivos('prints', arquivos.prints);
+    if (arquivos.parcerias && arquivos.parcerias.length) falhas += await apagarArquivos('parcerias', arquivos.parcerias);
+
+    const resumo = Object.entries(data.apagados || {})
+      .map(([k, n]) => `${Number(n).toLocaleString('pt-BR')} ${NOMES_EXPURGO[k] || k}`).join(', ');
+    const totalArquivos = (arquivos.prints || []).length + (arquivos.parcerias || []).length;
+    statusExpurgo(`✅ Apagado: ${resumo}${totalArquivos ? ` e ${totalArquivos - falhas} arquivo(s)` : ''}.`
+      + (falhas ? ` ⚠️ ${falhas} arquivo(s) não saíram do Storage.` : ''), falhas ? 'erro' : 'ok');
+    BD.toast('Expurgo concluído.', 'ok');
+    caixasExpurgo().forEach((c) => { c.checked = false; });
+    $('expurgo-confirmacao').value = '';
+    atualizarBotaoExpurgo();
+    await Promise.all([carregarExpurgo(), carregarListasBase()]);
+  });
 
   // ================================================================ início
 

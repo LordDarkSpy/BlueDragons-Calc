@@ -1168,3 +1168,9 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 .log-detalhes { margin-top: 6px; }
 .log-detalhes summary { cursor: pointer; color: var(--texto-suave); font-size: 0.8rem; }
 .log-detalhes pre { max-width: min(80vw, 640px); max-height: 360px; overflow: auto; white-space: pre-wrap; word-break: break-all; font-size: 0.72rem; background: rgba(0, 0, 0, 0.25); padding: 8px; border-radius: 6px; }
+
+/* Expurgo (aba DEV do painel) */
+.expurgo-opcao { align-items: flex-start; }
+.expurgo-opcao input { margin-top: 2px; flex-shrink: 0; }
+.expurgo-opcao .dica { display: block; margin-top: 2px; }
+.expurgo-opcao .etiqueta:empty { display: none; }
