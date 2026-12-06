@@ -1429,7 +1429,8 @@
 
   function editarProduto(p) {
     const novo = !p;
-    p = p || { icone: '📦', categoria: '', craft: [], ativo: true, ordem: (cache.produtos.length + 1) * 10 };
+    p = p || { icone: '📦', categoria: '', craft: [], ativo: true, ordem: (cache.produtos.length + 1) * 10, botoes_quantidade: [1, 5, 10] };
+    const botoesAtuais = Array.isArray(p.botoes_quantidade) ? p.botoes_quantidade : [1, 5, 10];
     abrirEdicao(novo ? 'Novo produto' : `Editar ${p.nome}`, [
       { nome: 'icone', rotulo: 'Ícone (emoji)', valor: p.icone, max: 8, dica: 'Usado no Discord e quando não há imagem.' },
       { nome: 'imagem', rotulo: 'Imagem', valor: p.imagem, max: 300, placeholder: 'img/produtos/serra.svg ou https://…', dica: 'Caminho no site ou link de uma imagem. Deixe vazio para usar o emoji.' },
@@ -1445,6 +1446,9 @@
         dica: 'Descontado do que sobra depois da máquina. O restante é pago ao cliente.' },
       { nome: 'servico_info', tipo: 'html', html: '<p id="servico-info" class="dica">🧾 <strong>Serviço:</strong> os preços acima são os valores brutos por unidade. Conta: bruto − % da máquina; do resultado, − % da organização; o restante é devolvido ao cliente. Na calculadora, o vendedor escolhe a quantidade e vê o bruto, o valor da organização e o valor do cliente (os percentuais não aparecem lá; se precisar, escreva na descrição). O valor da venda (e a base da comissão) é a parte da organização.</p>' },
       { nome: 'ordem', rotulo: 'Ordem na lista', tipo: 'number', valor: p.ordem, dica: 'Menor aparece primeiro.' },
+      { nome: 'mostrar_botoes', rotulo: 'Mostrar botões de quantidade na calculadora (desmarcado: o vendedor só digita a quantidade)', tipo: 'checkbox', valor: botoesAtuais.length > 0 },
+      { nome: 'botoes_quantidade', rotulo: 'Botões de quantidade', valor: (botoesAtuais.length ? botoesAtuais : [1, 5, 10]).join(', '), max: 40, placeholder: '1, 5, 10', inputmode: 'numeric',
+        dica: 'Até 4 valores, separados por vírgula. Cada um vira um par de botões: 1 → − e +; 5 → -5 e +5. Ex.: "1, 10, 100".' },
       { nome: 'craft', rotulo: 'Craft: materiais usados por unidade', tipo: 'craft', valor: p.craft, sugestoes: materiaisConhecidos(),
         dica: 'Ex.: 1 Ferro, 1 Plástico, 1 Vidro. Escolha um material da lista ou digite um novo.' },
       { nome: 'serve_para', rotulo: 'Descrição (serve para)', tipo: 'textarea', valor: p.serve_para, max: 300, largo: true,
@@ -1469,11 +1473,21 @@
         if (!(maquina >= 0 && maquina < 100)) throw new Error('O percentual da máquina deve ser de 0 a menos de 100.');
         if (!(organizacao > 0 && organizacao <= 100)) throw new Error('O percentual da organização deve ser maior que 0 e até 100.');
       }
+      let botoes = [];
+      if (val.mostrar_botoes) {
+        const partes = val.botoes_quantidade.split(/[\s,;]+/).filter(Boolean);
+        botoes = partes.map((t) => Number(t.replace(/\./g, '')));
+        if (!botoes.length) throw new Error('Informe ao menos um valor nos botões de quantidade, ou desmarque "Mostrar botões".');
+        if (botoes.some((n) => !Number.isInteger(n) || n < 1 || n > 1000000)) throw new Error('Os botões de quantidade devem ser números inteiros de 1 a 1.000.000.');
+        botoes = [...new Set(botoes)].sort((a, b) => a - b);
+        if (botoes.length > 4) throw new Error('Use no máximo 4 valores nos botões de quantidade.');
+      }
       const dados = {
         icone: val.icone || '📦', imagem: val.imagem || null, nome: val.nome, categoria: catIgual || categoria || 'Geral',
         preco_com_parceria: com, preco_sem_parceria: sem,
         taxa_maquina: maquina, taxa_organizacao: organizacao,
         permite_parceria: val.permite_parceria,
+        botoes_quantidade: botoes,
         craft: val.craft,
         serve_para: val.serve_para || null,
         ordem: parseInt(val.ordem, 10) || 0, ativo: val.ativo,
@@ -1507,6 +1521,10 @@
     };
     $('campo-permite_parceria').addEventListener('change', ajustarParceria);
     ajustarParceria();
+    // Sem botões de quantidade: a lista fica bloqueada (guarda o que estava escrito para quando marcar de novo).
+    const ajustarBotoes = () => { $('campo-botoes_quantidade').disabled = !$('campo-mostrar_botoes').checked; };
+    $('campo-mostrar_botoes').addEventListener('change', ajustarBotoes);
+    ajustarBotoes();
   }
 
   $('produtos-tabela').addEventListener('click', async (e) => {

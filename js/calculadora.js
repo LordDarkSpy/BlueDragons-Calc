@@ -382,6 +382,15 @@
       els.listaItens.innerHTML = '<h2>Itens</h2><p class="vazio">Nenhum produto cadastrado ainda. Cadastre os produtos no painel.</p>';
       return;
     }
+    // Botões de quantidade do produto (cadastro): cada valor N vira −N / +N; lista vazia = só digitar.
+    const passosDoProduto = (produto) => [...new Set((Array.isArray(produto.botoes_quantidade) ? produto.botoes_quantidade : [1, 5, 10])
+      .map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+    // No celular, o maior par some quando há 3 ou mais (não cabe na linha).
+    const botaoPasso = (n, sinal, passos) => {
+      const rotulo = n === 1 ? (sinal < 0 ? '−' : '+') : `${sinal < 0 ? '-' : '+'}${n.toLocaleString('pt-BR')}`;
+      const classes = [n !== 1 && 'passo-grande', passos.length >= 3 && n === passos[passos.length - 1] && 'passo-maior'].filter(Boolean).join(' ');
+      return `<button type="button"${classes ? ` class="${classes}"` : ''} data-passo="${sinal * n}" aria-label="${sinal < 0 ? 'Diminuir' : 'Aumentar'} ${n}">${rotulo}</button>`;
+    };
     els.listaItens.innerHTML = '<h2>Itens</h2>';
     const categorias = new Set(produtos.map((p) => p.categoria || 'Geral'));
     let categoriaAtual = null;
@@ -396,6 +405,7 @@
         els.listaItens.appendChild(titulo);
       }
       const craft = (produto.craft || []).map((m) => `${m.quantidade} ${m.material}`).join(' + ');
+      const passos = passosDoProduto(produto);
       const linha = document.createElement('div');
       linha.className = 'item-linha';
       linha.id = `linha-${produto.id}`;
@@ -409,13 +419,9 @@
           ${craft ? `<p class="item-craft">Craft: ${esc(craft)}/und.</p>` : ''}
         </div>
         <div class="item-qtd">
-          <button type="button" class="passo-grande" data-passo="-10" aria-label="Diminuir 10">-10</button>
-          <button type="button" class="passo-grande" data-passo="-5" aria-label="Diminuir 5">-5</button>
-          <button type="button" data-passo="-1" aria-label="Diminuir 1">−</button>
+          ${passos.slice().reverse().map((n) => botaoPasso(n, -1, passos)).join('')}
           <input type="text" value="0" inputmode="numeric" maxlength="11" autocomplete="off" aria-label="Quantidade de ${esc(produto.nome)}">
-          <button type="button" data-passo="1" aria-label="Aumentar 1">+</button>
-          <button type="button" class="passo-grande" data-passo="5" aria-label="Aumentar 5">+5</button>
-          <button type="button" class="passo-grande" data-passo="10" aria-label="Aumentar 10">+10</button>
+          ${passos.map((n) => botaoPasso(n, 1, passos)).join('')}
         </div>
         <div class="item-subtotal"></div>`;
       els.listaItens.appendChild(linha);
@@ -657,7 +663,7 @@
 
   async function carregarCatalogo() {
     const [resProdutos, resParcerias] = await Promise.all([
-      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, permite_parceria, servico, taxa_maquina, taxa_organizacao').eq('ativo', true).order('ordem').order('nome'),
+      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, permite_parceria, servico, taxa_maquina, taxa_organizacao, botoes_quantidade').eq('ativo', true).order('ordem').order('nome'),
       db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
     ]);
     if (resProdutos.error) {

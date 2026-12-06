@@ -425,6 +425,12 @@ alter table public.produtos add column if not exists taxa_organizacao numeric(5,
   check (taxa_organizacao is null or (taxa_organizacao > 0 and taxa_organizacao <= 100));
 -- Preço de parceria liberado para o produto? Se não, cobra o preço de pista mesmo numa venda de parceria.
 alter table public.produtos add column if not exists permite_parceria boolean not null default true;
+-- Botões de quantidade na calculadora: cada valor N vira o par −N / +N (até 4 valores; vazio = sem botões, só digitar).
+alter table public.produtos add column if not exists botoes_quantidade int[] not null default '{1,5,10}';
+alter table public.produtos drop constraint if exists produtos_botoes_quantidade_check;
+alter table public.produtos add constraint produtos_botoes_quantidade_check
+  check (cardinality(botoes_quantidade) <= 4 and array_position(botoes_quantidade, null) is null
+         and 0 < all (botoes_quantidade) and 1000000 >= all (botoes_quantidade));
 
 -- (Antigo) valor bruto único do serviço: agora os preços pista/parceria do serviço são os valores brutos.
 alter table public.produtos add column if not exists valor_bruto numeric(12, 2)

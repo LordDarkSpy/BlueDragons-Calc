@@ -376,8 +376,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 @media (max-width: 600px) {
   .item-subtotal { order: 2; }
   .item-qtd { order: 3; flex-basis: 100%; justify-content: center; }
-  .item-qtd .passo-grande[data-passo='-10'],
-  .item-qtd .passo-grande[data-passo='10'] { display: none; }
+  .item-qtd .passo-maior { display: none; }
 }
 
 /* Resumo */
