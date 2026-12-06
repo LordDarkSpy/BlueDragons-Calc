@@ -269,7 +269,8 @@
   // ---------------------------------------------------------------- cálculo
 
   function precoAtual(produto) {
-    return Number(comParceria ? produto.preco_com_parceria : produto.preco_sem_parceria);
+    // Sem preço de parceria liberado, o item cobra o de pista mesmo numa venda de parceria.
+    return Number(comParceria && produto.permite_parceria !== false ? produto.preco_com_parceria : produto.preco_sem_parceria);
   }
 
   // Valor por unidade, curto: R$ 3.600 ou, com centavos, R$ 1,50.
@@ -296,7 +297,7 @@
   // (mesma conta e arredondamento do banco, que recalcula ao registrar).
   const arred = (v) => Math.round(v * 100) / 100;
   function contaServico(produto, qtd = quantidades[produto.id] || 0) {
-    const bruto = arred(qtd * Number(produto.valor_bruto || 0));
+    const bruto = arred(qtd * precoAtual(produto)); // preço bruto pista ou parceria
     const maquina = arred(bruto * Number(produto.taxa_maquina || 0) / 100);
     const organizacao = arred((bruto - maquina) * Number(produto.taxa_organizacao || 0) / 100);
     return { bruto, organizacao, cliente: arred(bruto - maquina - organizacao) };
@@ -363,7 +364,7 @@
     if (document.activeElement !== input) input.value = qtdTexto(qtd);
     input.style.width = `${Math.max(4, input.value.length) + 2}ch`;
     // Serviço: valor bruto por unidade e, à direita, quantidade × bruto (organização e cliente ficam no resumo).
-    const unidade = produto.servico ? Number(produto.valor_bruto || 0) : precoAtual(produto);
+    const unidade = precoAtual(produto);
     linha.querySelector('.item-preco').textContent = `${valorUnidade(unidade)}/und.`;
     linha.querySelector('.item-subtotal').textContent = formatarValor(produto.servico ? contaServico(produto).bruto : unidade * qtd);
     linha.classList.toggle('selecionado', qtd > 0);
@@ -648,7 +649,7 @@
 
   async function carregarCatalogo() {
     const [resProdutos, resParcerias] = await Promise.all([
-      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, servico, valor_bruto, taxa_maquina, taxa_organizacao').eq('ativo', true).order('ordem').order('nome'),
+      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, permite_parceria, servico, taxa_maquina, taxa_organizacao').eq('ativo', true).order('ordem').order('nome'),
       db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
     ]);
     if (resProdutos.error) {

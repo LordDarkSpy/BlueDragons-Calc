@@ -443,7 +443,7 @@
       return `<label class="checkbox largura-total"><input id="${id}" type="checkbox" ${valor ? 'checked' : ''}> ${esc(c.rotulo)}</label>`;
     }
     if (c.tipo === 'select') {
-      return `<div class="${c.largo ? 'largura-total' : ''}">
+      return `<div class="${c.largo ? 'largura-total' : ''}${c.inicioLinha ? ' inicio-linha' : ''}">
         <label class="rotulo" for="${id}">${esc(c.rotulo)} ${c.obrigatorio ? '<span class="obrigatorio">*</span>' : ''}</label>
         <select id="${id}" ${c.desativado ? 'disabled' : ''}>${c.opcoes.map((o) => `<option value="${esc(o.valor)}" ${String(o.valor) === String(valor) ? 'selected' : ''}>${esc(o.texto)}</option>`).join('')}</select>
         ${c.dica ? `<p class="dica">${esc(c.dica)}</p>` : ''}</div>`;
@@ -451,7 +451,7 @@
     const entrada = c.tipo === 'textarea'
       ? `<textarea id="${id}" maxlength="${c.max || 300}" rows="3">${esc(valor)}</textarea>`
       : `<input id="${id}" type="${c.tipo || 'text'}" value="${esc(valor)}" ${c.sugestoes ? `list="lista-${c.nome}"` : ''} ${c.max ? `maxlength="${c.max}"` : ''} ${c.min !== undefined ? `min="${c.min}"` : ''} ${c.passo ? `step="${c.passo}"` : ''} ${c.placeholder ? `placeholder="${esc(c.placeholder)}"` : ''} ${c.inputmode ? `inputmode="${c.inputmode}"` : ''} autocomplete="off">`;
-    return `<div class="${c.largo ? 'largura-total' : ''}">
+    return `<div class="${c.largo ? 'largura-total' : ''}${c.inicioLinha ? ' inicio-linha' : ''}">
       <label class="rotulo" for="${id}">${esc(c.rotulo)} ${c.obrigatorio ? '<span class="obrigatorio">*</span>' : ''}</label>
       ${entrada}${c.sugestoes ? `<datalist id="lista-${c.nome}">${c.sugestoes.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>` : ''}${c.dica ? `<p class="dica">${esc(c.dica)}</p>` : ''}</div>`;
   }
@@ -1415,8 +1415,9 @@
           <td class="coluna-descricao">${p.serve_para ? esc(p.serve_para) : '<span class="dica">—</span>'}</td>
           <td>${esc(p.categoria)}</td>
           ${p.servico
-            ? `<td class="num" colspan="2">Bruto ${formatarValor(p.valor_bruto)} / un. · Máquina ${pct(p.taxa_maquina)} · Organização ${pct(p.taxa_organizacao)}</td>`
-            : `<td class="num">${formatarValor(p.preco_com_parceria)}</td>
+            ? `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
+          <td class="num">${formatarValor(p.preco_sem_parceria)}<br><span class="dica">Máquina ${pct(p.taxa_maquina)} · Org. ${pct(p.taxa_organizacao)}</span></td>`
+            : `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
           <td class="num">${formatarValor(p.preco_sem_parceria)}</td>`}
           <td class="dica">${esc(textoCraft(p.craft)) || '—'}</td>
           <td>${etiquetaAtivo(p.ativo)}</td>
@@ -1437,15 +1438,14 @@
       { nome: 'nome', rotulo: 'Nome', valor: p.nome, obrigatorio: true, max: 60 },
       { nome: 'categoria', rotulo: 'Categoria', valor: p.categoria, max: 30, placeholder: 'Escolha ou digite uma nova', sugestoes: categoriasConhecidas(),
         dica: 'Clique para ver as que já existem, ou digite uma nova.' },
-      { nome: 'preco_sem_parceria', rotulo: 'Preço pista', tipo: 'number', min: 0, valor: p.preco_sem_parceria },
-      { nome: 'preco_com_parceria', rotulo: 'Preço parceria', tipo: 'number', min: 0, valor: p.preco_com_parceria },
-      { nome: 'valor_bruto', rotulo: 'Valor bruto (por unidade)', tipo: 'number', min: 0, passo: 'any', valor: p.valor_bruto,
-        dica: 'Valor bruto pago pelo cliente em cada unidade do serviço.' },
-      { nome: 'taxa_maquina', rotulo: 'Percentual da máquina (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_maquina,
+      { nome: 'permite_parceria', rotulo: 'Permite preço de parceria (desmarcado: cobra o preço de pista mesmo escolhendo um parceiro)', tipo: 'checkbox', valor: p.permite_parceria !== false },
+      { nome: 'preco_sem_parceria', rotulo: 'Preço pista', tipo: 'number', min: 0, passo: 'any', valor: p.preco_sem_parceria, inicioLinha: true },
+      { nome: 'preco_com_parceria', rotulo: 'Preço parceria', tipo: 'number', min: 0, passo: 'any', valor: p.preco_com_parceria },
+      { nome: 'taxa_maquina', rotulo: 'Percentual da máquina (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_maquina, inicioLinha: true,
         dica: 'Descontado do valor bruto pago.' },
       { nome: 'taxa_organizacao', rotulo: 'Percentual da organização (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_organizacao,
         dica: 'Descontado do que sobra depois da máquina. O restante é pago ao cliente.' },
-      { nome: 'servico_info', tipo: 'html', html: '<p id="servico-info" class="dica">🧾 <strong>Serviço:</strong> conta por unidade: valor bruto − % da máquina; do resultado, − % da organização; o restante é devolvido ao cliente. Na calculadora, o vendedor escolhe a quantidade e vê o bruto, o valor da organização e o valor do cliente (os percentuais não aparecem lá; se precisar, escreva na descrição). O valor da venda (e a base da comissão) é a parte da organização.</p>' },
+      { nome: 'servico_info', tipo: 'html', html: '<p id="servico-info" class="dica">🧾 <strong>Serviço:</strong> os preços acima são os valores brutos por unidade. Conta: bruto − % da máquina; do resultado, − % da organização; o restante é devolvido ao cliente. Na calculadora, o vendedor escolhe a quantidade e vê o bruto, o valor da organização e o valor do cliente (os percentuais não aparecem lá; se precisar, escreva na descrição). O valor da venda (e a base da comissão) é a parte da organização.</p>' },
       { nome: 'ordem', rotulo: 'Ordem na lista', tipo: 'number', valor: p.ordem, dica: 'Menor aparece primeiro.' },
       { nome: 'craft', rotulo: 'Craft: materiais usados por unidade', tipo: 'craft', valor: p.craft, sugestoes: materiaisConhecidos(),
         dica: 'Ex.: 1 Ferro, 1 Plástico, 1 Vidro. Escolha um material da lista ou digite um novo.' },
@@ -1457,25 +1457,25 @@
       const categoria = val.categoria.replace(/\s+/g, ' ').trim();
       const catIgual = categoriasConhecidas().find((x) => semAcento(x) === semAcento(categoria));
       const servico = categoriaServico(categoria);
-      let com = 0, sem = 0, bruto = null, maquina = null, organizacao = null;
+      let com = 0, sem = 0, maquina = null, organizacao = null;
+      if (!val.permite_parceria) val.preco_com_parceria = '0';
+      if (val.preco_sem_parceria === '' || val.preco_com_parceria === '') throw new Error(servico ? 'Preencha o preço bruto pista e o preço bruto parceria.' : 'Preencha o preço pista e o preço parceria.');
+      com = Number(val.preco_com_parceria);
+      sem = Number(val.preco_sem_parceria);
+      if (!(com >= 0) || !(sem >= 0)) throw new Error('Os preços devem ser números maiores ou iguais a zero.');
       if (servico) {
-        if (val.valor_bruto === '' || val.taxa_maquina === '' || val.taxa_organizacao === '') throw new Error('Informe o valor bruto, o percentual da máquina e o da organização.');
-        bruto = Number(val.valor_bruto);
-        if (!(bruto > 0)) throw new Error('O valor bruto deve ser maior que zero.');
+        if (!(sem > 0) || (val.permite_parceria && !(com > 0))) throw new Error('Os preços brutos do serviço devem ser maiores que zero.');
+        if (val.taxa_maquina === '' || val.taxa_organizacao === '') throw new Error('Informe o percentual da máquina e o da organização.');
         maquina = Number(val.taxa_maquina);
         organizacao = Number(val.taxa_organizacao);
         if (!(maquina >= 0 && maquina < 100)) throw new Error('O percentual da máquina deve ser de 0 a menos de 100.');
         if (!(organizacao > 0 && organizacao <= 100)) throw new Error('O percentual da organização deve ser maior que 0 e até 100.');
-      } else {
-        if (val.preco_sem_parceria === '' || val.preco_com_parceria === '') throw new Error('Preencha o preço pista e o preço parceria.');
-        com = Number(val.preco_com_parceria);
-        sem = Number(val.preco_sem_parceria);
-        if (!(com >= 0) || !(sem >= 0)) throw new Error('Os preços devem ser números maiores ou iguais a zero.');
       }
       const dados = {
         icone: val.icone || '📦', imagem: val.imagem || null, nome: val.nome, categoria: catIgual || categoria || 'Geral',
         preco_com_parceria: com, preco_sem_parceria: sem,
-        valor_bruto: bruto, taxa_maquina: maquina, taxa_organizacao: organizacao,
+        taxa_maquina: maquina, taxa_organizacao: organizacao,
+        permite_parceria: val.permite_parceria,
         craft: val.craft,
         serve_para: val.serve_para || null,
         ordem: parseInt(val.ordem, 10) || 0, ativo: val.ativo,
@@ -1490,12 +1490,25 @@
     const infoServico = $('servico-info')?.closest('.grade-form > *');
     const ajustarServico = () => {
       const servico = categoriaServico($('campo-categoria').value);
-      ['preco_sem_parceria', 'preco_com_parceria'].forEach((n) => { bloco(n).hidden = servico; });
-      ['valor_bruto', 'taxa_maquina', 'taxa_organizacao'].forEach((n) => { bloco(n).hidden = !servico; });
+      // Serviço: os preços viram "Preço bruto" e os percentuais aparecem na linha de baixo.
+      $('campo-preco_sem_parceria').previousElementSibling.textContent = servico ? 'Preço bruto pista' : 'Preço pista';
+      $('campo-preco_com_parceria').previousElementSibling.textContent = servico ? 'Preço bruto parceria' : 'Preço parceria';
+      ['taxa_maquina', 'taxa_organizacao'].forEach((n) => { bloco(n).hidden = !servico; });
       if (infoServico) infoServico.hidden = !servico;
     };
     $('campo-categoria').addEventListener('input', ajustarServico);
     ajustarServico();
+    // Sem preço de parceria: o campo fica bloqueado e zerado (volta o valor anterior ao marcar de novo).
+    const precoParceria = $('campo-preco_com_parceria');
+    let parceriaAnterior = precoParceria.value;
+    const ajustarParceria = () => {
+      const permite = $('campo-permite_parceria').checked;
+      if (!permite && !precoParceria.disabled) parceriaAnterior = precoParceria.value;
+      precoParceria.disabled = !permite;
+      precoParceria.value = permite ? (precoParceria.value === '0' && parceriaAnterior !== '0' ? parceriaAnterior : precoParceria.value) : '0';
+    };
+    $('campo-permite_parceria').addEventListener('change', ajustarParceria);
+    ajustarParceria();
   }
 
   $('produtos-tabela').addEventListener('click', async (e) => {

@@ -70,7 +70,7 @@
   async function carregarBase() {
     const [filtros, prod, cfg] = await Promise.all([
       db.rpc('vendas_filtros'),
-      db.from('produtos').select('id, nome, icone, imagem, ativo, preco_com_parceria, preco_sem_parceria, servico, valor_bruto, taxa_maquina, taxa_organizacao'),
+      db.from('produtos').select('id, nome, icone, imagem, ativo, preco_com_parceria, preco_sem_parceria, permite_parceria, servico, taxa_maquina, taxa_organizacao'),
       db.from('configuracoes').select('moeda, percentual_comissao').eq('id', 1).maybeSingle(),
     ]);
     if (cfg.data && cfg.data.moeda) BD.moeda = cfg.data.moeda;
@@ -187,14 +187,14 @@
       if (!p || !p.ativo) { fora.push(i.produto_nome); return `<li>${BD.iconeProduto(produtoDoItem(i), 'chip-img')} ${esc(i.produto_nome)} x${i.quantidade} — <span class="status erro">fora da calculadora</span></li>`; }
       let sub;
       if (p.servico) {
-        // mesma quantidade, com o valor bruto e os percentuais atuais do serviço
-        const bruto = Math.round(i.quantidade * Number(p.valor_bruto) * 100) / 100;
+        // mesma quantidade, com o preço bruto (pista ou parceria) e os percentuais atuais do serviço
+        const bruto = Math.round(i.quantidade * Number(v.com_parceria && p.permite_parceria !== false ? p.preco_com_parceria : p.preco_sem_parceria) * 100) / 100;
         const maquina = Math.round(bruto * Number(p.taxa_maquina)) / 100;
         sub = Math.round((bruto - maquina) * Number(p.taxa_organizacao)) / 100;
         comissao += Math.round(sub * percentualComissao * 100) / 100;
       } else {
-        sub = i.quantidade * Number(v.com_parceria ? p.preco_com_parceria : p.preco_sem_parceria);
-        comissao += Math.round(i.quantidade * Number(p.preco_com_parceria) * percentualComissao * 100) / 100;
+        sub = i.quantidade * Number(v.com_parceria && p.permite_parceria !== false ? p.preco_com_parceria : p.preco_sem_parceria);
+        comissao += Math.round(i.quantidade * Number(p.permite_parceria !== false ? p.preco_com_parceria : p.preco_sem_parceria) * percentualComissao * 100) / 100;
       }
       total += sub;
       const mudou = Math.abs(sub - Number(i.subtotal)) > 0.004;

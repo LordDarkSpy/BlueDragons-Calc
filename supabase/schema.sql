@@ -423,7 +423,10 @@ alter table public.produtos add column if not exists taxa_maquina numeric(5, 2)
   check (taxa_maquina is null or (taxa_maquina >= 0 and taxa_maquina < 100));
 alter table public.produtos add column if not exists taxa_organizacao numeric(5, 2)
   check (taxa_organizacao is null or (taxa_organizacao > 0 and taxa_organizacao <= 100));
--- Valor bruto pago por unidade do serviço.
+-- Preço de parceria liberado para o produto? Se não, cobra o preço de pista mesmo numa venda de parceria.
+alter table public.produtos add column if not exists permite_parceria boolean not null default true;
+
+-- (Antigo) valor bruto único do serviço: agora os preços pista/parceria do serviço são os valores brutos.
 alter table public.produtos add column if not exists valor_bruto numeric(12, 2)
   check (valor_bruto is null or valor_bruto > 0);
 -- O que foi cobrado em cada serviço vendido (o subtotal do item é a parte da organização).
@@ -725,16 +728,18 @@ begin
   select categoria into v_padrao from public.produtos where id <> new.id and lower(categoria) = lower(new.categoria) limit 1;
   new.categoria := coalesce(v_padrao, new.categoria);
 
-  -- Serviço: valor bruto e percentuais obrigatórios, sem preço (o craft é opcional). Os outros produtos não guardam esses valores.
+  -- Serviço: os preços pista/parceria são os valores brutos por unidade; percentuais obrigatórios (craft opcional).
+  -- Os outros produtos não guardam percentuais.
   new.servico := public._categoria_servico(new.categoria);
+  new.valor_bruto := null;
+  -- Sem preço de parceria liberado: o preço de parceria fica zerado (cobra o de pista).
+  if not new.permite_parceria then new.preco_com_parceria := 0; end if;
   if new.servico then
-    if new.valor_bruto is null then raise exception 'Informe o valor bruto do serviço.'; end if;
+    if new.preco_sem_parceria <= 0 then raise exception 'Informe o preço bruto pista do serviço.'; end if;
+    if new.permite_parceria and new.preco_com_parceria <= 0 then raise exception 'Informe o preço bruto parceria do serviço.'; end if;
     if new.taxa_maquina is null then raise exception 'Informe o percentual que a máquina cobra.'; end if;
     if new.taxa_organizacao is null then raise exception 'Informe o percentual que a organização cobra.'; end if;
-    new.preco_com_parceria := 0;
-    new.preco_sem_parceria := 0;
   else
-    new.valor_bruto := null;
     new.taxa_maquina := null;
     new.taxa_organizacao := null;
   end if;
@@ -773,6 +778,10 @@ $$;
 drop trigger if exists produto_antes on public.produtos;
 create trigger produto_antes before insert or update on public.produtos
   for each row execute function public._produto_antes();
+
+-- Serviços cadastrados com o valor bruto único: o bruto vira o preço pista e o de parceria (roda uma vez só).
+update public.produtos set preco_sem_parceria = valor_bruto, preco_com_parceria = valor_bruto
+where servico and valor_bruto is not null and preco_sem_parceria = 0;
 
 alter table public.admins enable row level security;
 alter table public.produtos enable row level security;
@@ -981,8 +990,10 @@ create or replace function public._formatar_valor(p_valor numeric)
 returns text
 language sql stable
 as $$
+  -- Centavos só quando houver (R$ 0,16 · R$ 1,50 · R$ 66.000), como no site; até R$ 99 trilhões.
   select coalesce((select moeda from public.configuracoes where id = 1), 'R$ ')
-    || replace(to_char(round(coalesce(p_valor, 0)), 'FM999G999G999G990'), ',', '.');
+    || translate(to_char(x.v, case when x.v = trunc(x.v) then 'FM999,999,999,999,990' else 'FM999,999,999,999,990.00' end), ',.', '.,')
+  from (select round(coalesce(p_valor, 0), 2) as v) x;
 $$;
 
 -- Segunda-feira (fuso de Brasília) da semana que contém a data.
@@ -1254,8 +1265,7 @@ begin
   if tg_op = 'INSERT' then
     if new.ativo then
       perform public._novidade('produto', 'Novo produto: ' || new.nome,
-        case when new.servico then public._valores_servico(new.valor_bruto, new.taxa_maquina, new.taxa_organizacao)
-          else 'Pista ' || public._formatar_valor(new.preco_sem_parceria) || ' · Parceria ' || public._formatar_valor(new.preco_com_parceria) end);
+        'Pista ' || public._formatar_valor(new.preco_sem_parceria) || ' · Parceria ' || public._formatar_valor(new.preco_com_parceria));
     end if;
     return null;
   end if;
@@ -1269,8 +1279,7 @@ begin
   end if;
   if new.ativo and not old.ativo then
     perform public._novidade('produto', 'Produto de volta: ' || new.nome,
-      case when new.servico then public._valores_servico(new.valor_bruto, new.taxa_maquina, new.taxa_organizacao)
-        else 'Pista ' || public._formatar_valor(new.preco_sem_parceria) || ' · Parceria ' || public._formatar_valor(new.preco_com_parceria) end);
+      'Pista ' || public._formatar_valor(new.preco_sem_parceria) || ' · Parceria ' || public._formatar_valor(new.preco_com_parceria));
     return null;
   end if;
   if not new.ativo then return null; end if;
@@ -1282,15 +1291,18 @@ begin
         case when new.preco_com_parceria is distinct from old.preco_com_parceria
           then 'Parceria ' || public._formatar_valor(old.preco_com_parceria) || ' → ' || public._formatar_valor(new.preco_com_parceria) end));
   end if;
-  if new.servico and (new.valor_bruto is distinct from old.valor_bruto or new.taxa_maquina is distinct from old.taxa_maquina
+  if new.servico and old.servico and (new.taxa_maquina is distinct from old.taxa_maquina
                       or new.taxa_organizacao is distinct from old.taxa_organizacao) then
-    perform public._novidade('preco', 'Valores atualizados: ' || new.nome,
-      case when old.servico then public._valores_servico(old.valor_bruto, old.taxa_maquina, old.taxa_organizacao) || ' → ' else '' end
-      || public._valores_servico(new.valor_bruto, new.taxa_maquina, new.taxa_organizacao));
+    perform public._novidade('preco', 'Valores atualizados: ' || new.nome, 'Por unidade na pista: '
+      || public._valores_servico(old.preco_sem_parceria, old.taxa_maquina, old.taxa_organizacao) || ' → '
+      || public._valores_servico(new.preco_sem_parceria, new.taxa_maquina, new.taxa_organizacao));
   end if;
   if new.nome is distinct from old.nome then v_mudou := v_mudou || ('nome (antes: ' || old.nome || ')'); end if;
   if new.serve_para is distinct from old.serve_para then v_mudou := v_mudou || 'descrição'::text; end if;
   if new.craft is distinct from old.craft then v_mudou := v_mudou || 'craft'::text; end if;
+  if new.permite_parceria is distinct from old.permite_parceria then
+    v_mudou := v_mudou || (case when new.permite_parceria then 'preço de parceria liberado' else 'sem preço de parceria (cobra o de pista)' end);
+  end if;
   if new.categoria is distinct from old.categoria then v_mudou := v_mudou || ('categoria: ' || new.categoria); end if;
   if new.imagem is distinct from old.imagem or new.icone is distinct from old.icone then v_mudou := v_mudou || 'imagem'::text; end if;
   if array_length(v_mudou, 1) > 0 then
@@ -1429,7 +1441,7 @@ begin
     raise exception 'A quantidade máxima por item é 999.999.999.';
   end if;
 
-  -- Serviço: quantidade × valor bruto do cadastro; a conta (máquina, organização, cliente) é feita sobre o bruto total.
+  -- Serviço: quantidade × preço bruto (pista ou parceria); a conta (máquina, organização, cliente) é feita sobre o bruto total.
   select coalesce(jsonb_agg(x), '[]'::jsonb),
          coalesce(sum(x.subtotal), 0),
          coalesce(sum(x.comissao), 0)
@@ -1437,18 +1449,20 @@ begin
   from (
     select q.produto_id, p.nome, p.icone, q.quantidade,
            case when p.servico then round(s.valor_organizacao / q.quantidade, 2)
-                when v_com then p.preco_com_parceria else p.preco_sem_parceria end as preco,
+                when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end as preco,
            case when p.servico then s.valor_organizacao
-                else q.quantidade * (case when v_com then p.preco_com_parceria else p.preco_sem_parceria end) end as subtotal,
-           round(case when p.servico then s.valor_organizacao else q.quantidade * p.preco_com_parceria end * v_pct, 2) as comissao,
+                else q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end as subtotal,
+           -- comissão: sobre o preço de parceria (ou o de pista, se o produto não tem preço de parceria)
+           round(case when p.servico then s.valor_organizacao
+                      else q.quantidade * (case when p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end * v_pct, 2) as comissao,
            p.craft as craft_un,
-           case when p.servico then q.quantidade * p.valor_bruto end as valor_bruto,
+           case when p.servico then q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end as valor_bruto,
            p.taxa_maquina, p.taxa_organizacao, s.valor_maquina, s.valor_cliente
     from (select i.produto_id, sum(i.quantidade)::int as quantidade
           from jsonb_to_recordset(p_itens) as i (produto_id uuid, quantidade bigint)
           where i.quantidade > 0 group by i.produto_id) q
     join public.produtos p on p.id = q.produto_id and p.ativo
-    left join lateral public._calculo_servico(q.quantidade * p.valor_bruto, p.taxa_maquina, p.taxa_organizacao) s on p.servico
+    left join lateral public._calculo_servico(q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end), p.taxa_maquina, p.taxa_organizacao) s on p.servico
   ) x;
 
   select count(distinct i.produto_id) into v_esperados
@@ -1989,15 +2003,16 @@ begin
   insert into public.venda_itens (venda_id, produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, comissao, craft,
                                   valor_bruto, taxa_maquina, taxa_organizacao, valor_maquina, valor_cliente)
   select v_id, p.id, p.nome, p.icone, i.quantidade, x.preco, case when p.servico then s.valor_organizacao else i.quantidade * x.preco end,
-         case when p.servico then round(s.valor_organizacao * v_pct, 2) else round(i.quantidade * p.preco_com_parceria * v_pct, 2) end,
+         case when p.servico then round(s.valor_organizacao * v_pct, 2)
+              else round(i.quantidade * (case when p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) * v_pct, 2) end,
          coalesce((select jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::bigint * i.quantidade))
                    from jsonb_array_elements(coalesce(p.craft, '[]'::jsonb)) e), '[]'::jsonb),
-         case when p.servico then i.quantidade * p.valor_bruto end, p.taxa_maquina, p.taxa_organizacao, s.valor_maquina, s.valor_cliente
+         case when p.servico then i.quantidade * (case when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end, p.taxa_maquina, p.taxa_organizacao, s.valor_maquina, s.valor_cliente
   from public.venda_itens i
   join public.produtos p on p.id = i.produto_id
-  left join lateral public._calculo_servico(i.quantidade * p.valor_bruto, p.taxa_maquina, p.taxa_organizacao) s on p.servico
+  left join lateral public._calculo_servico(i.quantidade * (case when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end), p.taxa_maquina, p.taxa_organizacao) s on p.servico
   cross join lateral (select case when p.servico then round(s.valor_organizacao / i.quantidade, 2)
-                                  when v.com_parceria then p.preco_com_parceria else p.preco_sem_parceria end as preco) x
+                                  when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end as preco) x
   where i.venda_id = v.id
   order by p.nome;
 
@@ -2352,7 +2367,7 @@ as $$ select case p_pos when 1 then '🥇' when 2 then '🥈' when 3 then '🥉'
 create or replace function public._num(p_valor numeric)
 returns text
 language sql immutable
-as $$ select replace(to_char(round(coalesce(p_valor, 0)), 'FM999G999G999G990'), ',', '.'); $$;
+as $$ select replace(to_char(round(coalesce(p_valor, 0)), 'FM999G999G999G999G990'), ',', '.'); $$;
 
 -- Uma linha de tabela: textos à esquerda e números à direita, com largura fixa.
 create or replace function public._col(p_texto text, p_largura int, p_direita boolean default false)

@@ -233,6 +233,8 @@ select.invalido { border-color: var(--vermelho); }
 }
 
 .grade-form .largura-total { grid-column: 1 / -1; }
+.grade-form .inicio-linha { grid-column-start: 1; } /* começa uma linha nova (ex.: preços, percentuais) */
+.grade-form input:disabled { opacity: 0.55; cursor: not-allowed; }
 
 /* Botões */
 
