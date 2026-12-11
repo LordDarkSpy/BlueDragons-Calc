@@ -3974,7 +3974,7 @@ create table if not exists public.lavagens (
   produto_id uuid references public.produtos (id) on delete set null,
   produto_nome text not null,
   nome text not null check (length(nome) between 2 and 60),
-  contato text not null check (length(contato) between 2 and 60),
+  contato text check (contato is null or length(contato) between 1 and 60),
   id_cliente text not null check (length(id_cliente) between 1 and 30),
   valor numeric(16, 2) not null check (valor > 0),
   com_parceria boolean not null default false,
@@ -4005,6 +4005,10 @@ create table if not exists public.lavagens (
   atualizado_em timestamptz
 );
 create index if not exists lavagens_status_idx on public.lavagens (status, posicao);
+-- Contato do cliente é opcional.
+alter table public.lavagens alter column contato drop not null;
+alter table public.lavagens drop constraint if exists lavagens_contato_check;
+alter table public.lavagens add constraint lavagens_contato_check check (contato is null or length(contato) between 1 and 60);
 
 -- Leitura: quem vê a página Lavagens. Gravação: só pelas funções abaixo.
 alter table public.lavagens enable row level security;
@@ -4088,7 +4092,7 @@ begin
       'fields', jsonb_build_array(
         jsonb_build_object('name', '👤 Cliente', 'value', left(l.nome, 1024), 'inline', true),
         jsonb_build_object('name', '🆔 ID', 'value', left(l.id_cliente, 1024), 'inline', true),
-        jsonb_build_object('name', '📞 Contato', 'value', left(l.contato, 1024), 'inline', true),
+        jsonb_build_object('name', '📞 Contato', 'value', coalesce(left(l.contato, 1024), '—'), 'inline', true),
         jsonb_build_object('name', '💰 Valor a lavar', 'value', public._formatar_valor(l.valor), 'inline', true),
         jsonb_build_object('name', '🏷️ Tipo', 'value', case when l.com_parceria then '🤝 Parceria' || coalesce(' — ' || l.parceria_nome, '') else '🛣️ Pista' end, 'inline', true),
         jsonb_build_object('name', '⏱ Tempo da lavagem', 'value', v_tempo, 'inline', true),
@@ -4234,7 +4238,7 @@ declare
   v_taxa numeric;
   v_valor numeric := round(coalesce(p_valor, 0), 2);
   v_nome text := left(regexp_replace(btrim(coalesce(p_nome, '')), '\s+', ' ', 'g'), 60);
-  v_contato text := left(regexp_replace(btrim(coalesce(p_contato, '')), '\s+', ' ', 'g'), 60);
+  v_contato text := nullif(left(regexp_replace(btrim(coalesce(p_contato, '')), '\s+', ' ', 'g'), 60), ''); -- opcional
   v_id_cliente text := left(regexp_replace(btrim(coalesce(p_id_cliente, '')), '\s+', ' ', 'g'), 30);
   v_com boolean := coalesce(p_com_parceria, false);
   s record;
@@ -4252,7 +4256,6 @@ begin
   select * into p from public.produtos where id = p_produto_id and servico;
   if p.id is null or (not p.ativo and p.id is distinct from l.produto_id) then raise exception 'Escolha o serviço de lavagem.'; end if;
   if length(v_nome) < 2 then raise exception 'Informe o nome do cliente.'; end if;
-  if length(v_contato) < 2 then raise exception 'Informe o contato do cliente.'; end if;
   if v_id_cliente = '' then raise exception 'Informe o ID do cliente.'; end if;
   if v_valor <= 0 then raise exception 'Informe o valor a lavar.'; end if;
   if v_valor > 99999999999999 then raise exception 'Valor muito alto.'; end if;

@@ -115,7 +115,7 @@
           ${l.status === 'fila' ? `<span class="lavagem-posicao">${i + 1}º</span>` : ''}
           <div class="lavagem-cliente">
             <strong>${esc(l.nome)}</strong> <span class="dica">#${l.numero}</span>
-            <div class="lavagem-dados">🆔 ${copiavel(l.id_cliente, 'ID')} · 📞 ${copiavel(l.contato, 'contato')}</div>
+            <div class="lavagem-dados">🆔 ${copiavel(l.id_cliente, 'ID')}${l.contato ? ` · 📞 ${copiavel(l.contato, 'contato')}` : ''}</div>
           </div>
           <div class="lavagem-etiquetas"><span class="etiqueta ${cor}">${icone} ${etapa}</span>${tipo}</div>
         </div>

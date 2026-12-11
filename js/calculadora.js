@@ -407,11 +407,18 @@
   }
 
   function abrirFilaLavagem(inicial, aoSalvar) {
-    BD.formLavagem({ servicos: produtos.filter((p) => p.servico), parcerias, inicial, aoSalvar });
+    BD.formLavagem({ servicos: produtos.filter((p) => p.servico), parcerias, inicial, aoSalvar, travarTipo: true });
   }
 
   // Lavagem entra na fila pela calculadora; a venda é registrada ao concluir a lavagem (página Lavagens).
   $('botao-fila-lavagem').addEventListener('click', () => {
+    mostrarStatus('', '');
+    // Na parceria, o parceiro é escolhido aqui na calculadora (o agendamento usa o mesmo).
+    if (comParceria && !els.selectParceria.value) {
+      els.selectParceria.classList.add('invalido');
+      els.selectParceria.focus();
+      return mostrarStatus('Selecione o parceiro (cliente da lavagem) antes de agendar.', 'erro');
+    }
     const dados = dadosLavagem();
     if (dados) abrirFilaLavagem(dados, (r) => {
       limparTudo();

@@ -53,11 +53,13 @@
             <input id="lavagem-nome" type="text" maxlength="60" autocomplete="off" placeholder="Nome do cliente"></div>
           <div><label class="rotulo" for="lavagem-id">ID <span class="obrigatorio">*</span></label>
             <input id="lavagem-id" type="text" maxlength="30" autocomplete="off" placeholder="Passaporte (ex.: 10234)"></div>
-          <div><label class="rotulo" for="lavagem-contato">Contato <span class="obrigatorio">*</span></label>
+          <div><label class="rotulo" for="lavagem-contato">Contato <span class="opcional">(opcional)</span></label>
             <input id="lavagem-contato" type="text" maxlength="60" autocomplete="off" placeholder="Telefone ou Discord"></div>
           <div><label class="rotulo" for="lavagem-valor">Valor a lavar <span class="obrigatorio">*</span></label>
             <input id="lavagem-valor" type="text" inputmode="decimal" maxlength="22" autocomplete="off" placeholder="Ex.: 1.000.000"></div>
         </div>
+        <p id="lavagem-tipo-fixo" class="lavagem-tipo-fixo" hidden></p>
+        <div id="lavagem-tipo-bloco">
         <span class="rotulo">Parceiro? <span class="obrigatorio">*</span></span>
         <div class="seletor-parceria" role="radiogroup" aria-label="Cliente parceiro ou não">
           <label><input type="radio" name="lavagem-tipo" value="sem" checked><span>Não (pista)</span></label>
@@ -66,6 +68,7 @@
         <div id="lavagem-parceria-bloco" hidden>
           <label class="rotulo" for="lavagem-parceria">Parceria <span class="opcional">(opcional)</span></label>
           <select id="lavagem-parceria"></select>
+        </div>
         </div>
         <label class="rotulo" for="lavagem-observacao">Observação <span class="opcional">(opcional)</span></label>
         <textarea id="lavagem-observacao" maxlength="300" rows="2" placeholder="Ex.: horário combinado, local de entrega…"></textarea>
@@ -138,6 +141,14 @@
     campo('lavagem-parceria').value = opcoes.parcerias.some((p) => p.id === ini.parceria_id) ? ini.parceria_id : '';
     modal.querySelector(`input[name="lavagem-tipo"][value="${ini.com_parceria ? 'com' : 'sem'}"]`).checked = true;
     campo('lavagem-parceria-bloco').hidden = !ini.com_parceria || !opcoes.parcerias.length;
+    // Vindo da calculadora: pista ou parceria (e o parceiro) já foram escolhidos lá e não mudam aqui.
+    const travado = !!o.travarTipo;
+    campo('lavagem-tipo-bloco').hidden = travado;
+    campo('lavagem-tipo-fixo').hidden = !travado;
+    const parceiroNome = ini.com_parceria && campo('lavagem-parceria').value ? campo('lavagem-parceria').selectedOptions[0].textContent : '';
+    campo('lavagem-tipo-fixo').innerHTML = ini.com_parceria
+      ? `🤝 <strong>Parceria</strong>${parceiroNome ? ` — ${esc(parceiroNome)}` : ''} <span class="dica">(da calculadora)</span>`
+      : '🛣️ <strong>Pista</strong> <span class="dica">(da calculadora)</span>';
     campo('lavagem-nome').value = ini.nome || '';
     campo('lavagem-id').value = ini.id_cliente || '';
     campo('lavagem-contato').value = ini.contato || '';
@@ -148,7 +159,7 @@
     campo('lavagem-salvar').disabled = false;
     mostrarErro('');
     atualizarPrevia();
-    const primeiro = ['lavagem-nome', 'lavagem-id', 'lavagem-contato', 'lavagem-valor'].map(campo).find((c) => !c.value.trim());
+    const primeiro = ['lavagem-nome', 'lavagem-id', 'lavagem-valor'].map(campo).find((c) => !c.value.trim());
     BD.abrirModal(modal, primeiro || campo('lavagem-nome'));
   };
 
@@ -162,8 +173,7 @@
       contato: campo('lavagem-contato').value.trim(),
       valor: lerValor(campo('lavagem-valor').value),
     };
-    const faltando = [['lavagem-nome', dados.nome.length < 2, 'o nome'], ['lavagem-id', !dados.id_cliente, 'o ID'],
-      ['lavagem-contato', dados.contato.length < 2, 'o contato'], ['lavagem-valor', !(dados.valor > 0), 'o valor a lavar']].filter((x) => x[1]);
+    const faltando = [['lavagem-nome', dados.nome.length < 2, 'o nome'], ['lavagem-id', !dados.id_cliente, 'o ID'], ['lavagem-valor', !(dados.valor > 0), 'o valor a lavar']].filter((x) => x[1]);
     modal.querySelectorAll('.invalido').forEach((c) => c.classList.remove('invalido'));
     if (faltando.length) {
       faltando.forEach(([id]) => campo(id).classList.add('invalido'));
@@ -177,7 +187,7 @@
       p_id: l ? l.id : null,
       p_produto_id: campo('lavagem-servico').value,
       p_nome: dados.nome,
-      p_contato: dados.contato,
+      p_contato: dados.contato || null,
       p_id_cliente: dados.id_cliente,
       p_valor: dados.valor,
       p_com_parceria: com,
