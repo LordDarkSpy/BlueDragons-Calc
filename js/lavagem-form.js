@@ -5,17 +5,14 @@
 
   // Mesma conta do banco (_calculo_servico): bruto − lavagem = molhado; − secagem = limpo;
   // cliente = bruto − taxa cobrada; organização = limpo − cliente.
-  BD.contaLavagem = function (produto, valor, comParceria, pctComissao) {
+  BD.contaLavagem = function (produto, valor, comParceria) {
     const bruto = arred(Number(valor) || 0);
     const taxa = Number((comParceria && produto.permite_parceria !== false ? produto.taxa_parceria : produto.taxa_pista) || 0);
     const lavagem = arred(bruto * Number(produto.taxa_maquina || 0) / 100);
     const secagem = arred((bruto - lavagem) * Number(produto.taxa_secagem || 0) / 100);
     const cliente = arred(bruto - arred(bruto * taxa / 100));
     const minutos = Number(produto.minutos_por_10mil) > 0 ? bruto / 10000 * Number(produto.minutos_por_10mil) : null;
-    const organizacao = arred(bruto - lavagem - secagem - cliente);
-    // Organização (taxa − custos) é a base da comissão; o resto é depositado no painel.
-    const comissao = pctComissao == null ? null : arred(organizacao * pctComissao);
-    return { bruto, taxa, lavagem, secagem, cliente, organizacao, minutos, comissao, painel: comissao == null ? null : arred(organizacao - comissao) };
+    return { bruto, taxa, lavagem, secagem, cliente, organizacao: arred(bruto - lavagem - secagem - cliente), minutos };
   };
 
   // "12 min 30 s", "1 h 05 min".
@@ -109,13 +106,11 @@
     const valor = lerValor(campo('lavagem-valor').value);
     const lista = campo('lavagem-previa');
     if (!s || !valor) { lista.innerHTML = ''; return; }
-    const c = BD.contaLavagem(s, valor, comParceria(), opcoes.pctComissao);
+    const c = BD.contaLavagem(s, valor, comParceria());
     lista.innerHTML = `
       <li><span>Lavagem (${BD.esc(String(Number(s.taxa_maquina || 0)).replace('.', ','))}%)</span><span>− ${formatarValor(c.lavagem)}</span></li>
       ${c.secagem ? `<li><span>Secagem (${BD.esc(String(Number(s.taxa_secagem || 0)).replace('.', ','))}% do molhado)</span><span>− ${formatarValor(c.secagem)}</span></li>` : ''}
-      <li><span>🏢 Organização (taxa − custos)</span><span>${formatarValor(c.organizacao)}</span></li>
-      ${c.painel != null ? `<li><span>🎯 Comissão (${BD.esc(String(Math.round(opcoes.pctComissao * 1000) / 10).replace('.', ','))}%)</span><span>${formatarValor(c.comissao)}</span></li>
-      <li><span>🏦 Depositar no painel</span><strong>${formatarValor(c.painel)}</strong></li>` : ''}
+      <li><span>🏢 Organização</span><span>${formatarValor(c.organizacao)}</span></li>
       <li class="lavagem-previa-cliente"><span>💵 Devolver ao cliente (taxa ${BD.esc(String(c.taxa).replace('.', ','))}%)</span><strong>${formatarValor(c.cliente)}</strong></li>
       ${c.minutos != null ? `<li><span>⏱ Tempo da lavagem</span><span>${BD.tempoTexto(c.minutos)}</span></li>` : ''}`;
   }

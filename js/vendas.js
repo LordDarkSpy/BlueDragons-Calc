@@ -99,7 +99,7 @@
   function textoServico(i) {
     if (i.valor_bruto == null) return '';
     const custos = i.valor_secagem != null ? ` · lavagem ${formatarValor(i.valor_maquina)} · secagem ${formatarValor(i.valor_secagem)}` : '';
-    return `x${i.quantidade} — bruto ${formatarValor(i.valor_bruto)}${custos} · organização ${formatarValor(i.subtotal)} (comissão ${formatarValor(i.comissao)} · painel ${formatarValor(Number(i.subtotal) - Number(i.comissao))}) · cliente ${formatarValor(i.valor_cliente)}`;
+    return `x${i.quantidade} — bruto ${formatarValor(i.valor_bruto)}${custos} · organização ${formatarValor(i.subtotal)} · cliente ${formatarValor(i.valor_cliente)}`;
   }
 
   // ---------------------------------------------------------------- lista
@@ -111,7 +111,7 @@
     const ate = $('vendas-ate').value;
 
     let consulta = db.from('vendas')
-      .select('id, numero, criado_em, vendedor_id, vendedor_nome, parceria_id, parceria_nome, com_parceria, cliente, total, comissao, observacao, cancelada, cancelada_em, cancelada_motivo, cancelada_por, refeita_como_numero, refeita_de_numero, venda_itens(produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, comissao, valor_bruto, valor_maquina, valor_secagem, valor_cliente)')
+      .select('id, numero, criado_em, vendedor_id, vendedor_nome, parceria_id, parceria_nome, com_parceria, cliente, total, comissao, observacao, cancelada, cancelada_em, cancelada_motivo, cancelada_por, refeita_como_numero, refeita_de_numero, venda_itens(produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, valor_bruto, valor_maquina, valor_secagem, valor_cliente)')
       .order('criado_em', { ascending: false })
       .limit(1000);
     if (de) consulta = consulta.gte('criado_em', new Date(`${de}T00:00:00`).toISOString());

@@ -1215,6 +1215,3 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 .lavagem-acoes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .lavagem-acoes .botao-primario { width: auto; }
 #botao-fila-lavagem, #sucesso-fila-lavagem { margin-top: 10px; }
-/* Depositar no painel (organização − comissão) */
-.resumo-cliente.resumo-painel strong, .resumo-copiar-painel strong, .lavagem-valores .lavagem-painel strong { color: var(--ciano); }
-.resumo-copiar-painel small { display: block; font-weight: 400; }

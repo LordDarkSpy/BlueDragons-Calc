@@ -15,7 +15,6 @@
   let ocupado = false;
   let lavagemCancelando = null;
   const pode = (p) => BD.pode(perfil, p);
-  const pctComissao = () => (perfil && perfil.percentual_comissao != null ? Number(perfil.percentual_comissao) : null);
 
   const ETAPAS = {
     fila: ['⏳', 'Na fila', 'pendente'],
@@ -122,10 +121,7 @@
         <ul class="lavagem-valores">
           <li><span>Valor a lavar</span><strong>${formatarValor(l.valor)}</strong></li>
           <li><span>Lavagem ${pct(l.taxa_lavagem)}${Number(l.valor_secagem) ? ` · secagem ${pct(l.taxa_secagem)}` : ''}</span><span>− ${formatarValor(Number(l.valor_lavagem) + Number(l.valor_secagem || 0))}</span></li>
-          <li><span>🏢 Organização (taxa − custos)</span><span>${formatarValor(l.valor_organizacao)}</span></li>
-          ${l.valor_painel != null ? `<li><span>🎯 Comissão (${String(Math.round(Number(l.percentual_comissao) * 1000) / 10).replace('.', ',')}%)</span><span>${formatarValor(l.comissao)}</span></li>
-          <li class="lavagem-painel"><span>🏦 Depositar no painel</span><strong>${formatarValor(l.valor_painel)}</strong>
-            <button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(Number(l.valor_painel) * 100) / 100)}">📋</button></li>` : ''}
+          <li><span>🏢 Organização</span><span>${formatarValor(l.valor_organizacao)}</span></li>
           <li class="lavagem-devolver"><span>💵 Devolver ao cliente (taxa ${pct(l.taxa_cliente)})</span>
             <strong>${formatarValor(l.valor_cliente)}</strong>
             <button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(Number(l.valor_cliente) * 100) / 100)}">📋</button></li>
@@ -163,7 +159,7 @@
     const inicioHoje = new Date(); inicioHoje.setHours(0, 0, 0, 0);
     const hoje = historico.filter((l) => l.status === 'concluida' && new Date(l.concluida_em) >= inicioHoje);
     $('kpi-hoje').textContent = hoje.length;
-    $('kpi-hoje-valor').textContent = hoje.length ? `${formatarValor(soma(hoje, 'valor'))} lavados · painel ${formatarValor(soma(hoje, 'valor_painel'))}` : '';
+    $('kpi-hoje-valor').textContent = hoje.length ? `${formatarValor(soma(hoje, 'valor'))} lavados · org. ${formatarValor(soma(hoje, 'valor_organizacao'))}` : '';
   }
 
   // ---------------------------------------------------------------- dados
@@ -235,7 +231,7 @@
     const l = todas().find((x) => x.id === b.dataset.id);
     if (!l) return;
     if (b.dataset.acao === 'editar') {
-      return BD.formLavagem({ servicos, parcerias, lavagem: l, aoSalvar: carregar, pctComissao: pctComissao() });
+      return BD.formLavagem({ servicos, parcerias, lavagem: l, aoSalvar: carregar });
     }
     if (b.dataset.acao === 'cancelar') {
       lavagemCancelando = l;
@@ -271,7 +267,7 @@
   $('lavagens-atualizar').addEventListener('click', carregar);
   $('lavagens-agendar').addEventListener('click', async () => {
     if (!servicos.length) await carregarCatalogo();
-    BD.formLavagem({ servicos, parcerias, inicial: {}, aoSalvar: carregar, pctComissao: pctComissao() });
+    BD.formLavagem({ servicos, parcerias, inicial: {}, aoSalvar: carregar });
   });
   document.querySelectorAll('input[name="historico"]').forEach((r) => r.addEventListener('change', carregar));
 

@@ -1129,8 +1129,6 @@ as $$
     'dev', public._e_dev(),
     'perfil', (select nome from public.perfis where id = v.perfil_id),
     'id_pagamento', v.id_pagamento,
-    -- Comissão do vendedor (a calculadora mostra quanto do serviço vai para o painel: organização − comissão).
-    'percentual_comissao', (select percentual_comissao from public.configuracoes where id = 1),
     -- Sem cadastro ativo: o cadastro existe mas foi desativado? E o pedido de cadastro (pendente/recusado)?
     'desativado', v.id is null and exists (select 1 from public.vendedores x where x.discord_id = public._discord_id()),
     'solicitacao', case when v.id is null then (
@@ -1403,7 +1401,6 @@ begin
                                    then ' · lavagem ' || public._formatar_valor(i.valor_maquina) || ' · secagem ' || public._formatar_valor(i.valor_secagem)
                                    else '' end
                               || E'\n　Organização: **' || public._formatar_valor(i.subtotal) || '**'
-                              || ' (comissão ' || public._formatar_valor(i.comissao) || ' · 🏦 painel **' || public._formatar_valor(i.subtotal - i.comissao) || '**)'
                               || ' · 💵 Devolver ao cliente: **' || public._formatar_valor(i.valor_cliente) || '**'
                          else '**' || i.quantidade || 'x ' || i.produto_nome || '** — ' || public._formatar_valor(i.subtotal) end,
                     E'\n' order by i.id)
@@ -4013,11 +4010,6 @@ create policy lavagens_leitura on public.lavagens for select to authenticated
 -- cada mudança (posição na fila, etapa, valores, conclusão ou cancelamento). O envio é feito na hora de cada ação e
 -- repetido a cada minuto pelo agendamento (Discord fora do ar, limite de envios). Usa a extensão http (o pg_net não faz PATCH).
 alter table public.lavagens add column if not exists discord_msg_id text;
--- Parte da organização = taxa cobrada − lavagem − secagem: é a base da comissão; o resto (organização − comissão)
--- é depositado no painel.
-alter table public.lavagens add column if not exists percentual_comissao numeric(5, 4);
-alter table public.lavagens add column if not exists comissao numeric(16, 2);
-alter table public.lavagens add column if not exists valor_painel numeric(16, 2);
 alter table public.lavagens add column if not exists discord_hash text;
 alter table public.lavagens add column if not exists discord_ok boolean not null default false;
 
@@ -4094,9 +4086,6 @@ begin
         jsonb_build_object('name', '⏱ Tempo da lavagem', 'value', v_tempo, 'inline', true),
         jsonb_build_object('name', '🧼 Lavagem + secagem', 'value', public._formatar_valor(coalesce(l.valor_lavagem, 0) + coalesce(l.valor_secagem, 0)), 'inline', true),
         jsonb_build_object('name', '🏢 Organização', 'value', public._formatar_valor(l.valor_organizacao), 'inline', true),
-        jsonb_build_object('name', '🎯 Comissão (' || replace(trim_scale(round(coalesce(l.percentual_comissao, 0) * 100, 2))::text, '.', ',') || '%)',
-                           'value', public._formatar_valor(l.comissao), 'inline', true),
-        jsonb_build_object('name', '🏦 Depositar no painel', 'value', '**' || public._formatar_valor(l.valor_painel) || '**', 'inline', true),
         jsonb_build_object('name', '💵 Devolver ao cliente', 'value', '**' || public._formatar_valor(l.valor_cliente) || '**', 'inline', true))
         || case when l.observacao is not null then jsonb_build_array(jsonb_build_object('name', '📝 Observação', 'value', left(l.observacao, 1024))) else '[]'::jsonb end,
       'footer', jsonb_build_object('text', left('Agendada por ' || coalesce(l.criado_por_nome, '—')
@@ -4240,7 +4229,6 @@ declare
   v_contato text := left(regexp_replace(btrim(coalesce(p_contato, '')), '\s+', ' ', 'g'), 60);
   v_id_cliente text := left(regexp_replace(btrim(coalesce(p_id_cliente, '')), '\s+', ' ', 'g'), 30);
   v_com boolean := coalesce(p_com_parceria, false);
-  v_pct numeric := coalesce((select percentual_comissao from public.configuracoes where id = 1), 0.15);
   s record;
 begin
   v_vendedor := public._exigir_vendedor();
@@ -4274,15 +4262,13 @@ begin
   if p_id is null then
     insert into public.lavagens (produto_id, produto_nome, nome, contato, id_cliente, valor, com_parceria, parceria_id, parceria_nome,
                                  observacao, taxa_lavagem, taxa_secagem, taxa_cliente, valor_lavagem, valor_secagem,
-                                 valor_organizacao, valor_cliente, minutos, posicao, venda_id, venda_numero, criado_por_id, criado_por_nome,
-                                 percentual_comissao, comissao, valor_painel)
+                                 valor_organizacao, valor_cliente, minutos, posicao, venda_id, venda_numero, criado_por_id, criado_por_nome)
     values (p.id, p.nome, v_nome, v_contato, v_id_cliente, v_valor, v_com, v_parceria.id, v_parceria.nome,
             nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), p.taxa_maquina, p.taxa_secagem, v_taxa,
             s.valor_maquina, s.valor_secagem, s.valor_organizacao, s.valor_cliente,
             case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end,
             coalesce((select max(posicao) from public.lavagens), 0) + 1, v_venda.id, v_venda.numero,
-            v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome),
-            v_pct, round(s.valor_organizacao * v_pct, 2), s.valor_organizacao - round(s.valor_organizacao * v_pct, 2))
+            v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
     returning * into l;
   else
     update public.lavagens set
@@ -4292,8 +4278,6 @@ begin
       taxa_lavagem = p.taxa_maquina, taxa_secagem = p.taxa_secagem, taxa_cliente = v_taxa,
       valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem, valor_organizacao = s.valor_organizacao,
       valor_cliente = s.valor_cliente,
-      percentual_comissao = v_pct, comissao = round(s.valor_organizacao * v_pct, 2),
-      valor_painel = s.valor_organizacao - round(s.valor_organizacao * v_pct, 2),
       minutos = case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end,
       atualizado_por = public._nome_logado(), atualizado_em = now(), discord_ok = false
     where id = p_id
