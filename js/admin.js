@@ -278,11 +278,11 @@
     const lav = r.lavagens || {};
     $('rel-lavagens').innerHTML = Number(lav.quantidade) > 0
       ? `<table><tbody>${[
-          ['💰 Valor lavado (bruto)', formatarValor(lav.bruto)],
-          ['💵 Pago a clientes', formatarValor(lav.cliente)],
-          ['🏦 Depositado no painel', formatarValor(lav.painel)],
-          ['🤝 Comissão paga', formatarValor(lav.comissao)],
-        ].map(([a, b]) => `<tr><td>${a}</td><td class="num"><strong>${b}</strong></td></tr>`).join('')}</tbody></table>`
+          ['🏦 Organização', formatarValor(lav.painel)],
+          ['💵 Cliente', formatarValor(lav.cliente)],
+          ['💸 Custo', formatarValor(lav.custos)],
+        ].map(([a, b]) => `<tr><td>${a}</td><td class="num"><strong>${b}</strong></td></tr>`).join('')}</tbody>
+          <tfoot><tr><td>Valor lavado</td><td class="num">${formatarValor(lav.bruto)}</td></tr></tfoot></table>`
       : '<p class="vazio">Nenhuma lavagem vendida no período.</p>';
     $('rel-craft').innerHTML = (r.craft || []).length
       ? `<table><thead><tr><th>Material</th><th class="num">Quantidade</th></tr></thead>
@@ -457,8 +457,8 @@
       ['Parceria', 'Vendas', 'Total'], ...r.por_parceria.map((x) => [x.nome, x.quantidade, x.total]), [],
       ['Produto', 'Quantidade', 'Total', 'Craft usado'], ...r.por_produto.map((x) => [x.nome, x.quantidade, x.total, (x.craft || []).map((m) => `${m.quantidade} ${m.nome}`).join(' · ')]), [],
       ['Craft', 'Quantidade'], ...(r.craft || []).map((x) => [x.nome, x.quantidade]), [],
-      ['Lavagem de dinheiro', 'Valor lavado (bruto)', 'Pago a clientes', 'Depositado no painel', 'Comissão paga'],
-      ['', r.lavagens?.bruto || 0, r.lavagens?.cliente || 0, r.lavagens?.painel || 0, r.lavagens?.comissao || 0], [],
+      ['Lavagem de dinheiro', 'Organização', 'Cliente', 'Custo', 'Valor lavado'],
+      ['', r.lavagens?.painel || 0, r.lavagens?.cliente || 0, r.lavagens?.custos || 0, r.lavagens?.bruto || 0], [],
     ];
     const pv = r.previsao;
     if (pv && (pv.produtos || []).length) {

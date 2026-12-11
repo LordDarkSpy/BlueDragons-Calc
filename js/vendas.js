@@ -98,8 +98,8 @@
   // Serviço vendido: valor bruto, parte da organização e quanto voltou ao cliente.
   function textoServico(i) {
     if (i.valor_bruto == null) return '';
-    const custos = i.valor_secagem != null ? ` · lavagem ${formatarValor(i.valor_maquina)} · secagem ${formatarValor(i.valor_secagem)}` : '';
-    return `x${i.quantidade} — bruto ${formatarValor(i.valor_bruto)}${custos} · painel ${formatarValor(i.subtotal)} · cliente ${formatarValor(i.valor_cliente)}`;
+    const custo = Number(i.valor_maquina || 0) + Number(i.valor_secagem || 0);
+    return `x${i.quantidade} — bruto ${formatarValor(i.valor_bruto)} · custo ${formatarValor(custo)} · painel ${formatarValor(i.subtotal)} · cliente ${formatarValor(i.valor_cliente)}`;
   }
 
   // ---------------------------------------------------------------- lista

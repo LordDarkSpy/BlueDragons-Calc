@@ -1477,13 +1477,11 @@ begin
 
   select string_agg(coalesce('<:' || e.nome || ':' || e.emoji_id || '> ', i.icone || ' ', '')
                     || case when i.valor_bruto is not null
-                         then '**' || i.quantidade || 'x ' || i.produto_nome || '** — bruto ' || public._formatar_valor(i.valor_bruto)
-                              || case when i.valor_secagem is not null
-                                   then ' · lavagem ' || public._formatar_valor(i.valor_maquina) || ' · secagem ' || public._formatar_valor(i.valor_secagem)
-                                   else '' end
-                              || E'\n　🏦 Depositar no painel: **' || public._formatar_valor(i.subtotal) || '**'
-                              || ' · 💵 Devolver ao cliente: **' || public._formatar_valor(i.valor_cliente) || '**'
-                         else '**' || i.quantidade || 'x ' || i.produto_nome || '** — ' || public._formatar_valor(i.subtotal) end,
+                         then '**' || i.produto_nome || '** · ' || public._formatar_valor(i.valor_bruto) || ' lavados'
+                              || E'\n　🏦 Org **' || public._formatar_valor(i.subtotal) || '**'
+                              || '  ·  💵 Cliente **' || public._formatar_valor(i.valor_cliente) || '**'
+                              || '  ·  💸 Custo ' || public._formatar_valor(coalesce(i.valor_maquina, 0) + coalesce(i.valor_secagem, 0))
+                         else '**' || i.quantidade || '× ' || i.produto_nome || '** · ' || public._formatar_valor(i.subtotal) end,
                     E'\n' order by i.id)
     into v_itens
     from public.venda_itens i left join public.discord_emojis e on e.produto_id = i.produto_id
@@ -1492,19 +1490,13 @@ begin
 
   v_campos := jsonb_build_array(
     jsonb_build_object('name', '👤 Vendedor', 'value', v.vendedor_nome, 'inline', true),
-    jsonb_build_object('name', '🏷️ Tipo de venda', 'value',
-      case when v.com_parceria then '🤝 Parceria' else '🛣️ Pista' end, 'inline', true)
-  );
-  if coalesce(v.cliente, v.parceria_nome, '') <> '' then
-    v_campos := v_campos || jsonb_build_object('name', case when v.com_parceria then '🤝 Cliente (parceiro)' else '🧍 Cliente' end,
-      'value', coalesce(v.cliente, v.parceria_nome), 'inline', true);
-  end if;
-  v_campos := v_campos || jsonb_build_array(
-    jsonb_build_object('name', 'Total', 'value', '**' || public._formatar_valor(v.total) || '**', 'inline', true),
-    jsonb_build_object('name', 'Comissão', 'value', public._formatar_valor(v.comissao), 'inline', true)
+    jsonb_build_object('name', case when v.com_parceria then '🤝 Parceria' else '🛣️ Pista' end,
+      'value', coalesce(nullif(v.cliente, ''), nullif(v.parceria_nome, ''), '—'), 'inline', true),
+    jsonb_build_object('name', '💰 Total', 'value', '**' || public._formatar_valor(v.total) || '**'
+      || case when coalesce(v.comissao, 0) > 0 then E'\ncomissão ' || public._formatar_valor(v.comissao) else '' end, 'inline', true)
   );
   if coalesce(v.observacao, '') <> '' then
-    v_campos := v_campos || jsonb_build_object('name', 'Observação', 'value', left(v.observacao, 1024));
+    v_campos := v_campos || jsonb_build_object('name', '📝 Observação', 'value', left(v.observacao, 1024));
   end if;
 
   v_corpo := jsonb_build_object(
@@ -1515,7 +1507,6 @@ begin
       'color', case when v.com_parceria then 3447003 else 2001125 end,
       'description', left(coalesce(v_itens, '—'), 4000),
       'fields', v_campos,
-      'thumbnail', jsonb_build_object('url', public._url_imagem('img/logo.png')),
       'footer', jsonb_build_object('text', 'Calculadora ' || c.nome_organizacao, 'icon_url', public._url_imagem('img/logo.png')),
       'timestamp', to_char(v.criado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
     )))
@@ -2617,8 +2608,17 @@ as $$
               else rpad(left(coalesce(p_texto, ''), p_largura), p_largura) end;
 $$;
 
--- Monta a mensagem do relatório: um único embed, com tabelas no estilo da planilha.
+-- Monta a mensagem do relatório: resumo em cartões e cada tabela num campo próprio; a previsão vai num segundo embed.
 -- r: resultado de _relatorio (+ total_anterior, opcional).
+-- Campo de embed com uma tabela em bloco de código (colunas alinhadas no Discord); vazio se não houver linhas.
+create or replace function public._campo_tabela(p_nome text, p_linhas text, p_inline boolean default false)
+returns jsonb
+language sql immutable
+as $$
+  select case when coalesce(p_linhas, '') = '' then '[]'::jsonb
+              else jsonb_build_array(jsonb_build_object('name', p_nome, 'value', '```' || E'\n' || left(p_linhas, 1000) || E'\n' || '```', 'inline', p_inline)) end;
+$$;
+
 create or replace function public._corpo_relatorio(r jsonb, p_simulado boolean default false)
 returns jsonb
 language plpgsql stable security definer
@@ -2633,147 +2633,102 @@ declare
   v_total numeric := coalesce((r->>'total')::numeric, 0);
   v_anterior numeric := (r->>'total_anterior')::numeric;
   v_pct numeric := round(coalesce((r->>'percentual_comissao')::numeric, 0) * 100, 1);
-  v_moeda text := btrim((select moeda from public.configuracoes where id = 1));
   v_itens numeric;
-  v_txt text;
   v_var text := '';
-  v_tab text := '';
   v_linhas text;
-  v_prev text;
+  v_campos jsonb;
+  v_prev jsonb := '[]'::jsonb;
   v_embeds jsonb;
+  l jsonb := r->'lavagens';
 begin
   select * into c from public.configuracoes where id = 1;
   select coalesce(sum((e->>'quantidade')::numeric), 0) into v_itens from jsonb_array_elements(coalesce(r->'por_produto', '[]')) e;
   if v_anterior is not null and v_anterior > 0 then
-    v_var := ' · ' || case when v_total >= v_anterior then '📈 +' else '📉 ' end
+    v_var := '  ·  ' || case when v_total >= v_anterior then '📈 +' else '📉 ' end
              || round((v_total - v_anterior) / v_anterior * 100) || '% vs. semana anterior';
   end if;
 
-  -- RESUMO (todas as tabelas têm no máximo 37 caracteres por linha, para não quebrar no Discord)
-  v_tab := 'RESUMO' || E'\n'
-    || public._col('Total vendido', 23) || public._col(public._num(v_total), 14, true) || E'\n'
-    || public._col('Vendas', 23) || public._col(v_qtd::text, 14, true) || E'\n'
-    || public._col('Itens vendidos', 23) || public._col(public._num(v_itens), 14, true) || E'\n'
-    || public._col('Com parceria', 23) || public._col(public._num((r->>'total_com_parceria')::numeric), 14, true) || E'\n'
-    || public._col('Pista', 23) || public._col(public._num((r->>'total_sem_parceria')::numeric), 14, true) || E'\n'
-    || public._col('Comissões (' || v_pct || '%)', 23) || public._col(public._num((r->>'comissao')::numeric), 14, true);
+  -- Resumo em cartões (3 por linha).
+  v_campos := jsonb_build_array(
+    jsonb_build_object('name', '💰 Total vendido', 'value', '**' || public._formatar_valor(v_total) || '**', 'inline', true),
+    jsonb_build_object('name', '🧾 Vendas', 'value', '**' || v_qtd::text || '**', 'inline', true),
+    jsonb_build_object('name', '💸 Comissões (' || replace(trim_scale(v_pct)::text, '.', ',') || '%)', 'value', public._formatar_valor((r->>'comissao')::numeric), 'inline', true));
 
-  -- LAVAGEM DE DINHEIRO (só quando houve lavagem vendida na semana)
-  if coalesce((r->'lavagens'->>'quantidade')::int, 0) > 0 then
-    v_tab := v_tab || E'\n\n' || 'LAVAGEM DE DINHEIRO' || E'\n' || repeat('-', 37) || E'\n'
-      || public._col('Valor lavado (bruto)', 23) || public._col(public._num((r->'lavagens'->>'bruto')::numeric), 14, true) || E'\n'
-      || public._col('Pago a clientes', 23) || public._col(public._num((r->'lavagens'->>'cliente')::numeric), 14, true) || E'\n'
-      || public._col('Depositado no painel', 23) || public._col(public._num((r->'lavagens'->>'painel')::numeric), 14, true) || E'\n'
-      || public._col('Comissão paga', 23) || public._col(public._num((r->'lavagens'->>'comissao')::numeric), 14, true);
+  -- Lavagem: só o que é da organização, do cliente e o custo.
+  if coalesce((l->>'quantidade')::int, 0) > 0 then
+    v_campos := v_campos || public._campo_tabela('🫧 Lavagem de dinheiro',
+         public._col('Organização', 22) || public._col(public._num((l->>'painel')::numeric), 15, true) || E'\n'
+      || public._col('Cliente', 22) || public._col(public._num((l->>'cliente')::numeric), 15, true) || E'\n'
+      || public._col('Custo', 22) || public._col(public._num((l->>'custos')::numeric), 15, true) || E'\n'
+      || repeat('─', 37) || E'\n'
+      || public._col('Valor lavado', 22) || public._col(public._num((l->>'bruto')::numeric), 15, true));
   end if;
 
   if jsonb_array_length(coalesce(r->'por_vendedor', '[]')) > 0 then
-    -- VENDEDORES: 13 + 5 + 10 + 9 = 37
-    select string_agg(public._col(ord || '.' || (e->>'nome'), 13) || public._col(e->>'quantidade', 5, true)
-                      || public._col(public._num((e->>'total')::numeric), 10, true)
-                      || public._col(public._num((e->>'comissao')::numeric), 9, true),
-                      E'\n' order by ord)
+    select string_agg(public._col(e->>'nome', 18) || public._col(e->>'quantidade', 4, true)
+                      || public._col(public._num((e->>'total')::numeric), 15, true), E'\n' order by ord)
       into v_linhas
-      from jsonb_array_elements(r->'por_vendedor') with ordinality t (e, ord) where ord <= 12;
-    v_tab := v_tab || E'\n\n'
-      || public._col('VENDEDOR', 13) || public._col('VEND', 5, true) || public._col('TOTAL', 10, true) || public._col('COMISSÃO', 9, true) || E'\n'
-      || repeat('-', 37) || E'\n' || v_linhas || E'\n' || repeat('-', 37) || E'\n'
-      || public._col('TOTAL', 13) || public._col(v_qtd::text, 5, true) || public._col(public._num(v_total), 10, true)
-      || public._col(public._num((r->>'comissao')::numeric), 9, true);
+      from jsonb_array_elements(r->'por_vendedor') with ordinality t (e, ord) where ord <= 10;
+    v_campos := v_campos || public._campo_tabela('👥 Vendedores', v_linhas);
 
-    -- PAGAMENTO (quem tem comissão, com o ID para pagamento): 13 + 1 + 12 + 11 = 37 (espaço entre o nome e o ID)
-    select string_agg(public._col(e->>'nome', 13) || ' ' || public._col(coalesce(nullif(e->>'id_pagamento', ''), '-'), 12)
-                      || public._col(case when (e->>'pendente')::numeric <= 0 then 'PAGO' else public._num((e->>'pendente')::numeric) end, 11, true),
-                      E'\n' order by ord)
+    select string_agg(public._col(e->>'nome', 16) || ' ' || public._col(coalesce(nullif(e->>'id_pagamento', ''), '-'), 9)
+                      || public._col(public._num((e->>'pendente')::numeric), 11, true), E'\n' order by ord)
       into v_linhas
       from jsonb_array_elements(r->'por_vendedor') with ordinality t (e, ord)
-      where (e->>'comissao')::numeric > 0 and ord <= 12;
-    if v_linhas is not null then
-      v_tab := v_tab || E'\n\n'
-        || public._col('PAGAMENTO', 13) || ' ' || public._col('ID PGTO', 12) || public._col('A PAGAR', 11, true) || E'\n'
-        || repeat('-', 37) || E'\n' || v_linhas;
-    end if;
+      where (e->>'pendente')::numeric > 0 and ord <= 10;
+    v_campos := v_campos || public._campo_tabela('⏳ Comissões a pagar', v_linhas);
 
-    -- PARCERIAS: 20 + 5 + 12 = 37
-    select string_agg(public._col(e->>'nome', 20) || public._col(e->>'quantidade', 5, true)
-                      || public._col(public._num((e->>'total')::numeric), 12, true), E'\n' order by ord)
+    select string_agg(public._col(e->>'nome', 22) || public._col(e->>'quantidade', 4, true)
+                      || public._col(public._num((e->>'total')::numeric), 11, true), E'\n' order by ord)
       into v_linhas
-      from jsonb_array_elements(r->'por_parceria') with ordinality t (e, ord) where ord <= 8;
-    if v_linhas is not null then
-      v_tab := v_tab || E'\n\n'
-        || public._col('CLIENTE/PARCERIA', 20) || public._col('VEND', 5, true) || public._col('TOTAL', 12, true) || E'\n'
-        || repeat('-', 37) || E'\n' || v_linhas;
-    end if;
+      from jsonb_array_elements(r->'por_parceria') with ordinality t (e, ord) where ord <= 6;
+    v_campos := v_campos || public._campo_tabela('🤝 Clientes', v_linhas);
 
-    -- PRODUTOS: 20 + 5 + 12 = 37
-    select string_agg(public._col(e->>'nome', 20) || public._col(public._num((e->>'quantidade')::numeric), 5, true)
-                      || public._col(public._num((e->>'total')::numeric), 12, true), E'\n' order by ord)
+    -- Serviços (lavagem) já têm o bloco próprio acima.
+    select string_agg(public._col(e->>'nome', 20) || public._col(public._num((e->>'quantidade')::numeric), 6, true)
+                      || public._col(public._num((e->>'total')::numeric), 11, true), E'\n' order by ord)
       into v_linhas
-      from jsonb_array_elements(r->'por_produto') with ordinality t (e, ord) where ord <= 10;
-    if v_linhas is not null then
-      v_tab := v_tab || E'\n\n'
-        || public._col('PRODUTO', 20) || public._col('QTD', 5, true) || public._col('TOTAL', 12, true) || E'\n'
-        || repeat('-', 37) || E'\n' || v_linhas;
-    end if;
+      from jsonb_array_elements(r->'por_produto') with ordinality t (e, ord)
+      where ord <= 10 and not exists (select 1 from public.produtos p where p.nome = e->>'nome' and p.servico);
+    v_campos := v_campos || public._campo_tabela('📦 Produtos', v_linhas);
 
-    -- CRAFT: 25 + 12 = 37
     select string_agg(public._col(e->>'nome', 25) || public._col(public._qtd((e->>'quantidade')::numeric), 12, true), E'\n' order by ord)
       into v_linhas
-      from jsonb_array_elements(coalesce(r->'craft', '[]')) with ordinality t (e, ord) where ord <= 15;
-    if v_linhas is not null then
-      v_tab := v_tab || E'\n\n'
-        || public._col('CRAFT USADO', 25) || public._col('QTD', 12, true) || E'\n'
-        || repeat('-', 37) || E'\n' || v_linhas;
-    end if;
-  else
-    v_tab := v_tab || E'\n\n' || 'Nenhuma venda registrada nesta semana.';
+      from jsonb_array_elements(coalesce(r->'craft', '[]')) with ordinality t (e, ord) where ord <= 10;
+    v_campos := v_campos || public._campo_tabela('🧰 Craft usado', v_linhas);
   end if;
-
-  v_txt := '**Semana de ' || to_char(v_ini, 'DD/MM') || ' a ' || to_char(v_fim, 'DD/MM/YYYY') || '**' || v_var
-           || E'\n' || 'Valores em ' || coalesce(nullif(v_moeda, ''), 'R$') || E'\n'
-           || '```' || E'\n' || left(v_tab, 3600) || E'\n' || '```';
 
   v_embeds := jsonb_build_array(jsonb_build_object(
       'author', jsonb_build_object('name', c.nome_organizacao, 'icon_url', v_logo),
       'title', '📊 Relatório semanal' || case when p_simulado then ' (simulação)' else '' end,
-      'description', v_txt,
-      'color', 2001125));
+      'description', '**' || to_char(v_ini, 'DD/MM') || ' a ' || to_char(v_fim, 'DD/MM/YYYY') || '**' || v_var
+        || case when v_qtd = 0 then E'\n\nNenhuma venda registrada nesta semana.' else '' end,
+      'color', 2001125,
+      'fields', v_campos));
 
-  -- PREVISÃO DA PRÓXIMA SEMANA (segundo embed): vendas esperadas e materiais de craft
+  -- Previsão da próxima semana.
   if jsonb_array_length(coalesce(r->'previsao'->'produtos', '[]')) > 0 then
-    v_prev := '';
-    select string_agg(public._col('Valor lavado', 23) || public._col(public._num((e->>'bruto')::numeric), 14, true), E'\n')
-      into v_linhas
+    select coalesce(jsonb_agg(jsonb_build_object('name', '🫧 Lavagem prevista', 'value', '**' || public._formatar_valor((e->>'bruto')::numeric) || '**', 'inline', true)), '[]'::jsonb)
+      into v_prev
       from jsonb_array_elements(r->'previsao'->'produtos') e where (e->>'servico')::boolean;
-    if v_linhas is not null then
-      v_prev := 'LAVAGEM DE DINHEIRO' || E'\n' || repeat('-', 37) || E'\n' || v_linhas || E'\n\n';
-    end if;
-    select string_agg(public._col(e->>'nome', 20) || public._col(public._num((e->>'quantidade')::numeric), 5, true)
-                      || public._col(public._num((e->>'total')::numeric), 12, true), E'\n' order by ord)
+    select string_agg(public._col(e->>'nome', 20) || public._col(public._num((e->>'quantidade')::numeric), 6, true)
+                      || public._col(public._num((e->>'total')::numeric), 11, true), E'\n' order by ord)
       into v_linhas
       from jsonb_array_elements(r->'previsao'->'produtos') with ordinality t (e, ord)
-      where not (e->>'servico')::boolean and ord <= 15;
-    if v_linhas is not null then
-      v_prev := v_prev || public._col('PRODUTO', 20) || public._col('QTD', 5, true) || public._col('TOTAL', 12, true) || E'\n'
-        || repeat('-', 37) || E'\n' || v_linhas || E'\n\n';
-    end if;
+      where not (e->>'servico')::boolean and ord <= 10;
+    v_prev := v_prev || public._campo_tabela('📦 Vendas esperadas', v_linhas);
     select string_agg(public._col(e->>'nome', 25) || public._col(public._qtd((e->>'quantidade')::numeric), 12, true), E'\n' order by ord)
       into v_linhas
-      from jsonb_array_elements(coalesce(r->'previsao'->'craft', '[]')) with ordinality t (e, ord) where ord <= 15;
-    if v_linhas is not null then
-      v_prev := v_prev || public._col('CRAFT PREVISTO', 25) || public._col('QTD', 12, true) || E'\n'
-        || repeat('-', 37) || E'\n' || v_linhas;
-    end if;
+      from jsonb_array_elements(coalesce(r->'previsao'->'craft', '[]')) with ordinality t (e, ord) where ord <= 10;
+    v_prev := v_prev || public._campo_tabela('🧰 Craft previsto', v_linhas);
     v_embeds := v_embeds || jsonb_build_array(jsonb_build_object(
       'title', '🔮 Previsão da próxima semana',
       'description', '**' || to_char((r->'previsao'->>'inicio')::date, 'DD/MM') || ' a '
-        || to_char((r->'previsao'->>'fim')::date, 'DD/MM/YYYY') || '** · média das últimas '
-        || (r->'previsao'->>'semanas') || ' semana' || case when (r->'previsao'->>'semanas')::int = 1 then '' else 's' end
-        || ' (as mais recentes pesam mais)' || E'\n'
-        || '```' || E'\n' || left(rtrim(v_prev, E'\n'), 1700) || E'\n' || '```',
-      'color', 10181046));
+        || to_char((r->'previsao'->>'fim')::date, 'DD/MM/YYYY') || '**  ·  média das últimas '
+        || (r->'previsao'->>'semanas') || ' semana' || case when (r->'previsao'->>'semanas')::int = 1 then '' else 's' end,
+      'color', 10181046,
+      'fields', v_prev));
   end if;
-  -- rodapé e horário no último embed
   v_embeds := jsonb_set(v_embeds, array[(jsonb_array_length(v_embeds) - 1)::text, 'footer'],
                         jsonb_build_object('text', 'Calculadora ' || c.nome_organizacao, 'icon_url', v_logo));
   v_embeds := jsonb_set(v_embeds, array[(jsonb_array_length(v_embeds) - 1)::text, 'timestamp'],
@@ -4350,8 +4305,6 @@ declare
   v_cor int;
   v_situacao text;
   v_tempo text;
-  v_conta text;
-  v_w int;
   ts text;
   pct text;
   t_ini text;
@@ -4385,21 +4338,7 @@ begin
       || coalesce(E'\n🧾 Venda #' || l.venda_numero, E'\n🧾 Venda ainda não registrada')
     else '✖ **Cancelada** <t:' || extract(epoch from l.cancelada_em)::bigint || ':f>' || coalesce(E'\n📝 ' || l.cancelada_motivo, '') end;
 
-  -- Conta alinhada (bloco de código: colunas certas no Discord).
   pct := case when l.taxa_cliente is null then '' else ' (' || replace(trim_scale(100 - l.taxa_cliente)::text, '.', ',') || '%)' end;
-  v_w := greatest(length(public._formatar_valor(l.valor)), length(public._formatar_valor(l.valor_lavagem)),
-                  length(public._formatar_valor(l.valor_secagem)), length(public._formatar_valor(l.valor_cliente)),
-                  length(public._formatar_valor(l.valor_organizacao)));
-  v_conta := '```' || E'\n'
-    || rpad('Valor a lavar', 18) || lpad(public._formatar_valor(l.valor), v_w) || E'\n'
-    || rpad('− Lavagem (' || replace(trim_scale(coalesce(l.taxa_lavagem, 0))::text, '.', ',') || '%)', 18) || lpad(public._formatar_valor(l.valor_lavagem), v_w) || E'\n'
-    || case when coalesce(l.valor_secagem, 0) > 0
-         then rpad('− Secagem (' || replace(trim_scale(coalesce(l.taxa_secagem, 0))::text, '.', ',') || '%)', 18) || lpad(public._formatar_valor(l.valor_secagem), v_w) || E'\n'
-         else '' end
-    || rpad('− Cliente' || pct, 18) || lpad(public._formatar_valor(l.valor_cliente), v_w) || E'\n'
-    || rpad('', 18 + v_w, '─') || E'\n'
-    || rpad('= Painel', 18) || lpad(public._formatar_valor(l.valor_organizacao), v_w) || E'\n'
-    || '```';
 
   ts := to_char(l.criado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
   return jsonb_build_object(
@@ -4413,16 +4352,16 @@ begin
         || case when l.com_parceria then '🤝 Parceria' || coalesce(' — ' || l.parceria_nome, '') else '🛣️ Pista' end
         || E'\n\n' || v_situacao, 4000),
       'fields', jsonb_build_array(
-        jsonb_build_object('name', '💵 Devolver ao cliente', 'value', '**' || public._formatar_valor(l.valor_cliente) || '**', 'inline', true),
-        jsonb_build_object('name', '🏦 Depositar no painel', 'value', '**' || public._formatar_valor(l.valor_organizacao) || '**', 'inline', true),
-        jsonb_build_object('name', '⏱ Tempo', 'value', v_tempo, 'inline', true))
+        jsonb_build_object('name', '💰 Valor a lavar', 'value', public._formatar_valor(l.valor), 'inline', true),
+        jsonb_build_object('name', '💸 Custo', 'value', public._formatar_valor(coalesce(l.valor_lavagem, 0) + coalesce(l.valor_secagem, 0)), 'inline', true),
+        jsonb_build_object('name', '⏱ Tempo', 'value', v_tempo, 'inline', true),
+        jsonb_build_object('name', '🏦 Org (painel)', 'value', '**' || public._formatar_valor(l.valor_organizacao) || '**', 'inline', true),
+        jsonb_build_object('name', '💵 Cliente' || pct, 'value', '**' || public._formatar_valor(l.valor_cliente) || '**', 'inline', true))
         || case when jsonb_array_length(coalesce(l.materiais, '[]')) > 0
              then jsonb_build_array(jsonb_build_object('name', '🧰 Materiais', 'value', left((select string_agg('**' || public._qtd((m->>'quantidade')::numeric) || '** ' || (m->>'material'), ' · ')
                                                                                       from jsonb_array_elements(l.materiais) m), 1024), 'inline', true))
              when l.alvejante > 0 then jsonb_build_array(jsonb_build_object('name', '🧴 ' || coalesce(l.alvejante_nome, 'Alvejante'), 'value', '**' || l.alvejante || '**', 'inline', true))
              else '[]'::jsonb end
-        || jsonb_build_array(
-        jsonb_build_object('name', '🧮 Conta', 'value', left(v_conta, 1024)))
         || case when l.observacao is not null then jsonb_build_array(jsonb_build_object('name', '📝 Observação', 'value', left(l.observacao, 1024))) else '[]'::jsonb end,
       'footer', jsonb_build_object('text', left('Agendada por ' || coalesce(l.criado_por_nome, '—')
                   || coalesce(' · última ação: ' || l.atualizado_por, ''), 2048)),
