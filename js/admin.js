@@ -1463,7 +1463,7 @@
           <td>${esc(p.categoria)}</td>
           ${p.servico
             ? `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
-          <td class="num">${formatarValor(p.preco_sem_parceria)}<br><span class="dica">Lavagem ${pct(p.taxa_maquina)} · Secagem ${pct(p.taxa_secagem)}<br>Cliente paga: pista ${pct(p.taxa_pista)}${p.permite_parceria === false ? '' : ` · parceria ${pct(p.taxa_parceria)}`}${p.minutos_por_10mil ? `<br>⏱ ${String(p.minutos_por_10mil).replace('.', ',')} min a cada 10 mil` : ''}${p.alvejante_por_10mil ? `<br>🧴 ${String(p.alvejante_por_10mil).replace('.', ',')} Alvejante a cada 10 mil` : ''}</span></td>`
+          <td class="num">${formatarValor(p.preco_sem_parceria)}<br><span class="dica">Lavagem ${pct(p.taxa_maquina)} · Secagem ${pct(p.taxa_secagem)}<br>Cliente paga: pista ${pct(p.taxa_pista)}${p.permite_parceria === false ? '' : ` · parceria ${pct(p.taxa_parceria)}`}${p.minutos_por_10mil ? `<br>⏱ ${String(p.minutos_por_10mil).replace('.', ',')} min a cada 10 mil` : ''}${p.alvejante_por_10mil ? `<br>🧴 ${String(p.alvejante_por_10mil).replace('.', ',')} ${esc(p.alvejante_nome || 'Alvejante')} a cada ${Number(p.alvejante_a_cada || 10000).toLocaleString('pt-BR')}` : ''}</span></td>`
             : `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
           <td class="num">${formatarValor(p.preco_sem_parceria)}</td>`}
           <td class="dica">${esc(textoCraft(p.craft)) || '—'}</td>
@@ -1496,8 +1496,12 @@
         dica: 'Custo da rota de secagem, sobre o dinheiro molhado. Ex.: 5. Use 0 se não houver.' },
       { nome: 'minutos_por_10mil', rotulo: 'Tempo (minutos a cada 10.000)', tipo: 'number', min: 0, passo: 'any', valor: p.minutos_por_10mil,
         dica: 'Ex.: 1. A calculadora mostra o tempo estimado. Vazio: não mostra.' },
-      { nome: 'alvejante_por_10mil', rotulo: 'Alvejante (a cada 10.000)', tipo: 'number', min: 0, passo: 'any', valor: p.alvejante_por_10mil,
-        dica: 'Matéria-prima do farm. Ex.: 1. Arredonda para cima; soma no craft do relatório. Vazio: não usa.' },
+      { nome: 'alvejante_nome', rotulo: 'Material da lavagem', valor: p.alvejante_nome || 'Alvejante', max: 40, placeholder: 'Alvejante', inicioLinha: true,
+        dica: 'Matéria-prima do farm gasta na lavagem. Ex.: Solvente.' },
+      { nome: 'alvejante_por_10mil', rotulo: 'Quantidade do material', tipo: 'number', min: 0, passo: 'any', valor: p.alvejante_por_10mil,
+        dica: 'Quantas unidades a cada valor ao lado. Ex.: 1. Vazio: não usa.' },
+      { nome: 'alvejante_a_cada', rotulo: 'A cada (valor lavado)', tipo: 'number', min: 0, passo: 'any', valor: p.alvejante_a_cada ?? 10000,
+        dica: 'Ex.: 1 a cada 10.000; 3 a cada 25.000. Arredonda para cima; soma no craft do relatório.' },
       { nome: 'taxa_pista', rotulo: 'Taxa cobrada do cliente — pista (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_pista, inicioLinha: true,
         dica: 'Descontada do valor bruto. Ex.: 35. O cliente recebe o restante.' },
       { nome: 'taxa_parceria', rotulo: 'Taxa cobrada do cliente — parceria (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_parceria,
@@ -1517,7 +1521,7 @@
       const categoria = val.categoria.replace(/\s+/g, ' ').trim();
       const catIgual = categoriasConhecidas().find((x) => semAcento(x) === semAcento(categoria));
       const servico = categoriaServico(categoria);
-      let com = 0, sem = 0, maquina = null, secagem = null, taxaPista = null, taxaParceria = null, minutos = null, alvejante = null;
+      let com = 0, sem = 0, maquina = null, secagem = null, taxaPista = null, taxaParceria = null, minutos = null, alvejante = null, alvejanteACada = 10000;
       if (!val.permite_parceria) val.preco_com_parceria = '0';
       if (val.preco_sem_parceria === '' || val.preco_com_parceria === '') throw new Error(servico ? 'Preencha o preço bruto pista e o preço bruto parceria.' : 'Preencha o preço pista e o preço parceria.');
       com = Number(val.preco_com_parceria);
@@ -1534,7 +1538,9 @@
         taxaParceria = val.permite_parceria ? Number(val.taxa_parceria) : null;
         minutos = val.minutos_por_10mil === '' ? null : Number(val.minutos_por_10mil);
         alvejante = val.alvejante_por_10mil === '' ? null : Number(val.alvejante_por_10mil);
-        if (alvejante != null && !(alvejante > 0)) throw new Error('O Alvejante a cada 10.000 deve ser maior que zero (ou deixe vazio).');
+        if (alvejante != null && !(alvejante > 0)) throw new Error('A quantidade do material deve ser maior que zero (ou deixe vazio).');
+        alvejanteACada = val.alvejante_a_cada === '' ? 10000 : Number(val.alvejante_a_cada);
+        if (!(alvejanteACada > 0)) throw new Error('O "a cada (valor lavado)" do material deve ser maior que zero.');
         if (!(maquina >= 0 && maquina < 100) || !(secagem >= 0 && secagem < 100)) throw new Error('As taxas da lavagem e da secagem devem ser de 0 a menos de 100.');
         if ([taxaPista, taxaParceria ?? taxaPista].some((t) => !(t > 0 && t <= 100))) throw new Error('A taxa cobrada do cliente deve ser maior que 0 e até 100.');
         if (minutos != null && !(minutos > 0)) throw new Error('O tempo a cada 10.000 deve ser maior que zero (ou deixe vazio).');
@@ -1556,6 +1562,7 @@
         icone: val.icone || '📦', imagem: val.imagem || null, nome: val.nome, categoria: catIgual || categoria || 'Geral',
         preco_com_parceria: com, preco_sem_parceria: sem,
         taxa_maquina: maquina, taxa_secagem: secagem, taxa_pista: taxaPista, taxa_parceria: taxaParceria, minutos_por_10mil: minutos, alvejante_por_10mil: alvejante,
+        alvejante_a_cada: alvejanteACada, alvejante_nome: (val.alvejante_nome || '').replace(/\s+/g, ' ').trim() || 'Alvejante',
         permite_parceria: val.permite_parceria,
         vai_fila: servico || !!val.vai_fila,
         botoes_quantidade: botoes,
@@ -1576,7 +1583,7 @@
       // Serviço: os preços viram "Preço bruto" e os percentuais aparecem na linha de baixo.
       $('campo-preco_sem_parceria').previousElementSibling.textContent = servico ? 'Preço bruto pista' : 'Preço pista';
       $('campo-preco_com_parceria').previousElementSibling.textContent = servico ? 'Preço bruto parceria' : 'Preço parceria';
-      ['taxa_maquina', 'taxa_secagem', 'minutos_por_10mil', 'alvejante_por_10mil', 'taxa_pista', 'taxa_parceria'].forEach((n) => { bloco(n).hidden = !servico; });
+      ['taxa_maquina', 'taxa_secagem', 'minutos_por_10mil', 'alvejante_nome', 'alvejante_por_10mil', 'alvejante_a_cada', 'taxa_pista', 'taxa_parceria'].forEach((n) => { bloco(n).hidden = !servico; });
       if (infoServico) infoServico.hidden = !servico;
       // Serviço (lavagem) sempre vai para a fila.
       $('campo-vai_fila').disabled = servico;

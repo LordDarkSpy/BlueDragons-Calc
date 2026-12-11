@@ -36,9 +36,10 @@
     return (Number(minutos) || 0) / l * Math.ceil(l / m);
   };
 
-  // Alvejante (matéria-prima do farm) de uma lavagem: valor ÷ 10.000 × o do serviço, para cima (_alvejante). 0 = não usa.
+  // Material (matéria-prima do farm: Alvejante, Solvente…) de uma lavagem: valor ÷ "a cada" × a quantidade do serviço,
+  // para cima (_alvejante). 0 = não usa.
   BD.alvejante = (valor, produto) => (Number(produto && produto.alvejante_por_10mil) > 0 && Number(valor) > 0
-    ? Math.ceil(Math.round(Number(valor) / 10000 * Number(produto.alvejante_por_10mil) * 1e6) / 1e6) : 0);
+    ? Math.ceil(Math.round(Number(valor) / (Number(produto.alvejante_a_cada) || 10000) * Number(produto.alvejante_por_10mil) * 1e6) / 1e6) : 0);
 
   // "12 min 30 s", "1 h 05 min".
   BD.tempoTexto = function (minutos) {
@@ -140,7 +141,7 @@
       ${c.secagem ? `<li><span>Secagem (${BD.esc(String(Number(s.taxa_secagem || 0)).replace('.', ','))}% do molhado)</span><span>− ${formatarValor(c.secagem)}</span></li>` : ''}
       <li><span>🏦 Depositar no painel (organização)</span><strong>${formatarValor(c.organizacao)}</strong></li>
       <li class="lavagem-previa-cliente"><span>💵 Devolver ao cliente (taxa ${BD.esc(String(c.taxa).replace('.', ','))}%)</span><strong>${formatarValor(c.cliente)}</strong></li>
-      ${BD.alvejante(valor, s) ? `<li><span>🧴 Alvejante</span><span>${BD.alvejante(valor, s).toLocaleString('pt-BR')} und.</span></li>` : ''}
+      ${BD.alvejante(valor, s) ? `<li><span>🧴 ${BD.esc(s.alvejante_nome || 'Alvejante')}</span><span>${BD.alvejante(valor, s).toLocaleString('pt-BR')} und.</span></li>` : ''}
       ${c.minutos != null ? `<li><span>⏱ Tempo da lavagem</span><span>${tempoComMaquinas(c.minutos, valor)}</span></li>` : ''}`;
   }
 

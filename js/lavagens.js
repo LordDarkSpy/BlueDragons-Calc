@@ -137,7 +137,7 @@
         </div>
         <ul class="lavagem-valores">
           <li><span>Valor a lavar</span><strong>${formatarValor(l.valor)}</strong></li>
-          ${Number(l.alvejante) > 0 ? `<li><span>🧴 Alvejante</span><strong>${Number(l.alvejante).toLocaleString('pt-BR')} und.</strong></li>` : ''}
+          ${Number(l.alvejante) > 0 ? `<li><span>🧴 ${esc(l.alvejante_nome || 'Alvejante')}</span><strong>${Number(l.alvejante).toLocaleString('pt-BR')} und.</strong></li>` : ''}
           <li><span>Lavagem ${pct(l.taxa_lavagem)}${Number(l.valor_secagem) ? ` · secagem ${pct(l.taxa_secagem)}` : ''}</span><span>− ${formatarValor(Number(l.valor_lavagem) + Number(l.valor_secagem || 0))}</span></li>
           <li class="lavagem-painel"><span>🏦 Depositar no painel (organização)</span><strong>${formatarValor(l.valor_organizacao)}</strong>
             <button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(Number(l.valor_organizacao)))}">📋</button></li>
@@ -217,7 +217,7 @@
 
   async function carregarCatalogo() {
     const [resServ, resParc] = await Promise.all([
-      db.from('produtos').select('id, nome, icone, ativo, servico, permite_parceria, preco_sem_parceria, preco_com_parceria, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, minutos_por_10mil, alvejante_por_10mil')
+      db.from('produtos').select('id, nome, icone, ativo, servico, permite_parceria, preco_sem_parceria, preco_com_parceria, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, minutos_por_10mil, alvejante_por_10mil, alvejante_a_cada, alvejante_nome')
         .eq('servico', true).order('ordem').order('nome'),
       db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
     ]);
