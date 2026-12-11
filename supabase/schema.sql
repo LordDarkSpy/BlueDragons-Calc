@@ -4043,14 +4043,14 @@ create table if not exists public.lavagens (
   atualizado_em timestamptz
 );
 create index if not exists lavagens_status_idx on public.lavagens (status, posicao);
--- Lavagens abertas com centavos (conta antiga): refaz com os valores inteiros (a mensagem do Discord é atualizada).
+-- Lavagens ainda sem venda com centavos (conta antiga): refaz com os valores inteiros (a mensagem do Discord é atualizada).
 do $$
 begin
   if to_regprocedure('public._calculo_servico(numeric, numeric, numeric, numeric)') is not null then
     update public.lavagens l set valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem,
       valor_organizacao = s.valor_organizacao, valor_cliente = s.valor_cliente, discord_ok = false
     from public.lavagens x cross join lateral public._calculo_servico(x.valor, x.taxa_lavagem, x.taxa_secagem, x.taxa_cliente) s
-    where x.id = l.id and l.status in ('fila', 'lavando', 'secando')
+    where x.id = l.id and l.venda_id is null
       and (l.valor_lavagem <> trunc(l.valor_lavagem) or l.valor_secagem <> trunc(l.valor_secagem)
            or l.valor_cliente <> trunc(l.valor_cliente) or l.valor_organizacao <> trunc(l.valor_organizacao));
   end if;
@@ -4568,6 +4568,10 @@ begin
     left('Lavagem #' || l.numero || ' · ID ' || l.id_cliente || coalesce(' · ' || l.observacao, ''), 300));
   perform set_config('bd.venda_lavagem', 'off', true);
 
+  -- a lavagem fica com os valores da venda (inteiros, sem centavos), para o que se mostra bater com o que se deposita
+  update public.lavagens x set valor_lavagem = coalesce(i.valor_maquina, x.valor_lavagem), valor_secagem = coalesce(i.valor_secagem, x.valor_secagem),
+    valor_cliente = coalesce(i.valor_cliente, x.valor_cliente), valor_organizacao = coalesce(i.subtotal, x.valor_organizacao)
+  from public.venda_itens i where i.venda_id = (v_venda->>'id')::uuid and i.valor_bruto is not null and x.id = l.id;
   update public.lavagens set venda_id = (v_venda->>'id')::uuid, venda_numero = (v_venda->>'numero')::bigint,
     parceria_id = coalesce(parceria_id, v_parceria),
     parceria_nome = coalesce(parceria_nome, (select nome from public.parcerias where id = v_parceria)),
