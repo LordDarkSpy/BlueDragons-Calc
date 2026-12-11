@@ -20,7 +20,7 @@
       { id: 'ver_calculadora', nome: '🧮 Calculadora (ver e simular)' },
       { id: 'ver_ranking', nome: '🏆 Ranking' },
       { id: 'ver_vendas', nome: '🧾 Vendas (página de vendas)' },
-      { id: 'ver_lavagens', nome: '🫧 Lavagens (fila de lavagem)' },
+      { id: 'ver_lavagens', nome: '🏭 Fabricação (filas de lavagem e de mochilas)' },
       { id: 'ver_painel', nome: '⚙️ Painel (entrar)' },
     ] },
     { grupo: 'Abas do painel', dica: 'Só valem com "Painel" marcado.', itens: [
@@ -42,6 +42,8 @@
       { id: 'enviar_notificacoes', nome: '📢 Enviar notificações (aba Gestão)', requer: 'ver_gestao' },
       { id: 'agendar_lavagem', nome: '🫧 Agendar lavagens (calculadora e fila)', requer: 'ver_lavagens' },
       { id: 'gerenciar_lavagens', nome: '🫧 Gerenciar a fila de lavagem (ordem, etapas, editar e cancelar)', requer: 'ver_lavagens' },
+      { id: 'agendar_mochila', nome: '🎒 Adicionar mochilas à fila de fabricação', requer: 'ver_lavagens' },
+      { id: 'gerenciar_mochilas', nome: '🎒 Gerenciar a fila de mochilas (ordem, iniciar, concluir, editar e cancelar)', requer: 'ver_lavagens' },
     ] },
   ];
   // Cada permissão com "requer" só pode ser marcada quando a outra estiver marcada (ex.: Gestão precisa do Painel).
@@ -1738,6 +1740,13 @@
     const maxTexto = $('cfg-max-maquina').value.trim();
     const maxMaquina = maxTexto ? lerValorBR(maxTexto) : null;
     if (maxTexto && !(maxMaquina > 0)) return BD.toast('Máximo por máquina inválido (ex.: 500.000).', 'erro');
+    // Impressoras 3D (mochilas): quantidade (1 a 50), mochilas por impressora por vez e segundos por rodada.
+    const impressoras = Number($('cfg-impressoras').value);
+    if (!(Number.isInteger(impressoras) && impressoras >= 1 && impressoras <= 50)) return BD.toast('Informe de 1 a 50 impressoras 3D.', 'erro');
+    const maxImpressora = Number($('cfg-max-impressora').value);
+    if (!(Number.isInteger(maxImpressora) && maxImpressora >= 1 && maxImpressora <= 10000)) return BD.toast('Máximo de mochilas por impressora: de 1 a 10.000.', 'erro');
+    const segundos = Number($('cfg-segundos-mochila').value);
+    if (!(Number.isInteger(segundos) && segundos >= 1 && segundos <= 86400)) return BD.toast('Tempo de fabricação: de 1 a 86.400 segundos.', 'erro');
     const perfis = lerPerfis();
     const semNome = perfis.find((p) => p.nome.length < 2);
     if (semNome) return BD.toast('Dê um nome (2 letras ou mais) a cada perfil.', 'erro');
@@ -1773,6 +1782,9 @@
         relatorio_hora: $('cfg-relatorio-hora').value || '09:00',
         lavagem_maquinas: maquinas,
         lavagem_max_maquina: maxMaquina,
+        fabricacao_impressoras: impressoras,
+        fabricacao_max_impressora: maxImpressora,
+        fabricacao_segundos: segundos,
         atualizado_em: new Date().toISOString(),
       }).eq('id', 1));
       BD.moeda = $('cfg-moeda').value || 'R$ ';
@@ -1824,6 +1836,9 @@
     $('cfg-comissao').value = Math.round(Number(data.percentual_comissao) * 1000) / 10;
     $('cfg-maquinas').value = String(data.lavagem_maquinas || 1);
     $('cfg-max-maquina').value = data.lavagem_max_maquina ? Number(data.lavagem_max_maquina).toLocaleString('pt-BR', { maximumFractionDigits: 2 }) : '';
+    $('cfg-impressoras').value = String(data.fabricacao_impressoras || 1);
+    $('cfg-max-impressora').value = String(data.fabricacao_max_impressora || 5);
+    $('cfg-segundos-mochila').value = String(data.fabricacao_segundos || 5);
     $('cfg-servidor').value = data.discord_servidor_id || '';
     if (meuPerfil.dev) { atualizarStatusBot().then(carregarAparenciaBot); atualizarStatusForum(); }
     BD.moeda = data.moeda || BD.moeda;
@@ -2153,7 +2168,7 @@
 
   const NOMES_EXPURGO = {
     vendas: 'vendas', pagamentos: 'pagamentos', parcerias: 'parcerias', novidades: 'novidades',
-    logs_login: 'logs de login', solicitacoes: 'pedidos de cadastro', lavagens: 'lavagens',
+    logs_login: 'logs de login', solicitacoes: 'pedidos de cadastro', lavagens: 'lavagens', mochilas: 'pedidos de mochilas',
   };
   const caixasExpurgo = () => [...document.querySelectorAll('#expurgo-opcoes input[type="checkbox"]')];
   const marcadosExpurgo = () => caixasExpurgo().filter((c) => c.checked).map((c) => c.value);

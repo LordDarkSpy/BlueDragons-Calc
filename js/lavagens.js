@@ -475,7 +475,7 @@
     } catch (erro) {
       b.disabled = false;
       b.textContent = 'Entrar com Discord';
-      mostrarLogin('Entre com a sua conta do Discord para ver a fila de lavagem.', BD.mensagemErro(erro));
+      mostrarLogin('Entre com a sua conta do Discord para ver as filas de fabricação.', BD.mensagemErro(erro));
     }
   });
 
@@ -485,9 +485,9 @@
     try {
       p = await BD.perfil();
     } catch (erro) {
-      return mostrarLogin('Entre com a sua conta do Discord para ver a fila de lavagem.', BD.mensagemErro(erro));
+      return mostrarLogin('Entre com a sua conta do Discord para ver as filas de fabricação.', BD.mensagemErro(erro));
     }
-    if (!p) return mostrarLogin('Entre com a sua conta do Discord para ver a fila de lavagem.', erroLogin && 'O Discord não completou o login: ' + erroLogin);
+    if (!p) return mostrarLogin('Entre com a sua conta do Discord para ver as filas de fabricação.', erroLogin && 'O Discord não completou o login: ' + erroLogin);
     if (!p.cadastrado && !p.admin) {
       $('lavagens-entrar').textContent = 'Entrar com outra conta';
       return mostrarLogin(p.solicitacao && p.solicitacao.status === 'pendente' ? 'Seu pedido de cadastro está aguardando a aprovação da liderança.' : 'Sua conta do Discord ainda não tem cadastro. Peça o acesso na calculadora (página inicial).');
@@ -495,13 +495,14 @@
     BD.ajustarLinksTopo(p);
     if (!BD.pode(p, 'ver_lavagens')) {
       $('lavagens-entrar').textContent = 'Entrar com outra conta';
-      return mostrarLogin('O seu perfil não tem acesso à fila de lavagem. Peça à liderança para ajustar o seu perfil.');
+      return mostrarLogin('O seu perfil não tem acesso à página Fabricação. Peça à liderança para ajustar o seu perfil.');
     }
     perfil = p;
     $('lavagens-login').hidden = true;
     $('lavagens-app').hidden = false;
     $('lavagens-agendar').hidden = !pode('agendar_lavagem') || !pode('ver_calculadora');
     db.rpc('prints_ativo').then(({ data }) => { printsAtivo = !!data; });
+    BD.iniciarMochilas(p);
     await Promise.all([carregarCatalogo(), BD.configLavagem()]);
     carregar();
     BD.novidades(p);

@@ -351,6 +351,11 @@ alter table public.configuracoes add column if not exists webhook_lavagens text;
 -- Uma lavagem acima do máximo é dividida em lotes; cada lavagem em andamento ocupa até uma máquina por lote.
 alter table public.configuracoes add column if not exists lavagem_maquinas int not null default 1 check (lavagem_maquinas between 1 and 50);
 alter table public.configuracoes add column if not exists lavagem_max_maquina numeric(16, 2) check (lavagem_max_maquina is null or lavagem_max_maquina > 0);
+-- Impressoras 3D da fabricação de mochilas (gestão): quantas há, quantas mochilas cada uma faz por vez e o tempo de cada
+-- rodada (segundos). Um pedido acima do máximo é dividido em lotes; cada pedido em andamento ocupa até uma impressora por lote.
+alter table public.configuracoes add column if not exists fabricacao_impressoras int not null default 1 check (fabricacao_impressoras between 1 and 50);
+alter table public.configuracoes add column if not exists fabricacao_max_impressora int not null default 5 check (fabricacao_max_impressora between 1 and 10000);
+alter table public.configuracoes add column if not exists fabricacao_segundos int not null default 5 check (fabricacao_segundos between 1 and 86400);
 alter table public.configuracoes add column if not exists relatorio_dia int not null default 1 check (relatorio_dia between 1 and 7); -- 1 = segunda
 alter table public.configuracoes add column if not exists relatorio_hora time not null default '09:00';
 alter table public.configuracoes add column if not exists relatorio_ultima_semana date;
@@ -606,7 +611,7 @@ as $$ select array[
   'ver_ranking', 'ver_calculadora', 'registrar_venda', 'ver_painel',
   'ver_relatorio', 'ver_vendas', 'ver_usuarios', 'ver_parcerias', 'ver_produtos', 'ver_gestao',
   'editar_parcerias', 'encerrar_parceria', 'registrar_pagamento', 'cancelar_venda', 'gerenciar_vendedores', 'gerenciar_produtos', 'enviar_notificacoes',
-  'aprovar_cadastros', 'ver_lavagens', 'agendar_lavagem', 'gerenciar_lavagens'] $$;
+  'aprovar_cadastros', 'ver_lavagens', 'agendar_lavagem', 'gerenciar_lavagens', 'agendar_mochila', 'gerenciar_mochilas'] $$;
 
 -- Permissões do usuário logado: o líder tem todas; os outros, as do perfil padrão, as do perfil do cadastro
 -- e as dos perfis ligados a cargos que a pessoa tem no Discord, somadas.
@@ -996,8 +1001,8 @@ as $$
 begin
   -- Pelo site (usuário logado): fora a gestão (permissões, cargos de acesso, nome, moeda, comissão e agendamento do relatório), tudo é do DEV. (Jobs do banco não têm usuário.)
   if auth.uid() is not null and not public._e_dev()
-     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'atualizado_em'])
-       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'atualizado_em']) then
+     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'atualizado_em'])
+       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'atualizado_em']) then
     raise exception 'Só o DEV pode alterar as configurações do Discord e do site.';
   end if;
   -- Gestão (líder): permissões, cargos que acessam o painel, nome da organização, moeda, comissão e agendamento do relatório.
@@ -1006,7 +1011,10 @@ begin
        or new.percentual_comissao is distinct from old.percentual_comissao
        or new.relatorio_automatico is distinct from old.relatorio_automatico
        or new.relatorio_dia is distinct from old.relatorio_dia or new.relatorio_hora is distinct from old.relatorio_hora
-       or new.lavagem_maquinas is distinct from old.lavagem_maquinas or new.lavagem_max_maquina is distinct from old.lavagem_max_maquina)
+       or new.lavagem_maquinas is distinct from old.lavagem_maquinas or new.lavagem_max_maquina is distinct from old.lavagem_max_maquina
+       or new.fabricacao_impressoras is distinct from old.fabricacao_impressoras
+       or new.fabricacao_max_impressora is distinct from old.fabricacao_max_impressora
+       or new.fabricacao_segundos is distinct from old.fabricacao_segundos)
      and not public._e_lider() then
     raise exception 'Só o líder pode alterar a gestão de acessos e permissões.';
   end if;
@@ -3887,7 +3895,7 @@ grant execute on function public.bot_aparencia_salvar(text, text, boolean) to au
 create or replace function public._expurgo_itens()
 returns text[]
 language sql immutable
-as $$ select array['vendas', 'pagamentos', 'parcerias', 'novidades', 'logs_login', 'solicitacoes', 'lavagens']; $$;
+as $$ select array['vendas', 'pagamentos', 'parcerias', 'novidades', 'logs_login', 'solicitacoes', 'lavagens', 'mochilas']; $$;
 
 create or replace function public.expurgo_contagens()
 returns jsonb
@@ -3904,6 +3912,7 @@ begin
     'logs_login', (select count(*) from public.login_logs),
     'solicitacoes', (select count(*) from public.solicitacoes_cadastro),
     'lavagens', (select count(*) from public.lavagens),
+    'mochilas', (select count(*) from public.mochilas),
     'prints', (select count(*) from storage.objects where bucket_id = 'prints'),
     'imagens_parcerias', (select count(*) from storage.objects where bucket_id = 'parcerias'));
 end;
@@ -3972,6 +3981,12 @@ begin
     delete from public.lavagens where true;
     get diagnostics n = row_count;
     v_apagados := v_apagados || jsonb_build_object('lavagens', n);
+  end if;
+
+  if 'mochilas' = any (v_itens) then
+    delete from public.mochilas where true;
+    get diagnostics n = row_count;
+    v_apagados := v_apagados || jsonb_build_object('mochilas', n);
   end if;
 
   return jsonb_build_object('apagados', v_apagados, 'arquivos', v_arquivos);
@@ -4589,6 +4604,205 @@ revoke execute on function public.salvar_lavagem(uuid, uuid, text, text, text, n
 revoke execute on function public.lavagem_acao(uuid, text, text) from public, anon;
 grant execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid) to authenticated;
 grant execute on function public.lavagem_acao(uuid, text, text) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- Fila de fabricação de mochilas (página Fabricação, aba Mochilas)
+-- -----------------------------------------------------------------------------
+-- Cada pedido de mochilas entra numa fila com a quantidade (e, opcionalmente, para quem e uma observação). Cada mochila
+-- gasta 10 Fio, 10 Tecido e 2 Filamento (gravados no pedido). As impressoras 3D (aba Gestão) fazem até o máximo por vez,
+-- numa rodada (5 s por padrão); acima do máximo o pedido vira lotes, um por impressora livre, rodando em paralelo.
+-- Etapas: na fila → fabricando → concluída; ou cancelada, com o motivo.
+-- Permissões: ver_lavagens (página Fabricação), agendar_mochila e gerenciar_mochilas.
+-- Migração (uma vez só, quando a tabela ainda não existe): quem agenda / gerencia lavagens faz o mesmo com as mochilas.
+do $$
+begin
+  if to_regclass('public.mochilas') is null then
+    update public.perfis set permissoes = permissoes || array['agendar_mochila']
+     where 'agendar_lavagem' = any (permissoes) and not ('agendar_mochila' = any (permissoes));
+    update public.perfis set permissoes = permissoes || array['gerenciar_mochilas']
+     where 'gerenciar_lavagens' = any (permissoes) and not ('gerenciar_mochilas' = any (permissoes));
+  end if;
+end $$;
+
+create table if not exists public.mochilas (
+  id uuid primary key default gen_random_uuid(),
+  numero bigint generated always as identity,
+  quantidade int not null check (quantidade between 1 and 100000),
+  nome text check (nome is null or length(nome) between 1 and 60),
+  observacao text check (observacao is null or length(observacao) <= 300),
+  materiais jsonb not null default '[]',   -- total do pedido: [{"material": "Fio", "quantidade": 50}, ...]
+  lotes int not null default 1,            -- quantidade ÷ máximo por impressora (ao agendar / editar)
+  segundos int not null default 5,         -- tempo de uma rodada (ao agendar / editar)
+  impressoras int,                         -- quantas o pedido ocupa (ao iniciar)
+  status text not null default 'fila' check (status in ('fila', 'fabricando', 'concluida', 'cancelada')),
+  posicao bigint not null default 0,
+  criado_por_id uuid references public.vendedores (id) on delete set null,
+  criado_por_nome text,
+  criado_em timestamptz not null default now(),
+  iniciada_em timestamptz,
+  concluida_em timestamptz,
+  cancelada_em timestamptz,
+  cancelada_motivo text,
+  atualizado_por text,
+  atualizado_em timestamptz
+);
+create index if not exists mochilas_status_idx on public.mochilas (status, posicao);
+
+-- Leitura: quem vê a página Fabricação. Gravação: só pelas funções abaixo.
+alter table public.mochilas enable row level security;
+revoke all on public.mochilas from anon, authenticated;
+grant select on public.mochilas to authenticated;
+drop policy if exists mochilas_leitura on public.mochilas;
+create policy mochilas_leitura on public.mochilas for select to authenticated
+  using (public.tem_permissao('ver_lavagens'));
+
+-- Materiais de uma mochila (por unidade).
+create or replace function public._mochila_materiais_un()
+returns jsonb
+language sql immutable
+as $$ select '[{"material": "Fio", "quantidade": 10}, {"material": "Tecido", "quantidade": 10}, {"material": "Filamento", "quantidade": 2}]'::jsonb; $$;
+
+-- Impressoras, máximo por impressora, segundos por rodada e materiais por mochila, para as páginas.
+create or replace function public.fabricacao_config()
+returns jsonb
+language sql stable security definer
+set search_path = public
+as $$
+  select jsonb_build_object('impressoras', coalesce(c.fabricacao_impressoras, 1), 'maximo', coalesce(c.fabricacao_max_impressora, 5),
+                            'segundos', coalesce(c.fabricacao_segundos, 5), 'materiais', public._mochila_materiais_un())
+  from (select 1) x left join public.configuracoes c on c.id = 1;
+$$;
+revoke execute on function public.fabricacao_config() from public, anon;
+grant execute on function public.fabricacao_config() to authenticated;
+
+-- Impressoras livres agora (cada pedido em andamento ocupa as suas).
+create or replace function public._mochila_impressoras_livres(p_exceto uuid default null)
+returns int
+language sql stable
+set search_path = public
+as $$
+  select coalesce((select fabricacao_impressoras from public.configuracoes where id = 1), 1)
+       - coalesce((select sum(coalesce(impressoras, 1)) from public.mochilas
+                   where status = 'fabricando' and id is distinct from p_exceto), 0)::int;
+$$;
+
+-- Agenda (p_id nulo, permissão agendar_mochila) ou edita (permissão gerenciar_mochilas) um pedido de mochilas.
+create or replace function public.salvar_mochila(p_id uuid, p_quantidade int, p_nome text default null, p_observacao text default null)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  m public.mochilas;
+  v_max int := coalesce((select fabricacao_max_impressora from public.configuracoes where id = 1), 5);
+  v_seg int := coalesce((select fabricacao_segundos from public.configuracoes where id = 1), 5);
+  v_nome text := nullif(left(btrim(coalesce(p_nome, '')), 60), '');
+  v_obs text := nullif(left(btrim(coalesce(p_observacao, '')), 300), '');
+  v_mat jsonb;
+  v_vendedor public.vendedores;
+begin
+  v_vendedor := public._exigir_vendedor();
+  if p_id is null then
+    if not public.tem_permissao('agendar_mochila') then raise exception 'Seu perfil não agenda a fabricação de mochilas.'; end if;
+  else
+    if not public.tem_permissao('gerenciar_mochilas') then raise exception 'Seu perfil não edita a fila de mochilas.'; end if;
+    select * into m from public.mochilas where id = p_id for update;
+    if m.id is null then raise exception 'Pedido não encontrado.'; end if;
+    if m.status <> 'fila' then raise exception 'Só um pedido na fila pode ser editado.'; end if;
+  end if;
+  if p_quantidade is null or p_quantidade < 1 or p_quantidade > 100000 then
+    raise exception 'Informe a quantidade de mochilas (1 a 100.000).';
+  end if;
+  select coalesce(jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::int * p_quantidade)), '[]')
+    into v_mat from jsonb_array_elements(public._mochila_materiais_un()) e;
+
+  if p_id is null then
+    insert into public.mochilas (quantidade, nome, observacao, materiais, lotes, segundos, posicao, criado_por_id, criado_por_nome)
+    values (p_quantidade, v_nome, v_obs, v_mat, ceil(p_quantidade::numeric / v_max)::int, v_seg,
+            coalesce((select max(posicao) from public.mochilas), 0) + 1,
+            v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
+    returning * into m;
+  else
+    update public.mochilas set quantidade = p_quantidade, nome = v_nome, observacao = v_obs, materiais = v_mat,
+      lotes = ceil(p_quantidade::numeric / v_max)::int, segundos = v_seg,
+      atualizado_por = public._nome_logado(), atualizado_em = now()
+    where id = m.id returning * into m;
+  end if;
+  return jsonb_build_object('id', m.id, 'numero', m.numero);
+end;
+$$;
+
+-- Etapas e ordem da fila (permissão gerenciar_mochilas): iniciar (com impressora livre), concluir, voltar (desfaz a
+-- última etapa), cancelar (com motivo), reabrir (cancelado volta ao fim da fila), subir e descer.
+create or replace function public.mochila_acao(p_id uuid, p_acao text, p_motivo text default null)
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  m public.mochilas;
+  v_vizinho public.mochilas;
+  v_livres int;
+  v_motivo text;
+begin
+  perform public._exigir_vendedor();
+  if not public.tem_permissao('gerenciar_mochilas') then raise exception 'Seu perfil não gerencia a fila de mochilas.'; end if;
+  select * into m from public.mochilas where id = p_id for update;
+  if m.id is null then raise exception 'Pedido não encontrado.'; end if;
+
+  if p_acao = 'iniciar' then
+    if m.status <> 'fila' then raise exception 'Só um pedido na fila pode ser iniciado.'; end if;
+    v_livres := public._mochila_impressoras_livres(m.id);
+    if v_livres < 1 then
+      raise exception 'Todas as impressoras estão ocupadas. Conclua um pedido para iniciar o próximo.';
+    end if;
+    update public.mochilas set status = 'fabricando', iniciada_em = now(), impressoras = least(greatest(lotes, 1), v_livres) where id = m.id;
+  elsif p_acao = 'concluir' then
+    if m.status <> 'fabricando' then raise exception 'Só um pedido em fabricação pode ser concluído.'; end if;
+    update public.mochilas set status = 'concluida', concluida_em = now() where id = m.id;
+  elsif p_acao = 'voltar' then
+    if m.status = 'fabricando' then
+      update public.mochilas set status = 'fila', iniciada_em = null, impressoras = null where id = m.id;
+    elsif m.status = 'concluida' then
+      v_livres := public._mochila_impressoras_livres(m.id);
+      if v_livres < 1 then
+        raise exception 'Todas as impressoras estão ocupadas. Conclua um pedido antes de desfazer esta conclusão.';
+      end if;
+      update public.mochilas set status = 'fabricando', concluida_em = null, impressoras = least(coalesce(impressoras, 1), v_livres) where id = m.id;
+    else
+      raise exception 'Não há etapa para desfazer.';
+    end if;
+  elsif p_acao = 'cancelar' then
+    if m.status in ('concluida', 'cancelada') then raise exception 'Este pedido já foi encerrado.'; end if;
+    v_motivo := nullif(left(btrim(coalesce(p_motivo, '')), 300), '');
+    if v_motivo is null or length(v_motivo) < 3 then raise exception 'Informe o motivo do cancelamento.'; end if;
+    update public.mochilas set status = 'cancelada', cancelada_em = now(), cancelada_motivo = v_motivo,
+      iniciada_em = null, impressoras = null where id = m.id;
+  elsif p_acao = 'reabrir' then
+    if m.status <> 'cancelada' then raise exception 'Só um pedido cancelado pode ser reaberto.'; end if;
+    update public.mochilas set status = 'fila', cancelada_em = null, cancelada_motivo = null,
+      posicao = coalesce((select max(posicao) from public.mochilas), 0) + 1 where id = m.id;
+  elsif p_acao in ('subir', 'descer') then
+    if m.status <> 'fila' then raise exception 'Só um pedido na fila muda de lugar.'; end if;
+    if p_acao = 'subir' then
+      select * into v_vizinho from public.mochilas where status = 'fila' and posicao < m.posicao order by posicao desc limit 1 for update;
+    else
+      select * into v_vizinho from public.mochilas where status = 'fila' and posicao > m.posicao order by posicao limit 1 for update;
+    end if;
+    if v_vizinho.id is null then return; end if;
+    update public.mochilas set posicao = v_vizinho.posicao where id = m.id;
+    update public.mochilas set posicao = m.posicao where id = v_vizinho.id;
+  else
+    raise exception 'Ação desconhecida.';
+  end if;
+  update public.mochilas set atualizado_por = public._nome_logado(), atualizado_em = now() where id = m.id;
+end;
+$$;
+
+revoke execute on function public.salvar_mochila(uuid, int, text, text) from public, anon;
+revoke execute on function public.mochila_acao(uuid, text, text) from public, anon;
+grant execute on function public.salvar_mochila(uuid, int, text, text) to authenticated;
+grant execute on function public.mochila_acao(uuid, text, text) to authenticated;
 
 -- -----------------------------------------------------------------------------
 -- Agendamentos

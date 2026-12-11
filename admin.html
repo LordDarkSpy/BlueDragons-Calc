@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Painel — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=41">
+<link rel="stylesheet" href="css/style.css?v=42">
 </head>
 <body>
 
@@ -22,7 +22,7 @@
         <a class="botao botao-pequeno" href="ranking.html" data-link-permissao="ver_ranking" hidden>🏆 Ranking</a>
         <a class="botao botao-pequeno" href="./" data-link-permissao="ver_calculadora" hidden>🧮 Calculadora</a>
         <a class="botao botao-pequeno" href="vendas.html" data-link-permissao="ver_vendas" hidden>🧾 Vendas</a>
-        <a class="botao botao-pequeno" href="lavagens.html" data-link-permissao="ver_lavagens" hidden>🫧 Lavagens</a>
+        <a class="botao botao-pequeno" href="lavagens.html" data-link-permissao="ver_lavagens" hidden>🏭 Fabricação</a>
         <button id="sair" type="button" class="botao botao-pequeno" hidden>Sair</button>
       </div>
   </div>
@@ -169,6 +169,15 @@
         </div>
       </div>
       <div class="cartao">
+        <h2>🖨️ Impressoras 3D (mochilas)</h2>
+        <p class="dica">Fila de fabricação de mochilas, na página 🏭 Fabricação. Cada mochila gasta 10 Fio, 10 Tecido e 2 Filamento.</p>
+        <div class="grade-form">
+          <div><label class="rotulo" for="cfg-impressoras">Quantidade de impressoras</label><input id="cfg-impressoras" type="number" min="1" max="50" step="1"><p class="dica">Cada impressora livre roda um pedido (ou um lote) ao mesmo tempo.</p></div>
+          <div><label class="rotulo" for="cfg-max-impressora">Máximo de mochilas por impressora, por vez</label><input id="cfg-max-impressora" type="number" min="1" max="10000" step="1"><p class="dica">Acima disso, o pedido é dividido em lotes e ocupa uma impressora por lote (até as livres).</p></div>
+          <div><label class="rotulo" for="cfg-segundos-mochila">Tempo de cada rodada (segundos)</label><input id="cfg-segundos-mochila" type="number" min="1" max="86400" step="1"><p class="dica">Quanto a impressora leva para deixar um lote pronto.</p></div>
+        </div>
+      </div>
+      <div class="cartao">
         <h2>📊 Relatório semanal automático</h2>
         <p class="dica">Vai para o canal de relatórios configurado pelo DEV na aba DEV.</p>
         <label class="checkbox"><input id="cfg-automatico" type="checkbox"> Enviar o relatório da semana anterior automaticamente</label>
@@ -302,6 +311,7 @@
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="logs_login"><span><strong>Logs de login</strong> <span class="etiqueta" data-contagem="logs_login"></span></span></label>
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="solicitacoes"><span><strong>Pedidos de cadastro</strong> <span class="etiqueta" data-contagem="solicitacoes"></span><span class="dica">Pendentes e recusados.</span></span></label>
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="lavagens"><span><strong>Fila de lavagem</strong> <span class="etiqueta" data-contagem="lavagens"></span><span class="dica">Todas as lavagens: na fila, em andamento, concluídas e canceladas.</span></span></label>
+          <label class="checkbox expurgo-opcao"><input type="checkbox" value="mochilas"><span><strong>Fila de mochilas</strong> <span class="etiqueta" data-contagem="mochilas"></span><span class="dica">Todos os pedidos de fabricação de mochilas.</span></span></label>
         </div>
         <label class="rotulo" for="expurgo-confirmacao" style="margin-top:16px">Digite APAGAR para confirmar</label>
         <input id="expurgo-confirmacao" type="text" autocomplete="off" spellcheck="false" placeholder="APAGAR">
@@ -486,6 +496,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=11"></script>
-<script src="js/admin.js?v=42"></script>
+<script src="js/admin.js?v=43"></script>
 </body>
 </html>

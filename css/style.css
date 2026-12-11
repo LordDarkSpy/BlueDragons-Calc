@@ -1199,7 +1199,7 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 }
 .lavagem-item:last-child { margin-bottom: 0; }
 .lavagem-item.lavagem-fila { border-left-color: var(--amarelo); }
-.lavagem-item.lavagem-lavando, .lavagem-item.lavagem-secando { border-left-color: var(--ciano); }
+.lavagem-item.lavagem-lavando, .lavagem-item.lavagem-secando, .lavagem-item.lavagem-fabricando { border-left-color: var(--ciano); }
 .lavagem-item.lavagem-concluida { border-left-color: var(--verde); }
 .lavagem-item.lavagem-cancelada { border-left-color: var(--vermelho); opacity: 0.8; }
 .lavagem-topo { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; }

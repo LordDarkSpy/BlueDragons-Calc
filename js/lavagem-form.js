@@ -1,4 +1,4 @@
-// Fila de lavagem: conta do serviço e o formulário de agendar/editar (usado na calculadora e na página Lavagens).
+// Fila de lavagem: conta do serviço e o formulário de agendar/editar (usado na calculadora e na página Fabricação).
 (function () {
   const { esc, formatarValor } = BD;
   const arred = (v) => Math.round(v * 100) / 100;

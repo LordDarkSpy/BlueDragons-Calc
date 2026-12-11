@@ -414,7 +414,7 @@
     BD.formLavagem({ servicos: produtos.filter((p) => p.servico), parcerias, inicial, aoSalvar, travarTipo: true });
   }
 
-  // Lavagem entra na fila pela calculadora; a venda é registrada ao concluir a lavagem (página Lavagens).
+  // Lavagem entra na fila pela calculadora; a venda é registrada ao concluir a lavagem (página Fabricação).
   $('botao-fila-lavagem').addEventListener('click', () => {
     mostrarStatus('', '');
     // Na parceria, o parceiro é escolhido aqui na calculadora (o agendamento usa o mesmo).
@@ -426,7 +426,7 @@
     const dados = dadosLavagem();
     if (dados) abrirFilaLavagem(dados, (r) => {
       limparTudo();
-      mostrarStatus(`🫧 Lavagem #${r.numero} na fila. A venda é registrada ao concluir a lavagem, na página Lavagens.`, 'ok');
+      mostrarStatus(`🫧 Lavagem #${r.numero} na fila. A venda é registrada ao concluir a lavagem, na página Fabricação.`, 'ok');
     });
   });
 
