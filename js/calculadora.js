@@ -336,10 +336,10 @@
     const c = contaServico(produto);
     if (confirmacao) {
       return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)} x${qtdTexto(quantidades[produto.id])}</span><span>${formatarValor(c.liquido)}</span>
-      <small>Bruto ${formatarValor(c.bruto)} − lavagem ${formatarValor(c.lavagem)}${c.secagem ? ` − secagem ${formatarValor(c.secagem)}` : ''} = ${formatarValor(c.liquido)} (organização ${formatarValor(c.organizacao)} + cliente ${formatarValor(c.cliente)})${tempoServico(c)}</small></li>`;
+      <small>Bruto ${formatarValor(c.bruto)} − lavagem ${formatarValor(c.lavagem)}${c.secagem ? ` − secagem ${formatarValor(c.secagem)}` : ''} = ${formatarValor(c.liquido)} (painel ${formatarValor(c.organizacao)} + cliente ${formatarValor(c.cliente)})${tempoServico(c)}</small></li>`;
     }
     return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)} x${qtdTexto(quantidades[produto.id])}</span><span>${formatarValor(c.organizacao)}</span>
-      <small>Bruto ${formatarValor(c.bruto)} · Lavagem ${formatarValor(c.lavagem)}${c.secagem ? ` · Secagem ${formatarValor(c.secagem)}` : ''} · Organização ${formatarValor(c.organizacao)} · <strong>Devolver ao cliente ${formatarValor(c.cliente)}</strong>${tempoServico(c)}</small></li>`;
+      <small>Bruto ${formatarValor(c.bruto)} · Lavagem ${formatarValor(c.lavagem)}${c.secagem ? ` · Secagem ${formatarValor(c.secagem)}` : ''} · Depositar no painel ${formatarValor(c.organizacao)} · <strong>Devolver ao cliente ${formatarValor(c.cliente)}</strong>${tempoServico(c)}</small></li>`;
   }
 
   // Mostra na confirmação a parte da organização e o valor do cliente (só com serviço na venda).

@@ -99,7 +99,7 @@
   function textoServico(i) {
     if (i.valor_bruto == null) return '';
     const custos = i.valor_secagem != null ? ` · lavagem ${formatarValor(i.valor_maquina)} · secagem ${formatarValor(i.valor_secagem)}` : '';
-    return `x${i.quantidade} — bruto ${formatarValor(i.valor_bruto)}${custos} · organização ${formatarValor(i.subtotal)} · cliente ${formatarValor(i.valor_cliente)}`;
+    return `x${i.quantidade} — bruto ${formatarValor(i.valor_bruto)}${custos} · painel ${formatarValor(i.subtotal)} · cliente ${formatarValor(i.valor_cliente)}`;
   }
 
   // ---------------------------------------------------------------- lista

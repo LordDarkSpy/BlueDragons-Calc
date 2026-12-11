@@ -121,7 +121,8 @@
         <ul class="lavagem-valores">
           <li><span>Valor a lavar</span><strong>${formatarValor(l.valor)}</strong></li>
           <li><span>Lavagem ${pct(l.taxa_lavagem)}${Number(l.valor_secagem) ? ` · secagem ${pct(l.taxa_secagem)}` : ''}</span><span>− ${formatarValor(Number(l.valor_lavagem) + Number(l.valor_secagem || 0))}</span></li>
-          <li><span>🏢 Organização</span><span>${formatarValor(l.valor_organizacao)}</span></li>
+          <li class="lavagem-painel"><span>🏦 Depositar no painel (organização)</span><strong>${formatarValor(l.valor_organizacao)}</strong>
+            <button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(Number(l.valor_organizacao) * 100) / 100)}">📋</button></li>
           <li class="lavagem-devolver"><span>💵 Devolver ao cliente (taxa ${pct(l.taxa_cliente)})</span>
             <strong>${formatarValor(l.valor_cliente)}</strong>
             <button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(Number(l.valor_cliente) * 100) / 100)}">📋</button></li>
@@ -159,7 +160,7 @@
     const inicioHoje = new Date(); inicioHoje.setHours(0, 0, 0, 0);
     const hoje = historico.filter((l) => l.status === 'concluida' && new Date(l.concluida_em) >= inicioHoje);
     $('kpi-hoje').textContent = hoje.length;
-    $('kpi-hoje-valor').textContent = hoje.length ? `${formatarValor(soma(hoje, 'valor'))} lavados · org. ${formatarValor(soma(hoje, 'valor_organizacao'))}` : '';
+    $('kpi-hoje-valor').textContent = hoje.length ? `${formatarValor(soma(hoje, 'valor'))} lavados · painel ${formatarValor(soma(hoje, 'valor_organizacao'))}` : '';
   }
 
   // ---------------------------------------------------------------- dados

@@ -110,7 +110,7 @@
     lista.innerHTML = `
       <li><span>Lavagem (${BD.esc(String(Number(s.taxa_maquina || 0)).replace('.', ','))}%)</span><span>− ${formatarValor(c.lavagem)}</span></li>
       ${c.secagem ? `<li><span>Secagem (${BD.esc(String(Number(s.taxa_secagem || 0)).replace('.', ','))}% do molhado)</span><span>− ${formatarValor(c.secagem)}</span></li>` : ''}
-      <li><span>🏢 Organização</span><span>${formatarValor(c.organizacao)}</span></li>
+      <li><span>🏦 Depositar no painel (organização)</span><strong>${formatarValor(c.organizacao)}</strong></li>
       <li class="lavagem-previa-cliente"><span>💵 Devolver ao cliente (taxa ${BD.esc(String(c.taxa).replace('.', ','))}%)</span><strong>${formatarValor(c.cliente)}</strong></li>
       ${c.minutos != null ? `<li><span>⏱ Tempo da lavagem</span><span>${BD.tempoTexto(c.minutos)}</span></li>` : ''}`;
   }

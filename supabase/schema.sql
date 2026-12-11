@@ -1400,7 +1400,7 @@ begin
                               || case when i.valor_secagem is not null
                                    then ' · lavagem ' || public._formatar_valor(i.valor_maquina) || ' · secagem ' || public._formatar_valor(i.valor_secagem)
                                    else '' end
-                              || E'\n　Organização: **' || public._formatar_valor(i.subtotal) || '**'
+                              || E'\n　🏦 Depositar no painel: **' || public._formatar_valor(i.subtotal) || '**'
                               || ' · 💵 Devolver ao cliente: **' || public._formatar_valor(i.valor_cliente) || '**'
                          else '**' || i.quantidade || 'x ' || i.produto_nome || '** — ' || public._formatar_valor(i.subtotal) end,
                     E'\n' order by i.id)
@@ -4085,7 +4085,7 @@ begin
         jsonb_build_object('name', '🏷️ Tipo', 'value', case when l.com_parceria then '🤝 Parceria' || coalesce(' — ' || l.parceria_nome, '') else '🛣️ Pista' end, 'inline', true),
         jsonb_build_object('name', '⏱ Tempo da lavagem', 'value', v_tempo, 'inline', true),
         jsonb_build_object('name', '🧼 Lavagem + secagem', 'value', public._formatar_valor(coalesce(l.valor_lavagem, 0) + coalesce(l.valor_secagem, 0)), 'inline', true),
-        jsonb_build_object('name', '🏢 Organização', 'value', public._formatar_valor(l.valor_organizacao), 'inline', true),
+        jsonb_build_object('name', '🏦 Depositar no painel', 'value', public._formatar_valor(l.valor_organizacao), 'inline', true),
         jsonb_build_object('name', '💵 Devolver ao cliente', 'value', '**' || public._formatar_valor(l.valor_cliente) || '**', 'inline', true))
         || case when l.observacao is not null then jsonb_build_array(jsonb_build_object('name', '📝 Observação', 'value', left(l.observacao, 1024))) else '[]'::jsonb end,
       'footer', jsonb_build_object('text', left('Agendada por ' || coalesce(l.criado_por_nome, '—')
