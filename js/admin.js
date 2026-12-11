@@ -237,7 +237,7 @@
     const fim = BD.somarDias(semanaInicio, 6);
     $('semana-titulo').textContent = `${BD.dataBR(BD.dataISO(semanaInicio))} a ${BD.dataBR(BD.dataISO(fim))}`;
     $('semana-proxima').disabled = semanaInicio >= BD.inicioSemana(new Date());
-    ['vendedores', 'parcerias', 'produtos', 'craft'].forEach((t) => { $(`rel-${t}`).innerHTML = '<p class="carregando">Carregando…</p>'; });
+    ['vendedores', 'parcerias', 'produtos', 'lavagens', 'craft'].forEach((t) => { $(`rel-${t}`).innerHTML = '<p class="carregando">Carregando…</p>'; });
 
     const anterior = BD.somarDias(semanaInicio, -7);
     const [atual, passada] = await Promise.all([
@@ -245,7 +245,7 @@
       db.rpc('relatorio_periodo', { p_inicio: BD.dataISO(anterior), p_fim: BD.dataISO(BD.somarDias(anterior, 6)) }),
     ]);
     if (atual.error) {
-      ['vendedores', 'parcerias', 'produtos', 'craft'].forEach((t) => erroNaTabela($(`rel-${t}`), atual.error));
+      ['vendedores', 'parcerias', 'produtos', 'lavagens', 'craft'].forEach((t) => erroNaTabela($(`rel-${t}`), atual.error));
       return;
     }
     const r = atual.data;
@@ -272,6 +272,18 @@
     renderizarPagamentos(r);
     $('rel-parcerias').innerHTML = tabelaRanking(r.por_parceria);
     $('rel-produtos').innerHTML = tabelaRanking(r.por_produto, true);
+    // Serviço de lavagem da semana (vendas registradas ao concluir a lavagem).
+    const lav = r.lavagens || {};
+    $('rel-lavagens').innerHTML = Number(lav.quantidade) > 0
+      ? `<table><tbody>${[
+          ['Lavagens', Number(lav.quantidade).toLocaleString('pt-BR')],
+          ['Valor lavado', formatarValor(lav.bruto)],
+          ['− Lavagem', formatarValor(lav.lavagem)],
+          ['− Secagem', formatarValor(lav.secagem)],
+          ['💵 Devolvido a clientes', formatarValor(lav.cliente)],
+          ['🏦 Depositado no painel', formatarValor(lav.painel)],
+        ].map(([a, b]) => `<tr><td>${a}</td><td class="num"><strong>${b}</strong></td></tr>`).join('')}</tbody></table>`
+      : '<p class="vazio">Nenhuma lavagem vendida no período.</p>';
     $('rel-craft').innerHTML = (r.craft || []).length
       ? `<table><thead><tr><th>Material</th><th class="num">Quantidade</th></tr></thead>
           <tbody>${r.craft.map((x) => `<tr><td>${esc(x.nome)}</td><td class="num"><strong>${Number(x.quantidade).toLocaleString('pt-BR')}</strong></td></tr>`).join('')}</tbody></table>`
@@ -419,7 +431,9 @@
         Number(x.comissao) <= 0 ? 'Sem comissão' : Number(x.pendente) <= 0 ? 'Pago' : 'Pendente']), [],
       ['Parceria', 'Vendas', 'Total'], ...r.por_parceria.map((x) => [x.nome, x.quantidade, x.total]), [],
       ['Produto', 'Quantidade', 'Total', 'Craft usado'], ...r.por_produto.map((x) => [x.nome, x.quantidade, x.total, (x.craft || []).map((m) => `${m.quantidade} ${m.nome}`).join(' · ')]), [],
-      ['Craft', 'Quantidade'], ...(r.craft || []).map((x) => [x.nome, x.quantidade]),
+      ['Craft', 'Quantidade'], ...(r.craft || []).map((x) => [x.nome, x.quantidade]), [],
+      ['Lavagem de dinheiro', 'Lavagens', 'Valor lavado', 'Lavagem', 'Secagem', 'Devolvido a clientes', 'Depositado no painel'],
+      ['', r.lavagens?.quantidade || 0, r.lavagens?.bruto || 0, r.lavagens?.lavagem || 0, r.lavagens?.secagem || 0, r.lavagens?.cliente || 0, r.lavagens?.painel || 0],
     ];
     baixarCSV(`relatorio-${r.inicio}.csv`, linhas);
   });

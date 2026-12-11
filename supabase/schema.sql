@@ -2332,6 +2332,13 @@ as $$
     'total_sem_parceria', (select coalesce(sum(total), 0) from v where not com_parceria),
     'comissao', (select coalesce(sum(comissao), 0) from v),
     'percentual_comissao', (select percentual_comissao from public.configuracoes where id = 1),
+    -- Serviço de lavagem: vendas registradas ao concluir a lavagem (itens com valor bruto).
+    'lavagens', (
+      select jsonb_build_object('quantidade', count(*), 'bruto', coalesce(sum(i.valor_bruto), 0),
+               'custos', coalesce(sum(coalesce(i.valor_maquina, 0) + coalesce(i.valor_secagem, 0)), 0),
+               'lavagem', coalesce(sum(i.valor_maquina), 0), 'secagem', coalesce(sum(i.valor_secagem), 0),
+               'cliente', coalesce(sum(i.valor_cliente), 0), 'painel', coalesce(sum(i.subtotal), 0))
+      from public.venda_itens i join v on v.id = i.venda_id where i.valor_bruto is not null),
     'por_vendedor', coalesce((
       select jsonb_agg(x order by x.total desc) from (
         select s.*, coalesce(pg.pago, 0) as pago, greatest(s.comissao - coalesce(pg.pago, 0), 0) as pendente,
@@ -2499,6 +2506,16 @@ begin
     || public._col('Com parceria', 23) || public._col(public._num((r->>'total_com_parceria')::numeric), 14, true) || E'\n'
     || public._col('Pista', 23) || public._col(public._num((r->>'total_sem_parceria')::numeric), 14, true) || E'\n'
     || public._col('Comissões (' || v_pct || '%)', 23) || public._col(public._num((r->>'comissao')::numeric), 14, true);
+
+  -- LAVAGEM DE DINHEIRO (só quando houve lavagem vendida na semana)
+  if coalesce((r->'lavagens'->>'quantidade')::int, 0) > 0 then
+    v_tab := v_tab || E'\n\n' || 'LAVAGEM DE DINHEIRO' || E'\n' || repeat('-', 37) || E'\n'
+      || public._col('Lavagens', 23) || public._col(r->'lavagens'->>'quantidade', 14, true) || E'\n'
+      || public._col('Valor lavado', 23) || public._col(public._num((r->'lavagens'->>'bruto')::numeric), 14, true) || E'\n'
+      || public._col('Lavagem + secagem', 23) || public._col(public._num((r->'lavagens'->>'custos')::numeric), 14, true) || E'\n'
+      || public._col('Devolvido a clientes', 23) || public._col(public._num((r->'lavagens'->>'cliente')::numeric), 14, true) || E'\n'
+      || public._col('Depositado no painel', 23) || public._col(public._num((r->'lavagens'->>'painel')::numeric), 14, true);
+  end if;
 
   if jsonb_array_length(coalesce(r->'por_vendedor', '[]')) > 0 then
     -- VENDEDORES: 13 + 5 + 10 + 9 = 37
