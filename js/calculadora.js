@@ -702,18 +702,18 @@
     if (!$('modal-confirmar').hidden) BD.fecharModal($('modal-confirmar'));
   });
 
-  // ---------------------------------------------------------------- tabela de preços
+  // ---------------------------------------------------------------- banner de recrutamento
 
   const linkTabela = $('link-tabela');
   const copiarLink = $('copiar-link');
-  linkTabela.value = new URL('img/tabela_v1.png', location.href).href;
+  linkTabela.value = new URL('img/recrutamento.png', location.href).href;
   linkTabela.addEventListener('focus', () => linkTabela.select());
   copiarLink.addEventListener('click', () => {
     BD.copiar(linkTabela.value)
       .then(() => { copiarLink.textContent = '✅ Link copiado!'; copiarLink.classList.add('copiado'); })
       .catch(() => { linkTabela.focus(); copiarLink.textContent = 'Selecionado — aperte Ctrl+C'; })
       .finally(() => setTimeout(() => {
-        copiarLink.textContent = '📋 Copiar link da tabela';
+        copiarLink.textContent = '📋 Copiar link do banner';
         copiarLink.classList.remove('copiado');
       }, 2000));
   });
