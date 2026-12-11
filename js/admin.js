@@ -477,17 +477,21 @@
   function campoHTML(c) {
     const id = `campo-${c.nome}`;
     const valor = c.valor ?? '';
-    if (c.tipo === 'html') return `<div class="largura-total">${c.html}</div>`;
+    if (c.tipo === 'html') return `<div class="largura-total"${c.id ? ` id="${c.id}"` : ''}>${c.html}</div>`;
+    if (c.tipo === 'secao') {
+      return `<div class="form-secao largura-total"${c.id ? ` id="${c.id}"` : ''}><h3>${esc(c.rotulo)}</h3>${c.dica ? `<p class="dica">${esc(c.dica)}</p>` : ''}</div>`;
+    }
     if (c.tipo === 'craft') {
       return `<div class="largura-total">
-        <span class="rotulo">${esc(c.rotulo)}</span>
+        ${c.rotulo ? `<span class="rotulo">${esc(c.rotulo)}</span>` : ''}
+        <div class="linha-craft linha-craft-cabecalho" aria-hidden="true"><span>Material</span><span>Qtd.</span><span></span><span>A cada</span><span></span><span></span></div>
         <div id="${id}" class="editor-craft"></div>
         <button type="button" class="botao botao-pequeno" data-craft-adicionar>+ Adicionar material</button>
         <datalist id="lista-materiais">${(c.sugestoes || []).map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>
         ${c.dica ? `<p class="dica">${esc(c.dica)}</p>` : ''}</div>`;
     }
     if (c.tipo === 'checkbox') {
-      return `<label class="checkbox largura-total"><input id="${id}" type="checkbox" ${valor ? 'checked' : ''}> ${esc(c.rotulo)}</label>`;
+      return `<div class="largura-total campo-checkbox"><label class="checkbox"><input id="${id}" type="checkbox" ${valor ? 'checked' : ''}> ${esc(c.rotulo)}</label>${c.dica ? `<p class="dica">${esc(c.dica)}</p>` : ''}</div>`;
     }
     if (c.tipo === 'select') {
       return `<div class="${c.largo ? 'largura-total' : ''}${c.inicioLinha ? ' inicio-linha' : ''}">
@@ -503,12 +507,16 @@
       ${entrada}${c.sugestoes ? `<datalist id="lista-${c.nome}">${c.sugestoes.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>` : ''}${c.dica ? `<p class="dica">${esc(c.dica)}</p>` : ''}</div>`;
   }
 
-  // ---- editor de craft: uma linha por material (escolher um existente ou digitar novo) + quantidade
+  // ---- editor de craft: uma linha por material (escolher um existente ou digitar novo), a quantidade e a cada
+  // quantas unidades do produto ela é gasta (1 = por unidade; ex.: 1 Solvente a cada 10.000 de Dinheiro Sujo).
   function adicionarLinhaCraft(caixa, m) {
     const linha = document.createElement('div');
     linha.className = 'linha-craft';
     linha.innerHTML = `<input type="text" class="craft-material" list="lista-materiais" maxlength="30" placeholder="Material (ex.: Ferro)" value="${esc((m && m.material) || '')}" autocomplete="off" aria-label="Material">
-      <input type="number" class="craft-quantidade" min="1" max="9999" step="1" value="${esc(String((m && m.quantidade) || 1))}" aria-label="Quantidade por unidade">
+      <input type="number" class="craft-quantidade" min="1" max="9999" step="1" value="${esc(String((m && m.quantidade) || 1))}" aria-label="Quantidade do material">
+      <span class="craft-texto">a cada</span>
+      <input type="number" class="craft-a-cada" min="1" max="1000000000" step="1" value="${esc(String((m && m.a_cada) || 1))}" aria-label="A cada quantas unidades do produto">
+      <span class="craft-texto">und.</span>
       <button type="button" class="botao-perigo botao-pequeno" data-craft-remover aria-label="Remover material">×</button>`;
     caixa.appendChild(linha);
     return linha;
@@ -522,10 +530,12 @@
       if (!material) return;
       const qtd = Number(l.querySelector('.craft-quantidade').value);
       if (!Number.isInteger(qtd) || qtd < 1 || qtd > 9999) throw new Error(`A quantidade de "${material}" deve ser um número inteiro de 1 a 9999.`);
+      const aCada = Number(String(l.querySelector('.craft-a-cada').value || '1').replace(/\./g, ''));
+      if (!Number.isInteger(aCada) || aCada < 1 || aCada > 1e9) throw new Error(`O "a cada" de "${material}" deve ser um número inteiro de unidades (1 = por unidade).`);
       const igual = conhecidos.find((x) => semAcento(x) === semAcento(material));
       if (igual) material = igual; // mantém a mesma escrita
-      const ja = lista.find((x) => semAcento(x.material) === semAcento(material));
-      if (ja) ja.quantidade += qtd; else lista.push({ material, quantidade: qtd });
+      const ja = lista.find((x) => semAcento(x.material) === semAcento(material) && (x.a_cada || 1) === aCada);
+      if (ja) ja.quantidade += qtd; else lista.push({ material, quantidade: qtd, a_cada: aCada });
     });
     return lista;
   }
@@ -549,9 +559,7 @@
   }
   const pct = (v) => `${Number(v || 0).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%`;
 
-  function textoCraft(lista) {
-    return (lista || []).map((m) => `${m.quantidade} ${m.material}`).join(' · ');
-  }
+  const textoCraft = (lista) => BD.craftTexto(lista);
 
   $('edicao-campos').addEventListener('click', (e) => {
     if (e.target.closest('[data-craft-adicionar]')) {
@@ -563,13 +571,14 @@
     if (remover) remover.closest('.linha-craft').remove();
   });
 
-  function abrirEdicao(titulo, campos, salvar) {
+  function abrirEdicao(titulo, campos, salvar, opcoes = {}) {
     $('edicao-titulo').textContent = titulo;
+    $('form-edicao').classList.toggle('modal-extra-largo', !!opcoes.largo);
     $('edicao-campos').innerHTML = `<div class="grade-form">${campos.map(campoHTML).join('')}</div>`;
     $('edicao-erro').hidden = true;
     aoSalvar = async () => {
       const valores = {};
-      campos.filter((c) => c.tipo !== 'html').forEach((c) => {
+      campos.filter((c) => c.tipo !== 'html' && c.tipo !== 'secao').forEach((c) => {
         const el = $(`campo-${c.nome}`);
         valores[c.nome] = c.tipo === 'craft' ? lerCraft(el) : c.tipo === 'checkbox' ? el.checked : el.value.trim();
       });
@@ -578,7 +587,7 @@
       await salvar(valores);
     };
     campos.filter((c) => c.tipo === 'craft').forEach((c) => {
-      const lista = (c.valor || []).length ? c.valor : [{ material: '', quantidade: 1 }];
+      const lista = (c.valor || []).length ? c.valor : [{ material: '', quantidade: 1, a_cada: 1 }];
       lista.forEach((m) => adicionarLinhaCraft($(`campo-${c.nome}`), m));
     });
     const primeiro = $('edicao-campos').querySelector('input, textarea');
@@ -1463,7 +1472,7 @@
           <td>${esc(p.categoria)}</td>
           ${p.servico
             ? `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
-          <td class="num">${formatarValor(p.preco_sem_parceria)}<br><span class="dica">Lavagem ${pct(p.taxa_maquina)} · Secagem ${pct(p.taxa_secagem)}<br>Cliente paga: pista ${pct(p.taxa_pista)}${p.permite_parceria === false ? '' : ` · parceria ${pct(p.taxa_parceria)}`}${p.minutos_por_10mil ? `<br>⏱ ${String(p.minutos_por_10mil).replace('.', ',')} min a cada 10 mil` : ''}${p.alvejante_por_10mil ? `<br>🧴 ${String(p.alvejante_por_10mil).replace('.', ',')} ${esc(p.alvejante_nome || 'Alvejante')} a cada ${Number(p.alvejante_a_cada || 10000).toLocaleString('pt-BR')}` : ''}</span></td>`
+          <td class="num">${formatarValor(p.preco_sem_parceria)}<br><span class="dica">Lavagem ${pct(p.taxa_maquina)} · Secagem ${pct(p.taxa_secagem)}<br>Cliente paga: pista ${pct(p.taxa_pista)}${p.permite_parceria === false ? '' : ` · parceria ${pct(p.taxa_parceria)}`}${p.minutos_por_10mil ? `<br>⏱ ${String(p.minutos_por_10mil).replace('.', ',')} min a cada 10 mil` : ''}</span></td>`
             : `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
           <td class="num">${formatarValor(p.preco_sem_parceria)}</td>`}
           <td class="dica">${esc(textoCraft(p.craft)) || '—'}</td>
@@ -1481,47 +1490,48 @@
     p = p || { icone: '📦', categoria: '', craft: [], ativo: true, ordem: (cache.produtos.length + 1) * 10, botoes_quantidade: [1, 5, 10] };
     const botoesAtuais = Array.isArray(p.botoes_quantidade) ? p.botoes_quantidade : [1, 5, 10];
     abrirEdicao(novo ? 'Novo produto' : `Editar ${p.nome}`, [
-      { nome: 'icone', rotulo: 'Ícone (emoji)', valor: p.icone, max: 8, dica: 'Usado no Discord e quando não há imagem.' },
-      { nome: 'imagem', rotulo: 'Imagem', valor: p.imagem, max: 300, placeholder: 'img/produtos/serra.svg ou https://…', dica: 'Caminho no site ou link de uma imagem. Deixe vazio para usar o emoji.' },
+      { tipo: 'secao', nome: 's1', rotulo: '🏷️ Identificação' },
       { nome: 'nome', rotulo: 'Nome', valor: p.nome, obrigatorio: true, max: 60 },
       { nome: 'categoria', rotulo: 'Categoria', valor: p.categoria, max: 30, placeholder: 'Escolha ou digite uma nova', sugestoes: categoriasConhecidas(),
-        dica: 'Clique para ver as que já existem, ou digite uma nova.' },
-      { nome: 'permite_parceria', rotulo: 'Permite preço de parceria (desmarcado: cobra o preço de pista mesmo escolhendo um parceiro)', tipo: 'checkbox', valor: p.permite_parceria !== false },
-      { nome: 'vai_fila', rotulo: '🏭 Vai para a fila de fabricação (não é vendido direto: entra na fila pela calculadora e a venda é registrada ao concluir; não se vende junto com os outros produtos)', tipo: 'checkbox', valor: !!(p.vai_fila || p.servico) },
+        dica: 'A categoria "Serviços" vira serviço de lavagem.' },
+      { nome: 'icone', rotulo: 'Ícone (emoji)', valor: p.icone, max: 8, inicioLinha: true, dica: 'No Discord e quando não há imagem.' },
+      { nome: 'imagem', rotulo: 'Imagem (opcional)', valor: p.imagem, max: 300, placeholder: 'img/produtos/serra.svg ou https://…' },
+      { nome: 'serve_para', rotulo: 'Descrição (serve para)', tipo: 'textarea', valor: p.serve_para, max: 300, largo: true,
+        dica: 'Aparece ao passar o mouse ou tocar na imagem do produto.' },
+
+      { tipo: 'secao', nome: 's2', rotulo: '💰 Preço e venda' },
       { nome: 'preco_sem_parceria', rotulo: 'Preço pista', tipo: 'number', min: 0, passo: 'any', valor: p.preco_sem_parceria, inicioLinha: true },
       { nome: 'preco_com_parceria', rotulo: 'Preço parceria', tipo: 'number', min: 0, passo: 'any', valor: p.preco_com_parceria },
-      { nome: 'taxa_maquina', rotulo: 'Taxa da lavagem (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_maquina, inicioLinha: true,
-        dica: 'Custo da 1ª etapa, sobre o valor bruto. Ex.: 10. Sobra o dinheiro molhado.' },
-      { nome: 'taxa_secagem', rotulo: 'Taxa da secagem (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_secagem ?? 0,
-        dica: 'Custo da rota de secagem, sobre o dinheiro molhado. Ex.: 5. Use 0 se não houver.' },
-      { nome: 'minutos_por_10mil', rotulo: 'Tempo (minutos a cada 10.000)', tipo: 'number', min: 0, passo: 'any', valor: p.minutos_por_10mil,
-        dica: 'Ex.: 1. A calculadora mostra o tempo estimado. Vazio: não mostra.' },
-      { nome: 'alvejante_nome', rotulo: 'Material da lavagem', valor: p.alvejante_nome || 'Alvejante', max: 40, placeholder: 'Alvejante', inicioLinha: true,
-        dica: 'Matéria-prima do farm gasta na lavagem. Ex.: Solvente.' },
-      { nome: 'alvejante_por_10mil', rotulo: 'Quantidade do material', tipo: 'number', min: 0, passo: 'any', valor: p.alvejante_por_10mil,
-        dica: 'Quantas unidades a cada valor ao lado. Ex.: 1. Vazio: não usa.' },
-      { nome: 'alvejante_a_cada', rotulo: 'A cada (valor lavado)', tipo: 'number', min: 0, passo: 'any', valor: p.alvejante_a_cada ?? 10000,
-        dica: 'Ex.: 1 a cada 10.000; 3 a cada 25.000. Arredonda para cima; soma no craft do relatório.' },
-      { nome: 'taxa_pista', rotulo: 'Taxa cobrada do cliente — pista (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_pista, inicioLinha: true,
-        dica: 'Descontada do valor bruto. Ex.: 35. O cliente recebe o restante.' },
-      { nome: 'taxa_parceria', rotulo: 'Taxa cobrada do cliente — parceria (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_parceria,
-        dica: 'Ex.: 30. Sem preço de parceria, vale a da pista.' },
-      { nome: 'servico_info', tipo: 'html', html: '<p id="servico-info" class="dica">🧾 <strong>Serviço (lavagem):</strong> os preços acima são os valores brutos por unidade (para lavar dinheiro, use 1). Conta: bruto − % da lavagem = dinheiro molhado; − % da secagem (sobre o molhado) = dinheiro limpo. O cliente recebe o bruto − a taxa cobrada (pista ou parceria) e a organização fica com o dinheiro limpo − o do cliente. Ex.: 100.000 na pista com 10% + 5% e taxa de 35% → lavagem 10.000, secagem 4.500, cliente 65.000, organização 20.500. O valor da venda (e a base da comissão) é a parte da organização.</p>' },
-      { nome: 'ordem', rotulo: 'Ordem na lista', tipo: 'number', valor: p.ordem, dica: 'Menor aparece primeiro.' },
-      { nome: 'mostrar_botoes', rotulo: 'Mostrar botões de quantidade na calculadora (desmarcado: o vendedor só digita a quantidade)', tipo: 'checkbox', valor: botoesAtuais.length > 0 },
-      { nome: 'botoes_quantidade', rotulo: 'Botões de quantidade', valor: (botoesAtuais.length ? botoesAtuais : [1, 5, 10]).join(', '), max: 40, placeholder: '1, 5, 10', inputmode: 'numeric',
-        dica: 'Até 4 valores, separados por vírgula. Cada um vira um par de botões: 1 → − e +; 5 → -5 e +5. Ex.: "1, 10, 100".' },
-      { nome: 'craft', rotulo: 'Craft: materiais usados por unidade', tipo: 'craft', valor: p.craft, sugestoes: materiaisConhecidos(),
-        dica: 'Ex.: 1 Ferro, 1 Plástico, 1 Vidro. Escolha um material da lista ou digite um novo.' },
-      { nome: 'serve_para', rotulo: 'Descrição (serve para)', tipo: 'textarea', valor: p.serve_para, max: 300, largo: true,
-        dica: 'Aparece na lista de produtos e na calculadora ao passar o mouse ou clicar na imagem do produto.' },
+      { nome: 'permite_parceria', rotulo: 'Tem preço de parceria', tipo: 'checkbox', valor: p.permite_parceria !== false,
+        dica: 'Desmarcado: cobra o preço de pista mesmo numa venda de parceria.' },
+      { nome: 'vai_fila', rotulo: '🏭 Vai para a fila de fabricação', tipo: 'checkbox', valor: !!(p.vai_fila || p.servico),
+        dica: 'Entra na fila pela calculadora e a venda é registrada ao concluir. Não se vende junto com os outros produtos. Serviço sempre vai.' },
       { nome: 'ativo', rotulo: 'Ativo (aparece na calculadora)', tipo: 'checkbox', valor: p.ativo },
+
+      { tipo: 'secao', nome: 's3', id: 'secao-servico', rotulo: '🫧 Serviço de lavagem',
+        dica: 'Os preços acima são os valores brutos por unidade (para lavar dinheiro, use 1). Bruto − lavagem − secagem = limpo; o cliente recebe o bruto − a taxa cobrada e o painel fica com o resto (a base da venda e da comissão).' },
+      { nome: 'taxa_maquina', rotulo: 'Lavagem (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_maquina, inicioLinha: true, dica: 'Sobre o bruto. Ex.: 10.' },
+      { nome: 'taxa_secagem', rotulo: 'Secagem (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_secagem ?? 0, dica: 'Sobre o molhado. 0 se não houver.' },
+      { nome: 'minutos_por_10mil', rotulo: 'Minutos a cada 10.000', tipo: 'number', min: 0, passo: 'any', valor: p.minutos_por_10mil, dica: 'Tempo estimado. Vazio: não mostra.' },
+      { nome: 'taxa_pista', rotulo: 'Taxa do cliente — pista (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_pista, inicioLinha: true, dica: 'Ex.: 35.' },
+      { nome: 'taxa_parceria', rotulo: 'Taxa do cliente — parceria (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_parceria, dica: 'Ex.: 30.' },
+
+      { tipo: 'secao', nome: 's4', rotulo: '🔧 Craft (materiais usados)',
+        dica: 'Quanto de cada material é gasto a cada quantas unidades do produto. Ex.: 10 Fio a cada 1 (por mochila); 1 Solvente a cada 10.000 (de Dinheiro Sujo). Arredonda para cima e soma no craft do relatório e da previsão.' },
+      { nome: 'craft', rotulo: '', tipo: 'craft', valor: p.craft, sugestoes: materiaisConhecidos() },
+
+      { tipo: 'secao', nome: 's5', rotulo: '🧮 Na calculadora' },
+      { nome: 'mostrar_botoes', rotulo: 'Mostrar botões de quantidade', tipo: 'checkbox', valor: botoesAtuais.length > 0,
+        dica: 'Desmarcado: o vendedor só digita a quantidade.' },
+      { nome: 'botoes_quantidade', rotulo: 'Botões de quantidade', valor: (botoesAtuais.length ? botoesAtuais : [1, 5, 10]).join(', '), max: 40, placeholder: '1, 5, 10', inputmode: 'numeric',
+        inicioLinha: true, dica: 'Até 4 valores. Cada um vira − e +.' },
+      { nome: 'ordem', rotulo: 'Ordem na lista', tipo: 'number', valor: p.ordem, dica: 'Menor aparece primeiro.' },
     ], async (val) => {
       // categoria existente: mesma escrita
       const categoria = val.categoria.replace(/\s+/g, ' ').trim();
       const catIgual = categoriasConhecidas().find((x) => semAcento(x) === semAcento(categoria));
       const servico = categoriaServico(categoria);
-      let com = 0, sem = 0, maquina = null, secagem = null, taxaPista = null, taxaParceria = null, minutos = null, alvejante = null, alvejanteACada = 10000;
+      let com = 0, sem = 0, maquina = null, secagem = null, taxaPista = null, taxaParceria = null, minutos = null;
       if (!val.permite_parceria) val.preco_com_parceria = '0';
       if (val.preco_sem_parceria === '' || val.preco_com_parceria === '') throw new Error(servico ? 'Preencha o preço bruto pista e o preço bruto parceria.' : 'Preencha o preço pista e o preço parceria.');
       com = Number(val.preco_com_parceria);
@@ -1537,10 +1547,6 @@
         taxaPista = Number(val.taxa_pista);
         taxaParceria = val.permite_parceria ? Number(val.taxa_parceria) : null;
         minutos = val.minutos_por_10mil === '' ? null : Number(val.minutos_por_10mil);
-        alvejante = val.alvejante_por_10mil === '' ? null : Number(val.alvejante_por_10mil);
-        if (alvejante != null && !(alvejante > 0)) throw new Error('A quantidade do material deve ser maior que zero (ou deixe vazio).');
-        alvejanteACada = val.alvejante_a_cada === '' ? 10000 : Number(val.alvejante_a_cada);
-        if (!(alvejanteACada > 0)) throw new Error('O "a cada (valor lavado)" do material deve ser maior que zero.');
         if (!(maquina >= 0 && maquina < 100) || !(secagem >= 0 && secagem < 100)) throw new Error('As taxas da lavagem e da secagem devem ser de 0 a menos de 100.');
         if ([taxaPista, taxaParceria ?? taxaPista].some((t) => !(t > 0 && t <= 100))) throw new Error('A taxa cobrada do cliente deve ser maior que 0 e até 100.');
         if (minutos != null && !(minutos > 0)) throw new Error('O tempo a cada 10.000 deve ser maior que zero (ou deixe vazio).');
@@ -1561,8 +1567,7 @@
       const dados = {
         icone: val.icone || '📦', imagem: val.imagem || null, nome: val.nome, categoria: catIgual || categoria || 'Geral',
         preco_com_parceria: com, preco_sem_parceria: sem,
-        taxa_maquina: maquina, taxa_secagem: secagem, taxa_pista: taxaPista, taxa_parceria: taxaParceria, minutos_por_10mil: minutos, alvejante_por_10mil: alvejante,
-        alvejante_a_cada: alvejanteACada, alvejante_nome: (val.alvejante_nome || '').replace(/\s+/g, ' ').trim() || 'Alvejante',
+        taxa_maquina: maquina, taxa_secagem: secagem, taxa_pista: taxaPista, taxa_parceria: taxaParceria, minutos_por_10mil: minutos,
         permite_parceria: val.permite_parceria,
         vai_fila: servico || !!val.vai_fila,
         botoes_quantidade: botoes,
@@ -1574,16 +1579,16 @@
       carregarProdutos();
       atualizarEmojis();
       setTimeout(perguntarNotificacao, 0); // depois que o formulário fecha
-    });
+    }, { largo: true });
     // Serviço mostra os percentuais; os outros produtos mostram preços e craft.
     const bloco = (n) => $(`campo-${n}`)?.closest('.grade-form > *');
-    const infoServico = $('servico-info')?.closest('.grade-form > *');
+    const infoServico = $('secao-servico');
     const ajustarServico = () => {
       const servico = categoriaServico($('campo-categoria').value);
       // Serviço: os preços viram "Preço bruto" e os percentuais aparecem na linha de baixo.
       $('campo-preco_sem_parceria').previousElementSibling.textContent = servico ? 'Preço bruto pista' : 'Preço pista';
       $('campo-preco_com_parceria').previousElementSibling.textContent = servico ? 'Preço bruto parceria' : 'Preço parceria';
-      ['taxa_maquina', 'taxa_secagem', 'minutos_por_10mil', 'alvejante_nome', 'alvejante_por_10mil', 'alvejante_a_cada', 'taxa_pista', 'taxa_parceria'].forEach((n) => { bloco(n).hidden = !servico; });
+      ['taxa_maquina', 'taxa_secagem', 'minutos_por_10mil', 'taxa_pista', 'taxa_parceria'].forEach((n) => { bloco(n).hidden = !servico; });
       if (infoServico) infoServico.hidden = !servico;
       // Serviço (lavagem) sempre vai para a fila.
       $('campo-vai_fila').disabled = servico;

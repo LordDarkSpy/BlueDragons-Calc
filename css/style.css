@@ -1238,3 +1238,23 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 #aba-lavagens-fila { display: flex; flex-direction: column; gap: 20px; }
 #aba-lavagens-fila[hidden] { display: none; }
 .aba-pendentes { margin-left: 6px; padding: 1px 8px; border-radius: 999px; background: var(--amarelo); color: #1a1300; font-size: 0.75rem; font-weight: 700; }
+
+/* Formulário em seções (cadastro de produto) */
+.modal.modal-largo.modal-extra-largo { max-width: 760px; }
+.form-secao { margin: 18px 0 6px; padding-top: 14px; border-top: 1px solid var(--borda); }
+.grade-form > .form-secao:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.form-secao h3 { margin: 0; font-size: 0.95rem; color: var(--azul-claro); }
+.form-secao .dica { margin-top: 4px; }
+.campo-checkbox { margin: 4px 0; }
+.campo-checkbox .dica { margin: 0 0 4px 26px; }
+.form-secao[hidden], .grade-form > [hidden] { display: none; }
+.linha-craft { grid-template-columns: minmax(0, 1fr) 72px auto 110px auto auto; }
+.linha-craft .craft-a-cada { text-align: right; }
+.linha-craft .craft-texto { font-size: 0.8rem; color: var(--texto-suave); }
+.linha-craft-cabecalho { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--texto-suave); margin-top: 4px; }
+.linha-craft-cabecalho span:nth-child(2), .linha-craft-cabecalho span:nth-child(4) { text-align: right; }
+@media (max-width: 560px) {
+  .linha-craft { grid-template-columns: minmax(0, 1fr) 60px auto 84px auto; }
+  .linha-craft .craft-texto:nth-of-type(2) { display: none; }
+  .linha-craft-cabecalho { display: none; }
+}

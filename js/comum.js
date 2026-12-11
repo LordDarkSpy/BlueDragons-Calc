@@ -283,6 +283,20 @@
       return d;
     },
 
+    // Materiais de qtd unidades (mesma conta do banco, _craft_total): por material, qtd ÷ "a cada" × quantidade,
+    // arredondado para cima. Craft: [{material, quantidade, a_cada}] (a_cada vazio = 1, por unidade).
+    craftTotal(craft, qtd) {
+      return (craft || []).map((m) => ({
+        material: m.material,
+        quantidade: Math.ceil(Math.round(Number(qtd || 0) / Math.max(Number(m.a_cada) || 1, 1) * Number(m.quantidade || 0) * 1e6) / 1e6),
+      })).filter((m) => m.quantidade > 0);
+    },
+
+    // Texto do craft por unidade: "10 Fio · 1 Solvente a cada 10.000".
+    craftTexto(craft) {
+      return (craft || []).map((m) => `${m.quantidade} ${m.material}${Number(m.a_cada) > 1 ? ` a cada ${Number(m.a_cada).toLocaleString('pt-BR')}` : ''}`).join(' · ');
+    },
+
     dataBR(iso) {
       return String(iso).slice(0, 10).split('-').reverse().join('/');
     },

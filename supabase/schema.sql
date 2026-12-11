@@ -457,21 +457,28 @@ alter table public.produtos add column if not exists minutos_por_10mil numeric(8
 alter table public.produtos add column if not exists alvejante_por_10mil numeric(10, 2)
   check (alvejante_por_10mil is null or alvejante_por_10mil > 0);
 
--- Proporção do material: alvejante_por_10mil unidades a cada alvejante_a_cada em dinheiro (padrão 10.000), e o nome
--- do material (padrão Alvejante; ex.: Solvente). As colunas mantêm o nome antigo.
+-- (Colunas antigas do material da lavagem: o material agora fica no craft, com "a cada"; migradas mais abaixo.)
 alter table public.produtos add column if not exists alvejante_a_cada numeric(14, 2) not null default 10000
   check (alvejante_a_cada > 0);
 alter table public.produtos add column if not exists alvejante_nome text not null default 'Alvejante'
   check (length(btrim(alvejante_nome)) between 1 and 40);
-
--- Material de uma lavagem: valor ÷ "a cada" × a quantidade do serviço, arredondado para cima (nulo = o serviço não usa).
 drop function if exists public._alvejante(numeric, numeric);
-create or replace function public._alvejante(p_valor numeric, p_qtd numeric, p_a_cada numeric)
-returns int
+drop function if exists public._alvejante(numeric, numeric, numeric);
+
+-- Craft: cada material é {"material", "quantidade", "a_cada"}: gasta "quantidade" a cada "a_cada" unidades do produto
+-- (padrão 1 = por unidade; ex.: 1 Solvente a cada 10.000 de Dinheiro Sujo). Total de p_qtd unidades: por material,
+-- p_qtd ÷ a_cada × quantidade, arredondado para cima. Usado na venda, na fila (lavagem e impressoras) e na previsão.
+create or replace function public._craft_total(p_craft jsonb, p_qtd numeric)
+returns jsonb
 language sql immutable
 as $$
-  select case when coalesce(p_qtd, 0) > 0 and coalesce(p_valor, 0) > 0 and coalesce(p_a_cada, 0) > 0
-              then ceil(round(p_valor / p_a_cada * p_qtd, 6))::int end;
+  select coalesce(jsonb_agg(jsonb_build_object('material', x.material, 'quantidade', x.q) order by x.ord), '[]'::jsonb)
+  from (
+    select e->>'material' as material, ord,
+           ceil(round(coalesce(p_qtd, 0) / greatest(coalesce((e->>'a_cada')::numeric, 1), 1) * (e->>'quantidade')::numeric, 6))::bigint as q
+    from jsonb_array_elements(coalesce(p_craft, '[]'::jsonb)) with ordinality t (e, ord)
+  ) x
+  where x.q > 0;
 $$;
 -- Preço de parceria liberado para o produto? Se não, cobra o preço de pista mesmo numa venda de parceria.
 alter table public.produtos add column if not exists permite_parceria boolean not null default true;
@@ -798,6 +805,7 @@ declare
   v_padrao text;
   v_lista jsonb := '[]'::jsonb;
   v_idx int;
+  v_cada int;
   v_custo numeric;
 begin
   new.serve_para := nullif(btrim(coalesce(new.serve_para, '')), '');
@@ -837,13 +845,6 @@ begin
     new.minutos_por_10mil := null;
     new.alvejante_por_10mil := null;
   end if;
-  new.alvejante_nome := coalesce(nullif(regexp_replace(btrim(coalesce(new.alvejante_nome, '')), '\s+', ' ', 'g'), ''), 'Alvejante');
-  new.alvejante_a_cada := coalesce(new.alvejante_a_cada, 10000);
-  -- mesma grafia de um material de craft já cadastrado (para somar junto no relatório)
-  select m->>'material' into v_padrao
-  from public.produtos p2, jsonb_array_elements(p2.craft) m
-  where lower(m->>'material') = lower(new.alvejante_nome) limit 1;
-  new.alvejante_nome := coalesce(v_padrao, new.alvejante_nome);
 
   if jsonb_typeof(coalesce(new.craft, '[]'::jsonb)) <> 'array' then raise exception 'Craft inválido.'; end if;
   for e in select * from jsonb_array_elements(coalesce(new.craft, '[]'::jsonb)) loop
@@ -856,17 +857,23 @@ begin
       raise exception 'Quantidade inválida para o material %.', v_mat;
     end;
     if v_qtd is null or v_qtd < 1 or v_qtd > 9999 then raise exception 'A quantidade de % deve ser de 1 a 9999.', v_mat; end if;
+    begin
+      v_cada := coalesce(nullif(e->>'a_cada', '')::int, 1);
+    exception when others then
+      raise exception 'O "a cada" de % deve ser um número inteiro.', v_mat;
+    end;
+    if v_cada < 1 or v_cada > 1000000000 then raise exception 'O "a cada" de % deve ser de 1 a 1.000.000.000 unidades.', v_mat; end if;
     v_padrao := null;
     select m->>'material' into v_padrao
     from public.produtos p2, jsonb_array_elements(p2.craft) m
     where p2.id <> new.id and lower(m->>'material') = lower(v_mat) limit 1;
     v_mat := coalesce(v_padrao, v_mat);
-    -- junta o mesmo material repetido
+    -- junta o mesmo material repetido (com o mesmo "a cada")
     v_idx := null;
     select (ord - 1)::int into v_idx from jsonb_array_elements(v_lista) with ordinality as x (m, ord)
-    where lower(m->>'material') = lower(v_mat);
+    where lower(m->>'material') = lower(v_mat) and (m->>'a_cada')::int = v_cada;
     if v_idx is null then
-      v_lista := v_lista || jsonb_build_array(jsonb_build_object('material', v_mat, 'quantidade', v_qtd));
+      v_lista := v_lista || jsonb_build_array(jsonb_build_object('material', v_mat, 'quantidade', v_qtd, 'a_cada', v_cada));
     else
       v_lista := jsonb_set(v_lista, array[v_idx::text, 'quantidade'], to_jsonb(((v_lista->v_idx->>'quantidade')::int + v_qtd)));
     end if;
@@ -879,6 +886,15 @@ $$;
 drop trigger if exists produto_antes on public.produtos;
 create trigger produto_antes before insert or update on public.produtos
   for each row execute function public._produto_antes();
+
+-- Migração: o material da lavagem dos campos antigos (quantidade a cada X em dinheiro) vira um material do craft,
+-- com "a cada" em unidades do serviço (dinheiro ÷ preço bruto pista).
+update public.produtos
+   set craft = coalesce(craft, '[]'::jsonb) || jsonb_build_array(jsonb_build_object(
+         'material', alvejante_nome, 'quantidade', ceil(alvejante_por_10mil)::int,
+         'a_cada', greatest(1, round(alvejante_a_cada / nullif(preco_sem_parceria, 0)))::int)),
+       alvejante_por_10mil = null
+ where alvejante_por_10mil > 0;
 
 -- Serviços cadastrados com o valor bruto único: o bruto vira o preço pista e o de parceria (roda uma vez só).
 update public.produtos set preco_sem_parceria = valor_bruto, preco_com_parceria = valor_bruto
@@ -1585,9 +1601,6 @@ begin
            round(case when p.servico then s.valor_organizacao
                       else q.quantidade * (case when p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end * v_pct, 2) as comissao,
            p.craft as craft_un,
-           -- serviço de lavagem: material gasto (Alvejante, Solvente…; entra no craft do item e no do relatório)
-           case when p.servico then public._alvejante(q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end), p.alvejante_por_10mil, p.alvejante_a_cada) end as alvejante,
-           p.alvejante_nome,
            case when p.servico then q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end as valor_bruto,
            p.taxa_maquina, p.taxa_secagem,
            case when p.servico then (case when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) end as taxa_cliente,
@@ -1623,12 +1636,10 @@ begin
   insert into public.venda_itens (venda_id, produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, comissao, craft,
                                   valor_bruto, taxa_maquina, taxa_secagem, taxa_cliente, valor_maquina, valor_secagem, valor_cliente)
   select v_id, l.produto_id, l.nome, l.icone, l.quantidade, l.preco, l.subtotal, l.comissao,
-         coalesce((select jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::bigint * l.quantidade))
-                   from jsonb_array_elements(coalesce(l.craft_un, '[]'::jsonb)) e), '[]'::jsonb)
-           || case when l.alvejante > 0 then jsonb_build_array(jsonb_build_object('material', coalesce(l.alvejante_nome, 'Alvejante'), 'quantidade', l.alvejante)) else '[]'::jsonb end,
+         public._craft_total(l.craft_un, l.quantidade),
          l.valor_bruto, l.taxa_maquina, l.taxa_secagem, l.taxa_cliente, l.valor_maquina, l.valor_secagem, l.valor_cliente
   from jsonb_to_recordset(v_linhas) as l (produto_id uuid, nome text, icone text, quantidade int, preco numeric,
-                                          subtotal numeric, comissao numeric, craft_un jsonb, alvejante int, alvejante_nome text, valor_bruto numeric, taxa_maquina numeric,
+                                          subtotal numeric, comissao numeric, craft_un jsonb, valor_bruto numeric, taxa_maquina numeric,
                                           taxa_secagem numeric, taxa_cliente numeric, valor_maquina numeric, valor_secagem numeric,
                                           valor_cliente numeric)
   order by l.nome;
@@ -2143,8 +2154,7 @@ begin
   select v_id, p.id, p.nome, p.icone, i.quantidade, x.preco, case when p.servico then s.valor_organizacao else i.quantidade * x.preco end,
          case when p.servico then round(s.valor_organizacao * v_pct, 2)
               else round(i.quantidade * (case when p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) * v_pct, 2) end,
-         coalesce((select jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::bigint * i.quantidade))
-                   from jsonb_array_elements(coalesce(p.craft, '[]'::jsonb)) e), '[]'::jsonb),
+         public._craft_total(p.craft, i.quantidade),
          case when p.servico then i.quantidade * (case when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end,
          p.taxa_maquina, p.taxa_secagem,
          case when p.servico then (case when v.com_parceria and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) end,
@@ -2363,7 +2373,7 @@ $$;
 -- semanas que terminam no período (a mais recente pesa 4, depois 3, 2 e 1; semanas antes da primeira venda não contam).
 -- A semana em andamento entra projetada para 7 dias (vendas até agora × 7 ÷ dias passados, no mínimo 1 dia), com peso
 -- proporcional ao que já passou dela. Quantidade de cada produto arredondada para cima; materiais pelo craft atual do
--- cadastro (serviço: Alvejante pelo valor lavado esperado). Produtos inativos ou excluídos ficam de fora.
+-- cadastro (com o "a cada" de cada material). Produtos inativos ou excluídos ficam de fora.
 create or replace function public._previsao(p_fim date)
 returns jsonb
 language sql stable security definer
@@ -2400,17 +2410,14 @@ as $$
     group by it.produto_id, pw.total
   ),
   p2 as (
-    select pr.id, pr.nome, pr.icone, pr.imagem, pr.servico, pr.ordem, pr.alvejante_por_10mil, pr.alvejante_a_cada, pr.alvejante_nome,
-           coalesce(pr.craft, '[]'::jsonb) as craft_un,
+    select pr.id, pr.nome, pr.icone, pr.imagem, pr.servico, pr.ordem, coalesce(pr.craft, '[]'::jsonb) as craft_un,
            ceil(pv.qtd)::bigint as quantidade, round(pv.total) as total, round(pv.bruto) as bruto
     from prev pv join public.produtos pr on pr.id = pv.produto_id and pr.ativo
     where pv.qtd > 0
   ),
   mat as (
-    select e->>'material' as nome, ceil((e->>'quantidade')::numeric * p2.quantidade) as q
-    from p2, jsonb_array_elements(p2.craft_un) e
-    union all
-    select p2.alvejante_nome, public._alvejante(p2.bruto, p2.alvejante_por_10mil, p2.alvejante_a_cada) from p2 where p2.servico
+    select e->>'material' as nome, (e->>'quantidade')::numeric as q
+    from p2, jsonb_array_elements(public._craft_total(p2.craft_un, p2.quantidade)) e
   )
   select jsonb_build_object(
     'inicio', p_fim + 1,
@@ -2833,8 +2840,8 @@ begin
 
   select coalesce(jsonb_agg(jsonb_build_object(
            'nome', p.nome, 'icone', p.icone, 'imagem', p.imagem, 'quantidade', p.q, 'total', p.q * p.preco_sem_parceria,
-           'craft', coalesce((select jsonb_agg(jsonb_build_object('nome', m->>'material', 'quantidade', (m->>'quantidade')::int * p.q))
-                              from jsonb_array_elements(p.craft) m), '[]'::jsonb))
+           'craft', coalesce((select jsonb_agg(jsonb_build_object('nome', m->>'material', 'quantidade', (m->>'quantidade')::bigint))
+                              from jsonb_array_elements(public._craft_total(p.craft, p.q)) m), '[]'::jsonb))
          order by p.q * p.preco_sem_parceria desc), '[]'::jsonb)
     into v_prod
     from (select pr.*, (array[14, 11, 9, 7, 6, 4, 3, 2, 2, 1])[row_number() over (order by pr.ordem, pr.nome)] as q
@@ -4239,6 +4246,14 @@ alter table public.lavagens add column if not exists lotes int;
 -- Alvejante (matéria-prima) que a lavagem gasta, pelo cadastro do serviço ao agendar/editar.
 alter table public.lavagens add column if not exists alvejante int;
 alter table public.lavagens add column if not exists alvejante_nome text;
+-- Materiais que a lavagem gasta (craft do serviço × unidades do valor, ao agendar/editar): [{"material", "quantidade"}].
+alter table public.lavagens add column if not exists materiais jsonb not null default '[]';
+-- Lavagens abertas sem materiais: calcula pelo craft atual do serviço.
+update public.lavagens l
+   set materiais = public._craft_total(p.craft, round(l.valor / nullif(case when l.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end, 0)))
+  from public.produtos p
+ where p.id = l.produto_id and l.status in ('fila', 'lavando') and l.materiais = '[]'::jsonb
+   and jsonb_array_length(coalesce(p.craft, '[]'::jsonb)) > 0;
 alter table public.lavagens add column if not exists maquinas int;
 
 -- Máquinas e máximo por máquina, para as páginas (as configurações só os admins leem).
@@ -4387,7 +4402,11 @@ begin
         jsonb_build_object('name', '💵 Devolver ao cliente', 'value', '**' || public._formatar_valor(l.valor_cliente) || '**', 'inline', true),
         jsonb_build_object('name', '🏦 Depositar no painel', 'value', '**' || public._formatar_valor(l.valor_organizacao) || '**', 'inline', true),
         jsonb_build_object('name', '⏱ Tempo', 'value', v_tempo, 'inline', true))
-        || case when l.alvejante > 0 then jsonb_build_array(jsonb_build_object('name', '🧴 ' || coalesce(l.alvejante_nome, 'Alvejante'), 'value', '**' || l.alvejante || '**', 'inline', true)) else '[]'::jsonb end
+        || case when jsonb_array_length(coalesce(l.materiais, '[]')) > 0
+             then jsonb_build_array(jsonb_build_object('name', '🧰 Materiais', 'value', left((select string_agg('**' || public._num((m->>'quantidade')::numeric) || '** ' || (m->>'material'), ' · ')
+                                                                                      from jsonb_array_elements(l.materiais) m), 1024), 'inline', true))
+             when l.alvejante > 0 then jsonb_build_array(jsonb_build_object('name', '🧴 ' || coalesce(l.alvejante_nome, 'Alvejante'), 'value', '**' || l.alvejante || '**', 'inline', true))
+             else '[]'::jsonb end
         || jsonb_build_array(
         jsonb_build_object('name', '🧮 Conta', 'value', left(v_conta, 1024)))
         || case when l.observacao is not null then jsonb_build_array(jsonb_build_object('name', '📝 Observação', 'value', left(l.observacao, 1024))) else '[]'::jsonb end,
@@ -4544,6 +4563,7 @@ declare
   v_parceria public.parcerias;
   v_venda public.vendas;
   v_taxa numeric;
+  v_preco numeric;
   v_valor numeric := round(coalesce(p_valor, 0), 2);
   v_nome text := left(regexp_replace(btrim(coalesce(p_nome, '')), '\s+', ' ', 'g'), 60);
   v_contato text := nullif(left(regexp_replace(btrim(coalesce(p_contato, '')), '\s+', ' ', 'g'), 60), ''); -- opcional
@@ -4576,17 +4596,19 @@ begin
   end if;
 
   v_taxa := case when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end;
+  -- preço bruto por unidade (unidades = valor ÷ preço, como na venda): base do craft
+  v_preco := case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end;
   select * into s from public._calculo_servico(v_valor, p.taxa_maquina, p.taxa_secagem, v_taxa);
 
   if p_id is null then
     insert into public.lavagens (produto_id, produto_nome, nome, contato, id_cliente, valor, com_parceria, parceria_id, parceria_nome,
                                  observacao, taxa_lavagem, taxa_secagem, taxa_cliente, valor_lavagem, valor_secagem,
-                                 valor_organizacao, valor_cliente, minutos, lotes, alvejante, alvejante_nome, posicao, venda_id, venda_numero, criado_por_id, criado_por_nome)
+                                 valor_organizacao, valor_cliente, minutos, lotes, materiais, posicao, venda_id, venda_numero, criado_por_id, criado_por_nome)
     values (p.id, p.nome, v_nome, v_contato, v_id_cliente, v_valor, v_com, v_parceria.id, v_parceria.nome,
             nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), p.taxa_maquina, p.taxa_secagem, v_taxa,
             s.valor_maquina, s.valor_secagem, s.valor_organizacao, s.valor_cliente,
             case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end,
-            public._lavagem_lotes(v_valor), public._alvejante(v_valor, p.alvejante_por_10mil, p.alvejante_a_cada), p.alvejante_nome,
+            public._lavagem_lotes(v_valor), public._craft_total(p.craft, round(v_valor / nullif(v_preco, 0))),
             coalesce((select max(posicao) from public.lavagens), 0) + 1, v_venda.id, v_venda.numero,
             v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
     returning * into l;
@@ -4599,8 +4621,8 @@ begin
       valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem, valor_organizacao = s.valor_organizacao,
       valor_cliente = s.valor_cliente,
       minutos = case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end,
-      lotes = public._lavagem_lotes(v_valor), alvejante = public._alvejante(v_valor, p.alvejante_por_10mil, p.alvejante_a_cada),
-      alvejante_nome = p.alvejante_nome,
+      lotes = public._lavagem_lotes(v_valor), materiais = public._craft_total(p.craft, round(v_valor / nullif(v_preco, 0))),
+      alvejante = null, alvejante_nome = null,
       atualizado_por = public._nome_logado(), atualizado_em = now(), discord_ok = false
     where id = p_id
     returning * into l;
@@ -4896,8 +4918,7 @@ begin
     v_nome := v_parceria.nome;
   end if;
 
-  select coalesce(jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::numeric * p_quantidade)), '[]')
-    into v_mat from jsonb_array_elements(coalesce(v_produto.craft, '[]'::jsonb)) e;
+  v_mat := public._craft_total(v_produto.craft, p_quantidade);
 
   if p_id is null then
     insert into public.mochilas (produto_id, produto_nome, quantidade, nome, observacao, materiais, lotes, segundos, posicao,

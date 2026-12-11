@@ -340,7 +340,7 @@
       ${c.secagem ? linha(`− Secagem (${pctTexto(produto.taxa_secagem)} do molhado)`, formatarValor(c.secagem), 'conta-custo') : ''}
       ${linha(`− 💵 Cliente (${pctTexto(100 - taxaCliente(produto))})`, formatarValor(c.cliente), 'conta-cliente')}
       ${linha('= 🏦 Depositar no painel', formatarValor(c.organizacao), 'conta-painel')}
-      ${BD.alvejante(c.bruto, produto) ? linha(`🧴 ${BD.esc(produto.alvejante_nome || 'Alvejante')}`, `${BD.alvejante(c.bruto, produto).toLocaleString('pt-BR')} und.`, 'conta-tempo') : ''}
+      ${BD.craftTotal(produto.craft, quantidades[produto.id] || 0).map((m) => linha(`🧰 ${BD.esc(m.material)}`, `${m.quantidade.toLocaleString('pt-BR')} und.`, 'conta-tempo')).join('')}
       ${c.minutos != null ? linha('⏱ Tempo estimado', BD.tempoComMaquinas(c.minutos, c.bruto), 'conta-tempo') : ''}
     </ul>`;
   }
@@ -551,7 +551,7 @@
         titulo.textContent = categoria;
         els.listaItens.appendChild(titulo);
       }
-      const craft = (produto.craft || []).map((m) => `${m.quantidade} ${m.material}`).join(' + ');
+      const craft = BD.craftTexto(produto.craft);
       const passos = passosDoProduto(produto);
       const linha = document.createElement('div');
       linha.className = 'item-linha';
@@ -563,7 +563,7 @@
         <div>
           <p class="item-nome">${esc(produto.nome)}</p>
           <p class="item-preco"></p>
-          ${craft ? `<p class="item-craft">Craft: ${esc(craft)}/und.</p>` : ''}
+          ${craft ? `<p class="item-craft">Craft: ${esc(craft)}</p>` : ''}
         </div>
         <div class="item-qtd">
           ${passos.slice().reverse().map((n) => botaoPasso(n, -1, passos)).join('')}
@@ -790,7 +790,7 @@
 
   async function carregarCatalogo() {
     const [resProdutos, resParcerias] = await Promise.all([
-      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, permite_parceria, servico, vai_fila, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, minutos_por_10mil, alvejante_por_10mil, alvejante_a_cada, alvejante_nome, botoes_quantidade').eq('ativo', true).order('ordem').order('nome'),
+      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, permite_parceria, servico, vai_fila, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, minutos_por_10mil, botoes_quantidade').eq('ativo', true).order('ordem').order('nome'),
       db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
     ]);
     if (resProdutos.error) {
