@@ -42,8 +42,8 @@
       { id: 'enviar_notificacoes', nome: '📢 Enviar notificações (aba Gestão)', requer: 'ver_gestao' },
       { id: 'agendar_lavagem', nome: '🫧 Agendar lavagens (calculadora e fila)', requer: 'ver_lavagens' },
       { id: 'gerenciar_lavagens', nome: '🫧 Gerenciar a fila de lavagem (ordem, etapas, editar e cancelar)', requer: 'ver_lavagens' },
-      { id: 'agendar_mochila', nome: '🎒 Adicionar mochilas à fila de fabricação', requer: 'ver_lavagens' },
-      { id: 'gerenciar_mochilas', nome: '🎒 Gerenciar a fila de mochilas (ordem, iniciar, concluir, editar e cancelar)', requer: 'ver_lavagens' },
+      { id: 'agendar_mochila', nome: '🖨️ Adicionar à fila de craft (impressoras 3D)', requer: 'ver_lavagens' },
+      { id: 'gerenciar_mochilas', nome: '🖨️ Gerenciar a fila de craft (ordem, iniciar, concluir, editar e cancelar)', requer: 'ver_lavagens' },
     ] },
   ];
   // Cada permissão com "requer" só pode ser marcada quando a outra estiver marcada (ex.: Gestão precisa do Painel).
@@ -1791,7 +1791,7 @@
     const impressoras = Number($('cfg-impressoras').value);
     if (!(Number.isInteger(impressoras) && impressoras >= 1 && impressoras <= 50)) return BD.toast('Informe de 1 a 50 impressoras 3D.', 'erro');
     const maxImpressora = Number($('cfg-max-impressora').value);
-    if (!(Number.isInteger(maxImpressora) && maxImpressora >= 1 && maxImpressora <= 10000)) return BD.toast('Máximo de mochilas por impressora: de 1 a 10.000.', 'erro');
+    if (!(Number.isInteger(maxImpressora) && maxImpressora >= 1 && maxImpressora <= 10000)) return BD.toast('Máximo de itens por impressora: de 1 a 10.000.', 'erro');
     const segundos = Number($('cfg-segundos-mochila').value);
     if (!(Number.isInteger(segundos) && segundos >= 1 && segundos <= 86400)) return BD.toast('Tempo de fabricação: de 1 a 86.400 segundos.', 'erro');
     const perfis = lerPerfis();
@@ -2215,7 +2215,7 @@
 
   const NOMES_EXPURGO = {
     vendas: 'vendas', pagamentos: 'pagamentos', parcerias: 'parcerias', novidades: 'novidades',
-    logs_login: 'logs de login', solicitacoes: 'pedidos de cadastro', lavagens: 'lavagens', mochilas: 'pedidos de mochilas',
+    logs_login: 'logs de login', solicitacoes: 'pedidos de cadastro', lavagens: 'lavagens', mochilas: 'pedidos da fila de craft',
   };
   const caixasExpurgo = () => [...document.querySelectorAll('#expurgo-opcoes input[type="checkbox"]')];
   const marcadosExpurgo = () => caixasExpurgo().filter((c) => c.checked).map((c) => c.value);

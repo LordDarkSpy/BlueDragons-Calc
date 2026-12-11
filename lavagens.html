@@ -11,7 +11,7 @@
 <body>
 
 <header class="topo topo-video">
-  <h1 class="so-leitor">Blue Dragons — Fabricação (lavagem e mochilas)</h1>
+  <h1 class="so-leitor">Blue Dragons — Fabricação (lavagem e fila de craft)</h1>
   <div class="banner-dragao" title="Clique para ver de novo">
   <video class="banner-video" src="img/banner-dragao.mp4" poster="img/banner-dragao.jpg" muted playsinline preload="auto" width="1024" height="592" aria-label="Dragão azul chegando voando e pousando na escrita Blue Dragons"></video>
   </div>
@@ -40,7 +40,7 @@
   <div id="lavagens-app" class="painel" hidden>
     <nav class="abas abas-setor" role="tablist" aria-label="Fila de fabricação">
       <button type="button" role="tab" data-setor="lavagem" aria-selected="true">🫧 Lavagem</button>
-      <button type="button" role="tab" data-setor="mochilas" aria-selected="false">🎒 Mochilas <span id="setor-mochilas-contador" class="aba-pendentes" hidden></span></button>
+      <button type="button" role="tab" data-setor="mochilas" aria-selected="false">🖨️ Fila de craft <span id="setor-mochilas-contador" class="aba-pendentes" hidden></span></button>
     </nav>
 
     <div id="setor-lavagem" class="painel">
@@ -92,7 +92,7 @@
     <!-- Fabricação de mochilas (impressoras 3D) -->
     <div id="setor-mochilas" class="painel" hidden>
       <section class="cartao">
-        <h2>🎒 Fabricação de mochilas</h2>
+        <h2>🖨️ Fila de craft (impressoras 3D)</h2>
         <div class="kpis">
           <div class="kpi"><span>Na fila</span><strong id="mochila-kpi-fila">0</strong><small id="mochila-kpi-fila-qtd"></small></div>
           <div class="kpi"><span>Fabricando</span><strong id="mochila-kpi-andamento">0</strong><small id="mochila-kpi-impressoras"></small></div>
@@ -108,8 +108,8 @@
         <p id="mochilas-regra" class="dica"></p>
       </section>
 
-      <nav class="abas" role="tablist" aria-label="Fila ou histórico de mochilas">
-        <button type="button" role="tab" data-aba-mochilas="fila" aria-selected="true">🎒 Fila</button>
+      <nav class="abas" role="tablist" aria-label="Fila ou histórico da fila de craft">
+        <button type="button" role="tab" data-aba-mochilas="fila" aria-selected="true">🖨️ Fila</button>
         <button type="button" role="tab" data-aba-mochilas="historico" aria-selected="false">📜 Histórico <span id="aba-mochilas-pendentes" class="aba-pendentes" hidden></span></button>
       </nav>
 
@@ -126,7 +126,7 @@
 
       <section id="aba-mochilas-historico" class="cartao" hidden>
         <h2>📜 Histórico</h2>
-        <div class="seletor-parceria seletor-periodo" role="radiogroup" aria-label="Período do histórico de mochilas">
+        <div class="seletor-parceria seletor-periodo" role="radiogroup" aria-label="Período do histórico da fila de craft">
           <label><input type="radio" name="historico-mochilas" value="1" checked><span>Hoje</span></label>
           <label><input type="radio" name="historico-mochilas" value="7"><span>7 dias</span></label>
           <label><input type="radio" name="historico-mochilas" value="30"><span>30 dias</span></label>
@@ -265,7 +265,7 @@
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=12"></script>
 <script src="js/lavagem-form.js?v=8"></script>
-<script src="js/mochilas.js?v=3"></script>
+<script src="js/mochilas.js?v=4"></script>
 <script src="js/lavagens.js?v=11"></script>
 </body>
 </html>

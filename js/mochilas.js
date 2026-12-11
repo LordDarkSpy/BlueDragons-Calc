@@ -129,7 +129,7 @@
         <div class="lavagem-topo">
           ${m.status === 'fila' ? `<span class="lavagem-posicao">${i + 1}º</span>` : ''}
           <div class="lavagem-cliente">
-            <strong>🎒 ${num(m.quantidade)}× ${esc(m.produto_nome || 'Mochila')}</strong> <span class="dica">#${m.numero}</span>
+            <strong>🖨️ ${num(m.quantidade)}× ${esc(m.produto_nome || 'Produto')}</strong> <span class="dica">#${m.numero}</span>
             ${!m.com_parceria && m.nome ? `<div class="lavagem-dados">Cliente: ${esc(m.nome)}</div>` : ''}
           </div>
           <div class="lavagem-etiquetas"><span class="etiqueta ${cor}">${icone} ${etapa}</span>${m.com_parceria
@@ -269,7 +269,7 @@
       // Concluiu: oferece registrar a venda (se ainda não tem venda).
       const atual = ativas.concat(historico).find((x) => x.id === m.id) || m;
       if (!atual.venda_id && pode('registrar_venda')) abrirVenda(atual);
-      else BD.toast(`✅ Pedido #${m.numero} pronto: ${num(m.quantidade)}× ${m.produto_nome || 'Mochila'}.`, 'ok');
+      else BD.toast(`✅ Pedido #${m.numero} pronto: ${num(m.quantidade)}× ${m.produto_nome || 'produto'}.`, 'ok');
     }
   });
 
@@ -387,7 +387,7 @@
     $('venda-mochila-parceria-bloco').hidden = !precisaParceria;
     $('venda-mochila-parceria').innerHTML = '<option value="">Selecione o parceiro…</option>'
       + parcerias.map((p) => `<option value="${esc(p.id)}">${esc(p.nome)}</option>`).join('');
-    $('venda-mochila-itens').innerHTML = `<li><span>${esc(m.produto_nome || 'Mochila')} x${num(m.quantidade)}</span><span>${preco != null ? BD.formatarValor(preco * m.quantidade) : '—'}</span></li>`;
+    $('venda-mochila-itens').innerHTML = `<li><span>${esc(m.produto_nome || 'Produto')} x${num(m.quantidade)}</span><span>${preco != null ? BD.formatarValor(preco * m.quantidade) : '—'}</span></li>`;
     $('venda-mochila-total').textContent = preco != null ? BD.formatarValor(preco * m.quantidade) : '—';
     $('venda-mochila-erro').hidden = true;
     $('venda-mochila-ok').disabled = false;
