@@ -28,21 +28,35 @@
   const minutosDe = (l) => (Number(l.minutos) > 0 ? Number(l.minutos) : 0);
 
   // ---------------------------------------------------------------- previsão
-  // Uma lavagem por vez: a fila começa quando as que estão lavando terminam, na ordem da fila.
+  // Máquinas em paralelo (mesma conta do Discord): cada lavagem em andamento ocupa as suas até o fim;
+  // cada uma da fila, na ordem, começa quando uma máquina fica livre e ocupa uma por lote (até as livres).
+  const lotesDe = (l) => Number(l.lotes) || BD.lotesLavagem(l.valor);
+  const emAndamento = (l) => l.status === 'lavando' || l.status === 'secando';
+  function maquinasLivres() {
+    return BD.configLavagemAtual().maquinas - ativas.filter(emAndamento).reduce((s, l) => s + (Number(l.maquinas) || 1), 0);
+  }
   function previsoes() {
     const agora = Date.now();
-    let livre = agora;
+    const total = BD.configLavagemAtual().maquinas;
+    const livreEm = Array(total).fill(agora);
     const mapa = {};
-    ativas.filter((l) => l.status === 'lavando').forEach((l) => {
-      const fim = new Date(l.iniciada_em).getTime() + minutosDe(l) * 60000;
-      mapa[l.id] = { inicio: new Date(l.iniciada_em).getTime(), fim };
-      livre = Math.max(livre, fim);
+    const ocupar = (n, ate, desde) => {
+      for (let i = 0; i < livreEm.length && n > 0; i++) if (livreEm[i] <= desde) { livreEm[i] = ate; n--; }
+    };
+    ativas.filter(emAndamento).forEach((l) => {
+      const inicio = new Date(l.iniciada_em).getTime();
+      const fim = inicio + BD.duracaoLavagem(minutosDe(l), lotesDe(l), l.maquinas) * 60000;
+      mapa[l.id] = { inicio, fim, maquinas: Number(l.maquinas) || 1 };
+      ocupar(Number(l.maquinas) || 1, Math.max(agora, fim), agora);
     });
     ativas.filter((l) => l.status === 'fila').forEach((l) => {
-      mapa[l.id] = { inicio: livre, fim: livre + minutosDe(l) * 60000 };
-      livre = mapa[l.id].fim;
+      const inicio = Math.min(...livreEm);
+      const maq = Math.min(lotesDe(l), livreEm.filter((t) => t <= inicio).length);
+      const fim = inicio + BD.duracaoLavagem(minutosDe(l), lotesDe(l), maq) * 60000;
+      mapa[l.id] = { inicio, fim, maquinas: maq };
+      ocupar(maq, fim, inicio);
     });
-    return { mapa, livre, agora };
+    return { mapa, livre: Math.min(...livreEm), vazia: Math.max(...livreEm), agora };
   }
 
   // ---------------------------------------------------------------- render
@@ -63,10 +77,10 @@
     if (l.status === 'fila') {
       b.push(botao('subir', l.id, '⬆️', 'botao', i === 0 ? ' disabled title="Já é a primeira"' : ' title="Subir na fila"'));
       b.push(botao('descer', l.id, '⬇️', 'botao', i === fila.length - 1 ? ' disabled title="Já é a última"' : ' title="Descer na fila"'));
-      // Uma por vez: só dá para iniciar quando nenhuma está em andamento.
-      const ocupada = ativas.some((x) => x.status !== 'fila');
+      // Uma por máquina: só dá para iniciar com máquina livre.
+      const ocupada = maquinasLivres() < 1;
       b.push(botao('iniciar', l.id, '▶️ Iniciar lavagem', 'botao-primario',
-        ocupada ? ' disabled title="Conclua a lavagem em andamento para iniciar a próxima"' : ''));
+        ocupada ? ' disabled title="Todas as máquinas estão ocupadas: conclua uma lavagem para iniciar a próxima"' : ''));
     }
     // "secando" é de lavagens antigas: tratada como em andamento.
     if (['lavando', 'secando'].includes(l.status)) {
@@ -86,20 +100,22 @@
     const [icone, etapa, cor] = ETAPAS[l.status] || ['', l.status, ''];
     const p = prev && prev.mapa[l.id];
     const min = minutosDe(l);
+    const dur = p ? (p.fim - p.inicio) / 60000 : 0;
+    // Lotes e máquinas (quando a lavagem passa do máximo de uma máquina ou ocupa mais de uma).
+    const lotes = lotesDe(l);
+    const maqTexto = p && (lotes > 1 || p.maquinas > 1) ? ` · ${lotes} lote${lotes > 1 ? 's' : ''} em ${p.maquinas} máquina${p.maquinas > 1 ? 's' : ''}` : '';
     let tempo = '';
     if (l.status === 'fila' && p) {
       tempo = min
-        ? `⏱ ${BD.tempoTexto(min)} · começa ${p.inicio <= prev.agora + 30000 ? 'agora' : `em ~${BD.tempoTexto((p.inicio - prev.agora) / 60000)} (${hora(p.inicio)})`} · pronta ~${hora(p.fim)}`
+        ? `⏱ ${BD.tempoTexto(dur)}${maqTexto} · começa ${p.inicio <= prev.agora + 30000 ? 'agora' : `em ~${BD.tempoTexto((p.inicio - prev.agora) / 60000)} (${hora(p.inicio)})`} · pronta ~${hora(p.fim)}`
         : '⏱ sem tempo no cadastro do serviço';
-    } else if (l.status === 'lavando' && p) {
-      const pct = min ? Math.min(100, Math.max(0, ((prev.agora - p.inicio) / (min * 60000)) * 100)) : 100;
+    } else if (emAndamento(l) && p) {
+      const pct = min ? Math.min(100, Math.max(0, ((prev.agora - p.inicio) / (dur * 60000)) * 100)) : 100;
       const falta = (p.fim - prev.agora) / 60000;
       tempo = `<div class="lavagem-progresso" aria-hidden="true"><span style="width:${pct.toFixed(1)}%"></span></div>`
         + (min && falta > 0
-          ? `⏱ faltam ~${BD.tempoTexto(falta)} (pronta ~${hora(p.fim)}) · começou ${hora(p.inicio)}`
+          ? `⏱ faltam ~${BD.tempoTexto(falta)} (pronta ~${hora(p.fim)}) · começou ${hora(p.inicio)}${maqTexto}`
           : `✅ tempo estimado concluído${min ? ` às ${hora(p.fim)}` : ''}: conclua para liberar a próxima`);
-    } else if (l.status === 'secando') {
-      tempo = `🚗 na rota de secagem desde ${hora(new Date(l.secagem_em).getTime())}`;
     } else if (l.status === 'concluida') {
       tempo = `✅ concluída em ${BD.dataHoraBR(l.concluida_em)}`;
     } else if (l.status === 'cancelada') {
@@ -157,10 +173,12 @@
     $('kpi-fila').textContent = fila.length;
     $('kpi-fila-valor').textContent = fila.length ? formatarValor(soma(fila, 'valor')) : '';
     $('kpi-andamento').textContent = andamento.length;
-    $('kpi-andamento-detalhe').textContent = andamento.length ? 'conclua para liberar a próxima' : 'livre para iniciar a próxima';
-    const livreEm = (prev.livre - prev.agora) / 60000;
+    const total = BD.configLavagemAtual().maquinas;
+    const livres = Math.max(0, maquinasLivres());
+    $('kpi-andamento-detalhe').textContent = `${livres} de ${total} máquina${total > 1 ? 's' : ''} livre${livres === 1 ? '' : 's'}`;
+    const livreEm = (prev.vazia - prev.agora) / 60000;
     $('kpi-tempo').textContent = livreEm > 0.01 ? BD.tempoTexto(livreEm) : 'agora';
-    $('kpi-tempo-hora').textContent = livreEm > 0.01 ? `~${hora(prev.livre)}` : '';
+    $('kpi-tempo-hora').textContent = livreEm > 0.01 ? `~${hora(prev.vazia)}` : '';
     const inicioHoje = new Date(); inicioHoje.setHours(0, 0, 0, 0);
     const hoje = historico.filter((l) => l.status === 'concluida' && new Date(l.concluida_em) >= inicioHoje);
     $('kpi-hoje').textContent = hoje.length;
@@ -483,7 +501,7 @@
     $('lavagens-app').hidden = false;
     $('lavagens-agendar').hidden = !pode('agendar_lavagem') || !pode('ver_calculadora');
     db.rpc('prints_ativo').then(({ data }) => { printsAtivo = !!data; });
-    await carregarCatalogo();
+    await Promise.all([carregarCatalogo(), BD.configLavagem()]);
     carregar();
     BD.novidades(p);
   }

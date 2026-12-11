@@ -347,6 +347,10 @@ create index if not exists novidades_pendentes_idx on public.novidades (autor_ui
 alter table public.configuracoes add column if not exists webhook_pagamentos text;
 -- Canal da fila de lavagem (mensagens de cada lavagem, editadas a cada mudança).
 alter table public.configuracoes add column if not exists webhook_lavagens text;
+-- Máquinas de lavagem (gestão): quantas há e quanto cada uma lava por vez (vazio = sem limite).
+-- Uma lavagem acima do máximo é dividida em lotes; cada lavagem em andamento ocupa até uma máquina por lote.
+alter table public.configuracoes add column if not exists lavagem_maquinas int not null default 1 check (lavagem_maquinas between 1 and 50);
+alter table public.configuracoes add column if not exists lavagem_max_maquina numeric(16, 2) check (lavagem_max_maquina is null or lavagem_max_maquina > 0);
 alter table public.configuracoes add column if not exists relatorio_dia int not null default 1 check (relatorio_dia between 1 and 7); -- 1 = segunda
 alter table public.configuracoes add column if not exists relatorio_hora time not null default '09:00';
 alter table public.configuracoes add column if not exists relatorio_ultima_semana date;
@@ -979,8 +983,8 @@ as $$
 begin
   -- Pelo site (usuário logado): fora a gestão (permissões, cargos de acesso, nome, moeda, comissão e agendamento do relatório), tudo é do DEV. (Jobs do banco não têm usuário.)
   if auth.uid() is not null and not public._e_dev()
-     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'atualizado_em'])
-       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'atualizado_em']) then
+     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'atualizado_em'])
+       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'atualizado_em']) then
     raise exception 'Só o DEV pode alterar as configurações do Discord e do site.';
   end if;
   -- Gestão (líder): permissões, cargos que acessam o painel, nome da organização, moeda, comissão e agendamento do relatório.
@@ -988,7 +992,8 @@ begin
        or new.nome_organizacao is distinct from old.nome_organizacao or new.moeda is distinct from old.moeda
        or new.percentual_comissao is distinct from old.percentual_comissao
        or new.relatorio_automatico is distinct from old.relatorio_automatico
-       or new.relatorio_dia is distinct from old.relatorio_dia or new.relatorio_hora is distinct from old.relatorio_hora)
+       or new.relatorio_dia is distinct from old.relatorio_dia or new.relatorio_hora is distinct from old.relatorio_hora
+       or new.lavagem_maquinas is distinct from old.lavagem_maquinas or new.lavagem_max_maquina is distinct from old.lavagem_max_maquina)
      and not public._e_lider() then
     raise exception 'Só o líder pode alterar a gestão de acessos e permissões.';
   end if;
@@ -4024,6 +4029,50 @@ create policy lavagens_leitura on public.lavagens for select to authenticated
 alter table public.lavagens add column if not exists discord_msg_id text;
 alter table public.lavagens add column if not exists discord_hash text;
 alter table public.lavagens add column if not exists discord_ok boolean not null default false;
+-- Lotes: valor ÷ máximo por máquina (gravado ao agendar/editar); máquinas: quantas a lavagem ocupa (ao iniciar).
+alter table public.lavagens add column if not exists lotes int;
+alter table public.lavagens add column if not exists maquinas int;
+
+-- Máquinas e máximo por máquina, para as páginas (as configurações só os admins leem).
+create or replace function public.lavagem_config()
+returns jsonb
+language sql stable security definer
+set search_path = public
+as $$
+  select jsonb_build_object('maquinas', coalesce(c.lavagem_maquinas, 1), 'maximo', c.lavagem_max_maquina)
+  from (select 1) x left join public.configuracoes c on c.id = 1;
+$$;
+revoke execute on function public.lavagem_config() from public, anon;
+grant execute on function public.lavagem_config() to authenticated;
+
+-- Lotes de uma lavagem: valor ÷ máximo por máquina (sem máximo, 1).
+create or replace function public._lavagem_lotes(p_valor numeric)
+returns int
+language sql stable
+set search_path = public
+as $$
+  select greatest(1, coalesce(ceil(p_valor / nullif((select lavagem_max_maquina from public.configuracoes where id = 1), 0))::int, 1));
+$$;
+
+-- Duração (min) de uma lavagem: o tempo total (numa máquina) dividido em lotes iguais, rodando em p_maquinas ao mesmo tempo.
+create or replace function public._lavagem_duracao(p_minutos numeric, p_lotes int, p_maquinas int)
+returns numeric
+language sql immutable
+as $$
+  select coalesce(p_minutos, 0) / greatest(coalesce(p_lotes, 1), 1)
+         * ceil(greatest(coalesce(p_lotes, 1), 1)::numeric / greatest(least(coalesce(p_maquinas, 1), greatest(coalesce(p_lotes, 1), 1)), 1));
+$$;
+
+-- Máquinas livres agora (cada lavagem em andamento ocupa as suas).
+create or replace function public._lavagem_maquinas_livres(p_exceto uuid default null)
+returns int
+language sql stable
+set search_path = public
+as $$
+  select coalesce((select lavagem_maquinas from public.configuracoes where id = 1), 1)
+       - coalesce((select sum(coalesce(maquinas, 1)) from public.lavagens
+                   where status in ('lavando', 'secando') and id is distinct from p_exceto), 0)::int;
+$$;
 
 set check_function_bodies = off;
 create or replace function public._webhook_api(p_metodo text, p_url text, p_corpo jsonb default null)
@@ -4070,14 +4119,23 @@ declare
   pct text;
   t_ini text;
   t_fim text;
+  v_lotes int;
+  v_maq int;
+  v_dur numeric;
 begin
   v_etapa := case l.status when 'fila' then '⏳ Na fila' when 'lavando' then '🫧 Lavando' when 'secando' then '🫧 Lavando'
                            when 'concluida' then '✅ Concluída' else '✖ Cancelada' end;
   v_cor := case l.status when 'fila' then 15774258 when 'lavando' then 3137791 when 'secando' then 3137791
                          when 'concluida' then 3066993 else 16735086 end;
+  -- Duração com as máquinas (as que ocupa, se já começou; senão uma por lote, até o total) e os lotes.
+  v_lotes := coalesce(l.lotes, public._lavagem_lotes(l.valor));
+  v_maq := case when l.status in ('lavando', 'secando') then coalesce(l.maquinas, 1)
+                else least(v_lotes, coalesce((select lavagem_maquinas from public.configuracoes where id = 1), 1)) end;
+  v_dur := public._lavagem_duracao(l.minutos, v_lotes, v_maq);
   v_tempo := case when coalesce(l.minutos, 0) <= 0 then '—'
-                  when l.minutos >= 60 then floor(l.minutos / 60)::int || ' h ' || lpad((ceil(l.minutos)::int % 60)::text, 2, '0') || ' min'
-                  else ceil(l.minutos)::int || ' min' end;
+                  when v_dur >= 60 then floor(v_dur / 60)::int || ' h ' || lpad((ceil(v_dur)::int % 60)::text, 2, '0') || ' min'
+                  else ceil(v_dur)::int || ' min' end
+             || case when v_lotes > 1 then E'\n' || v_lotes || ' lotes · ' || v_maq || ' máquina' || case when v_maq > 1 then 's' else '' end else '' end;
   t_ini := '<t:' || extract(epoch from p_inicio)::bigint || ':t>';
   t_fim := '<t:' || extract(epoch from p_fim)::bigint || ':t>';
   v_situacao := case l.status
@@ -4130,7 +4188,8 @@ end;
 $$;
 
 -- Posta / edita as mensagens que mudaram (as da fila e em andamento, e as encerradas ainda não atualizadas).
--- Previsão: uma lavagem por vez, a partir do fim da que está lavando (sem lavagem em andamento, sem horários).
+-- Previsão: as máquinas rodam em paralelo; cada lavagem em andamento ocupa as suas até o fim; cada uma da fila,
+-- na ordem, começa quando uma máquina fica livre e ocupa uma por lote (até as livres naquele momento).
 create or replace function public._lavagens_discord_sincronizar(p_limite int default 30)
 returns int
 language plpgsql volatile security definer
@@ -4143,7 +4202,10 @@ declare
   r public.lavagens;
   v_corpo jsonb;
   v_hash text;
-  v_ancora timestamptz;
+  v_livre timestamptz[];
+  v_m int := greatest(coalesce((select lavagem_maquinas from public.configuracoes where id = 1), 1), 1);
+  v_k int;
+  v_i int;
   v_pos int := 0;
   v_ini timestamptz;
   v_fim timestamptz;
@@ -4154,8 +4216,16 @@ begin
   if v_url is null then return 0; end if;
   v_base := split_part(v_url, '?', 1);
   v_query := nullif(split_part(v_url, '?', 2), '');
-  select max(iniciada_em + coalesce(minutos, 0) * interval '1 minute') into v_ancora from public.lavagens where status = 'lavando';
-  if v_ancora < now() then v_ancora := null; end if;
+  -- Quando cada máquina fica livre (agora, ou no fim das lavagens em andamento).
+  v_livre := array_fill(now(), array[v_m]);
+  for r in select * from public.lavagens where status in ('lavando', 'secando') order by iniciada_em loop
+    v_fim := greatest(now(), r.iniciada_em + public._lavagem_duracao(r.minutos, r.lotes, r.maquinas) * interval '1 minute');
+    v_k := coalesce(r.maquinas, 1);
+    for v_i in 1..v_m loop
+      exit when v_k = 0;
+      if v_livre[v_i] = now() then v_livre[v_i] := v_fim; v_k := v_k - 1; end if;
+    end loop;
+  end loop;
 
   for r in
     select * from public.lavagens
@@ -4167,13 +4237,18 @@ begin
     v_fim := null;
     if r.status = 'fila' then
       v_pos := v_pos + 1;
-      if v_ancora is not null then
-        v_ini := v_ancora;
-        v_fim := v_ancora + coalesce(r.minutos, 0) * interval '1 minute';
-        v_ancora := v_fim;
+      if r.minutos > 0 then
+        -- Começa quando a primeira máquina fica livre; usa as livres nesse momento (uma por lote).
+        select min(x) into v_ini from unnest(v_livre) x;
+        v_k := least(coalesce(r.lotes, public._lavagem_lotes(r.valor)), (select count(*) from unnest(v_livre) x where x <= v_ini)::int);
+        v_fim := v_ini + public._lavagem_duracao(r.minutos, coalesce(r.lotes, public._lavagem_lotes(r.valor)), v_k) * interval '1 minute';
+        for v_i in 1..v_m loop
+          exit when v_k = 0;
+          if v_livre[v_i] <= v_ini then v_livre[v_i] := v_fim; v_k := v_k - 1; end if;
+        end loop;
       end if;
-    elsif r.status = 'lavando' and r.minutos > 0 then
-      v_fim := r.iniciada_em + r.minutos * interval '1 minute';
+    elsif r.status in ('lavando', 'secando') and r.minutos > 0 then
+      v_fim := r.iniciada_em + public._lavagem_duracao(r.minutos, r.lotes, r.maquinas) * interval '1 minute';
     end if;
 
     -- Encerrada que nunca foi postada (antes de configurar o canal): não posta o histórico.
@@ -4296,11 +4371,12 @@ begin
   if p_id is null then
     insert into public.lavagens (produto_id, produto_nome, nome, contato, id_cliente, valor, com_parceria, parceria_id, parceria_nome,
                                  observacao, taxa_lavagem, taxa_secagem, taxa_cliente, valor_lavagem, valor_secagem,
-                                 valor_organizacao, valor_cliente, minutos, posicao, venda_id, venda_numero, criado_por_id, criado_por_nome)
+                                 valor_organizacao, valor_cliente, minutos, lotes, posicao, venda_id, venda_numero, criado_por_id, criado_por_nome)
     values (p.id, p.nome, v_nome, v_contato, v_id_cliente, v_valor, v_com, v_parceria.id, v_parceria.nome,
             nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), p.taxa_maquina, p.taxa_secagem, v_taxa,
             s.valor_maquina, s.valor_secagem, s.valor_organizacao, s.valor_cliente,
             case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end,
+            public._lavagem_lotes(v_valor),
             coalesce((select max(posicao) from public.lavagens), 0) + 1, v_venda.id, v_venda.numero,
             v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
     returning * into l;
@@ -4313,6 +4389,7 @@ begin
       valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem, valor_organizacao = s.valor_organizacao,
       valor_cliente = s.valor_cliente,
       minutos = case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end,
+      lotes = public._lavagem_lotes(v_valor),
       atualizado_por = public._nome_logado(), atualizado_em = now(), discord_ok = false
     where id = p_id
     returning * into l;
@@ -4337,6 +4414,7 @@ as $$
 declare
   l public.lavagens;
   v_vizinho public.lavagens;
+  v_livres int;
   v_motivo text := left(btrim(coalesce(p_motivo, '')), 300);
 begin
   perform public._exigir_vendedor();
@@ -4346,10 +4424,15 @@ begin
 
   if p_acao = 'iniciar' then
     if l.status <> 'fila' then raise exception 'Só uma lavagem na fila pode ser iniciada.'; end if;
-    if exists (select 1 from public.lavagens where status in ('lavando', 'secando') and id <> l.id) then
-      raise exception 'Já há uma lavagem em andamento. Conclua essa para iniciar a próxima.';
+    v_livres := public._lavagem_maquinas_livres(l.id);
+    if v_livres < 1 then
+      raise exception 'Todas as máquinas estão ocupadas. Conclua uma lavagem para iniciar a próxima.';
     end if;
-    update public.lavagens set status = 'lavando', iniciada_em = now() where id = l.id;
+    -- Ocupa uma máquina por lote, até as livres.
+    update public.lavagens set status = 'lavando', iniciada_em = now(),
+      lotes = coalesce(lotes, public._lavagem_lotes(valor)),
+      maquinas = least(coalesce(lotes, public._lavagem_lotes(valor)), v_livres)
+    where id = l.id;
   elsif p_acao = 'secar' then
     if l.status <> 'lavando' then raise exception 'Só uma lavagem em andamento vai para a secagem.'; end if;
     update public.lavagens set status = 'secando', secagem_em = now() where id = l.id;
@@ -4357,13 +4440,16 @@ begin
     if l.status not in ('lavando', 'secando') then raise exception 'Só uma lavagem em andamento pode ser concluída.'; end if;
     update public.lavagens set status = 'concluida', concluida_em = now() where id = l.id;
   elsif p_acao = 'voltar' then
-    if l.status = 'lavando' then update public.lavagens set status = 'fila', iniciada_em = null where id = l.id;
+    if l.status = 'lavando' then update public.lavagens set status = 'fila', iniciada_em = null, maquinas = null where id = l.id;
     elsif l.status = 'secando' then update public.lavagens set status = 'lavando', secagem_em = null where id = l.id;
     elsif l.status = 'concluida' then
-      if exists (select 1 from public.lavagens where status in ('lavando', 'secando') and id <> l.id) then
-        raise exception 'Já há uma lavagem em andamento. Conclua essa antes de desfazer esta conclusão.';
+      v_livres := public._lavagem_maquinas_livres(l.id);
+      if v_livres < 1 then
+        raise exception 'Todas as máquinas estão ocupadas. Conclua uma lavagem antes de desfazer esta conclusão.';
       end if;
-      update public.lavagens set status = case when secagem_em is null then 'lavando' else 'secando' end, concluida_em = null where id = l.id;
+      update public.lavagens set status = case when secagem_em is null then 'lavando' else 'secando' end, concluida_em = null,
+        maquinas = least(coalesce(maquinas, 1), v_livres)
+      where id = l.id;
     else raise exception 'Não há etapa para desfazer.'; end if;
   elsif p_acao = 'cancelar' then
     if l.status in ('concluida', 'cancelada') then raise exception 'Esta lavagem já foi encerrada.'; end if;

@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Painel — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=40">
+<link rel="stylesheet" href="css/style.css?v=41">
 </head>
 <body>
 
@@ -158,6 +158,13 @@
           <div><label class="rotulo" for="cfg-nome">Nome da organização</label><input id="cfg-nome" type="text" maxlength="40"></div>
           <div><label class="rotulo" for="cfg-moeda">Símbolo da moeda</label><input id="cfg-moeda" type="text" maxlength="5"></div>
           <div><label class="rotulo" for="cfg-comissao">Comissão do vendedor (%)</label><input id="cfg-comissao" type="number" min="0" max="100" step="0.5"><p class="dica">Calculada sobre quantidade × preço de parceria, como na planilha. Vale para as próximas vendas.</p></div>
+        </div>
+      </div>
+      <div class="cartao">
+        <h2>🫧 Máquinas de lavagem</h2>
+        <div class="grade-form">
+          <div><label class="rotulo" for="cfg-maquinas">Quantidade de máquinas</label><input id="cfg-maquinas" type="number" min="1" max="50" step="1"><p class="dica">Cada máquina livre roda uma lavagem (ou um lote) ao mesmo tempo.</p></div>
+          <div><label class="rotulo" for="cfg-max-maquina">Máximo por máquina, por vez <span class="opcional">(vazio = sem limite)</span></label><input id="cfg-max-maquina" type="text" inputmode="decimal" maxlength="22" autocomplete="off" placeholder="Ex.: 500.000"><p class="dica">Acima disso, a lavagem é dividida em lotes e ocupa uma máquina por lote (até as livres).</p></div>
         </div>
       </div>
       <div class="cartao">
@@ -478,6 +485,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=11"></script>
-<script src="js/admin.js?v=39"></script>
+<script src="js/admin.js?v=40"></script>
 </body>
 </html>

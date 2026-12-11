@@ -192,6 +192,7 @@
       mostrarSemCalculadora(!BD.pode(perfil, "ver_calculadora"));
       definirSessao({ id: perfil.id, nome: perfil.nome, registra: BD.pode(perfil, "registrar_venda") });
       db.rpc("prints_ativo").then(({ data }) => { printsAtivo = !!data; });
+      BD.configLavagem().then(atualizarResumo); // máquinas de lavagem: tempo e lotes no resumo
       mostrarErroVendedor("");
       BD.fecharModal(els.modalVendedor);
       // Sem ID para pagamento: pede para cadastrar (volta a pedir a cada entrada até preencher).
@@ -337,7 +338,7 @@
       ${c.secagem ? linha(`− Secagem (${pctTexto(produto.taxa_secagem)} do molhado)`, formatarValor(c.secagem), 'conta-custo') : ''}
       ${linha(`− 💵 Cliente (${pctTexto(100 - taxaCliente(produto))})`, formatarValor(c.cliente), 'conta-cliente')}
       ${linha('= 🏦 Depositar no painel', formatarValor(c.organizacao), 'conta-painel')}
-      ${c.minutos != null ? linha('⏱ Tempo estimado', tempoTexto(c.minutos), 'conta-tempo') : ''}
+      ${c.minutos != null ? linha('⏱ Tempo estimado', BD.tempoComMaquinas(c.minutos, c.bruto), 'conta-tempo') : ''}
     </ul>`;
   }
   function linhaResumo(produto, icone) {

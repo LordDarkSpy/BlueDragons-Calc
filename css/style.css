@@ -469,7 +469,8 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .servico-conta .conta-cliente span:nth-child(2) { color: var(--verde); font-weight: 600; }
 .servico-conta .conta-painel { margin-top: 3px; padding-top: 6px !important; border-top: 1px dashed var(--borda) !important; font-weight: 700; }
 .servico-conta .conta-painel span:nth-child(2) { color: var(--ciano); }
-.servico-conta .conta-tempo { color: var(--texto-suave); font-size: 0.8rem !important; }
+.servico-conta .conta-tempo { color: var(--texto-suave); font-size: 0.8rem !important; flex-wrap: wrap !important; }
+.servico-conta .conta-tempo span:nth-child(2) { white-space: normal !important; text-align: right; }
 .aviso-lavagem { margin: 6px 0 0; text-align: center; }
 
 .status {

@@ -1699,9 +1699,27 @@
     }));
   }
 
+  // "500.000", "500.000,50" ou "500000" → número.
+  function lerValorBR(texto) {
+    let t = String(texto || '').replace(/[^\d.,]/g, '');
+    if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+    else if ((t.match(/\./g) || []).length > 1 || /\.\d{3}$/.test(t)) t = t.replace(/\./g, '');
+    return Number(t) || 0;
+  }
+  $('cfg-max-maquina').addEventListener('blur', (e) => {
+    const n = lerValorBR(e.target.value);
+    if (n) e.target.value = n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+  });
+
   $('permissoes-salvar').addEventListener('click', async () => {
     const pct = Number($('cfg-comissao').value);
     if (!(pct >= 0 && pct <= 100)) return BD.toast('A comissão deve ficar entre 0 e 100%.', 'erro');
+    // Máquinas de lavagem: quantidade (1 a 50) e máximo por máquina (vazio = sem limite).
+    const maquinas = Number($('cfg-maquinas').value);
+    if (!(Number.isInteger(maquinas) && maquinas >= 1 && maquinas <= 50)) return BD.toast('Informe de 1 a 50 máquinas de lavagem.', 'erro');
+    const maxTexto = $('cfg-max-maquina').value.trim();
+    const maxMaquina = maxTexto ? lerValorBR(maxTexto) : null;
+    if (maxTexto && !(maxMaquina > 0)) return BD.toast('Máximo por máquina inválido (ex.: 500.000).', 'erro');
     const perfis = lerPerfis();
     const semNome = perfis.find((p) => p.nome.length < 2);
     if (semNome) return BD.toast('Dê um nome (2 letras ou mais) a cada perfil.', 'erro');
@@ -1735,6 +1753,8 @@
         relatorio_automatico: $('cfg-automatico').checked,
         relatorio_dia: Number($('cfg-relatorio-dia').value),
         relatorio_hora: $('cfg-relatorio-hora').value || '09:00',
+        lavagem_maquinas: maquinas,
+        lavagem_max_maquina: maxMaquina,
         atualizado_em: new Date().toISOString(),
       }).eq('id', 1));
       BD.moeda = $('cfg-moeda').value || 'R$ ';
@@ -1784,6 +1804,8 @@
     $('cfg-nome').value = data.nome_organizacao;
     $('cfg-moeda').value = data.moeda;
     $('cfg-comissao').value = Math.round(Number(data.percentual_comissao) * 1000) / 10;
+    $('cfg-maquinas').value = String(data.lavagem_maquinas || 1);
+    $('cfg-max-maquina').value = data.lavagem_max_maquina ? Number(data.lavagem_max_maquina).toLocaleString('pt-BR', { maximumFractionDigits: 2 }) : '';
     $('cfg-servidor').value = data.discord_servidor_id || '';
     if (meuPerfil.dev) { atualizarStatusBot().then(carregarAparenciaBot); atualizarStatusForum(); }
     BD.moeda = data.moeda || BD.moeda;

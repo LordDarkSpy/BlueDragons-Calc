@@ -15,6 +15,25 @@
     return { bruto, taxa, lavagem, secagem, cliente, organizacao: arred(bruto - lavagem - secagem - cliente), minutos };
   };
 
+  // Máquinas de lavagem (gestão): { maquinas, maximo } — maximo nulo = sem limite por máquina. Lido uma vez.
+  let configLavagem = null;
+  BD.configLavagem = async function () {
+    if (!configLavagem) {
+      const { data } = await BD.db.rpc('lavagem_config');
+      configLavagem = { maquinas: Math.max(1, Number(data && data.maquinas) || 1), maximo: data && Number(data.maximo) > 0 ? Number(data.maximo) : null };
+    }
+    return configLavagem;
+  };
+  BD.configLavagemAtual = () => configLavagem || { maquinas: 1, maximo: null };
+  // Lotes: valor ÷ máximo por máquina (mesma conta do banco, _lavagem_lotes).
+  BD.lotesLavagem = (valor, cfg = BD.configLavagemAtual()) => (cfg.maximo ? Math.max(1, Math.ceil(Number(valor || 0) / cfg.maximo)) : 1);
+  // Duração: o tempo total em lotes iguais, rodando em `maquinas` ao mesmo tempo (_lavagem_duracao).
+  BD.duracaoLavagem = function (minutos, lotes, maquinas) {
+    const l = Math.max(1, Number(lotes) || 1);
+    const m = Math.max(1, Math.min(Number(maquinas) || 1, l));
+    return (Number(minutos) || 0) / l * Math.ceil(l / m);
+  };
+
   // "12 min 30 s", "1 h 05 min".
   BD.tempoTexto = function (minutos) {
     const s = Math.max(0, Math.ceil(Number(minutos || 0) * 60));
@@ -115,8 +134,18 @@
       ${c.secagem ? `<li><span>Secagem (${BD.esc(String(Number(s.taxa_secagem || 0)).replace('.', ','))}% do molhado)</span><span>− ${formatarValor(c.secagem)}</span></li>` : ''}
       <li><span>🏦 Depositar no painel (organização)</span><strong>${formatarValor(c.organizacao)}</strong></li>
       <li class="lavagem-previa-cliente"><span>💵 Devolver ao cliente (taxa ${BD.esc(String(c.taxa).replace('.', ','))}%)</span><strong>${formatarValor(c.cliente)}</strong></li>
-      ${c.minutos != null ? `<li><span>⏱ Tempo da lavagem</span><span>${BD.tempoTexto(c.minutos)}</span></li>` : ''}`;
+      ${c.minutos != null ? `<li><span>⏱ Tempo da lavagem</span><span>${tempoComMaquinas(c.minutos, valor)}</span></li>` : ''}`;
   }
+
+  // Tempo com as máquinas: uma por lote, até o total; mostra os lotes quando passa do máximo de uma máquina.
+  function tempoComMaquinas(minutos, valor) {
+    const cfg = BD.configLavagemAtual();
+    const lotes = BD.lotesLavagem(valor, cfg);
+    const maq = Math.min(lotes, cfg.maquinas);
+    return BD.tempoTexto(BD.duracaoLavagem(minutos, lotes, maq))
+      + (lotes > 1 ? ` · ${lotes} lotes de até ${formatarValor(cfg.maximo)} em ${maq} máquina${maq > 1 ? 's' : ''}` : '');
+  }
+  BD.tempoComMaquinas = tempoComMaquinas;
 
   function mostrarErro(texto) {
     campo('lavagem-erro').textContent = texto || '';
@@ -126,6 +155,7 @@
   // opcoes: { servicos, parcerias, lavagem (para editar), inicial: { produto_id, valor, com_parceria, parceria_id, nome, venda_id, venda_numero }, aoSalvar }
   BD.formLavagem = function (o) {
     if (!modal) criarModal();
+    BD.configLavagem().then(() => { if (!modal.hidden) atualizarPrevia(); });
     opcoes = { parcerias: [], ...o };
     const l = o.lavagem || null;
     const ini = l || o.inicial || {};
