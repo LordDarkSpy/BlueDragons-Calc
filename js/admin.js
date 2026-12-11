@@ -239,7 +239,7 @@
     const fim = BD.somarDias(semanaInicio, 6);
     $('semana-titulo').textContent = `${BD.dataBR(BD.dataISO(semanaInicio))} a ${BD.dataBR(BD.dataISO(fim))}`;
     $('semana-proxima').disabled = semanaInicio >= BD.inicioSemana(new Date());
-    ['vendedores', 'parcerias', 'produtos', 'lavagens', 'craft'].forEach((t) => { $(`rel-${t}`).innerHTML = '<p class="carregando">Carregando…</p>'; });
+    ['vendedores', 'parcerias', 'produtos', 'lavagens', 'craft', 'previsao-produtos', 'previsao-craft'].forEach((t) => { $(`rel-${t}`).innerHTML = '<p class="carregando">Carregando…</p>'; });
 
     const anterior = BD.somarDias(semanaInicio, -7);
     const [atual, passada] = await Promise.all([
@@ -247,7 +247,7 @@
       db.rpc('relatorio_periodo', { p_inicio: BD.dataISO(anterior), p_fim: BD.dataISO(BD.somarDias(anterior, 6)) }),
     ]);
     if (atual.error) {
-      ['vendedores', 'parcerias', 'produtos', 'lavagens', 'craft'].forEach((t) => erroNaTabela($(`rel-${t}`), atual.error));
+      ['vendedores', 'parcerias', 'produtos', 'lavagens', 'craft', 'previsao-produtos', 'previsao-craft'].forEach((t) => erroNaTabela($(`rel-${t}`), atual.error));
       return;
     }
     const r = atual.data;
@@ -278,18 +278,41 @@
     const lav = r.lavagens || {};
     $('rel-lavagens').innerHTML = Number(lav.quantidade) > 0
       ? `<table><tbody>${[
-          ['Lavagens', Number(lav.quantidade).toLocaleString('pt-BR')],
-          ['Valor lavado', formatarValor(lav.bruto)],
-          ['− Lavagem', formatarValor(lav.lavagem)],
-          ['− Secagem', formatarValor(lav.secagem)],
-          ['💵 Devolvido a clientes', formatarValor(lav.cliente)],
+          ['💰 Valor lavado (bruto)', formatarValor(lav.bruto)],
+          ['💵 Pago a clientes', formatarValor(lav.cliente)],
           ['🏦 Depositado no painel', formatarValor(lav.painel)],
+          ['🤝 Comissão paga', formatarValor(lav.comissao)],
         ].map(([a, b]) => `<tr><td>${a}</td><td class="num"><strong>${b}</strong></td></tr>`).join('')}</tbody></table>`
       : '<p class="vazio">Nenhuma lavagem vendida no período.</p>';
     $('rel-craft').innerHTML = (r.craft || []).length
       ? `<table><thead><tr><th>Material</th><th class="num">Quantidade</th></tr></thead>
           <tbody>${r.craft.map((x) => `<tr><td>${esc(x.nome)}</td><td class="num"><strong>${Number(x.quantidade).toLocaleString('pt-BR')}</strong></td></tr>`).join('')}</tbody></table>`
       : '<p class="vazio">Nenhum material usado no período.</p>';
+    renderizarPrevisao(r.previsao);
+  }
+
+  // Previsão da semana seguinte: vendas esperadas por produto e materiais de craft.
+  function renderizarPrevisao(pv) {
+    const produtos = (pv && pv.produtos) || [];
+    $('rel-previsao-periodo').textContent = pv
+      ? `${BD.dataBR(pv.inicio)} a ${BD.dataBR(pv.fim)}${pv.semanas ? ` · base: ${pv.semanas} semana${pv.semanas === 1 ? '' : 's'}` : ''}` : '';
+    if (!produtos.length) {
+      $('rel-previsao-produtos').innerHTML = '<p class="vazio">Ainda não há semanas completas com vendas para prever.</p>';
+      $('rel-previsao-craft').innerHTML = '';
+      return;
+    }
+    $('rel-previsao-produtos').innerHTML = `<table>
+      <thead><tr><th>Produto</th><th class="num">Qtd. esperada</th><th class="num">Total esperado</th></tr></thead>
+      <tbody>${produtos.map((x) => `<tr>
+        <td><span class="rel-produto"><span class="produto-tabela-icone">${BD.iconeProduto(x, 'produto-img-pequena')}</span>${esc(x.nome)}</span></td>
+        <td class="num">${x.servico ? `${formatarValor(x.bruto)} lavado` : Number(x.quantidade).toLocaleString('pt-BR')}</td>
+        <td class="num"><strong>${formatarValor(x.total)}</strong></td></tr>`).join('')}
+      </tbody>
+      <tfoot><tr><th>Total</th><th></th><th class="num">${formatarValor(pv.total)}</th></tr></tfoot></table>`;
+    $('rel-previsao-craft').innerHTML = (pv.craft || []).length
+      ? `<table><thead><tr><th>Material</th><th class="num">Quantidade</th></tr></thead>
+          <tbody>${pv.craft.map((x) => `<tr><td>${esc(x.nome)}</td><td class="num"><strong>${Number(x.quantidade).toLocaleString('pt-BR')}</strong></td></tr>`).join('')}</tbody></table>`
+      : '<p class="vazio">Os produtos esperados não têm craft cadastrado.</p>';
   }
 
   function dataHoraBR(iso) {
@@ -434,9 +457,16 @@
       ['Parceria', 'Vendas', 'Total'], ...r.por_parceria.map((x) => [x.nome, x.quantidade, x.total]), [],
       ['Produto', 'Quantidade', 'Total', 'Craft usado'], ...r.por_produto.map((x) => [x.nome, x.quantidade, x.total, (x.craft || []).map((m) => `${m.quantidade} ${m.nome}`).join(' · ')]), [],
       ['Craft', 'Quantidade'], ...(r.craft || []).map((x) => [x.nome, x.quantidade]), [],
-      ['Lavagem de dinheiro', 'Lavagens', 'Valor lavado', 'Lavagem', 'Secagem', 'Devolvido a clientes', 'Depositado no painel'],
-      ['', r.lavagens?.quantidade || 0, r.lavagens?.bruto || 0, r.lavagens?.lavagem || 0, r.lavagens?.secagem || 0, r.lavagens?.cliente || 0, r.lavagens?.painel || 0],
+      ['Lavagem de dinheiro', 'Valor lavado (bruto)', 'Pago a clientes', 'Depositado no painel', 'Comissão paga'],
+      ['', r.lavagens?.bruto || 0, r.lavagens?.cliente || 0, r.lavagens?.painel || 0, r.lavagens?.comissao || 0], [],
     ];
+    const pv = r.previsao;
+    if (pv && (pv.produtos || []).length) {
+      linhas.push([`Previsão ${BD.dataBR(pv.inicio)} a ${BD.dataBR(pv.fim)} (média de ${pv.semanas} semana${pv.semanas === 1 ? '' : 's'})`],
+        ['Produto', 'Quantidade esperada', 'Valor lavado esperado', 'Total esperado'],
+        ...pv.produtos.map((x) => [x.nome, x.servico ? '' : x.quantidade, x.servico ? x.bruto : '', x.total]), [],
+        ['Craft previsto', 'Quantidade'], ...(pv.craft || []).map((x) => [x.nome, x.quantidade]));
+    }
     baixarCSV(`relatorio-${r.inicio}.csv`, linhas);
   });
 

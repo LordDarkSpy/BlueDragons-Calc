@@ -2342,6 +2342,70 @@ begin
 end;
 $$;
 
+-- Previsão da semana seguinte ao período (p_fim + 1 a p_fim + 7), pelo histórico de vendas: média ponderada das até 4
+-- semanas que terminam no período (a mais recente pesa 4, depois 3, 2 e 1; semanas antes da primeira venda não contam).
+-- A semana em andamento entra projetada para 7 dias (vendas até agora × 7 ÷ dias passados, no mínimo 1 dia), com peso
+-- proporcional ao que já passou dela. Quantidade de cada produto arredondada para cima; materiais pelo craft atual do
+-- cadastro (serviço: Alvejante pelo valor lavado esperado). Produtos inativos ou excluídos ficam de fora.
+create or replace function public._previsao(p_fim date)
+returns jsonb
+language sql stable security definer
+set search_path = public
+as $$
+  with primeira as (select min(criado_em) as em from public.vendas where not cancelada),
+  semanas as (
+    select k, 5 - k as peso_base,
+           (((p_fim + 1) - 7 * k)::timestamp at time zone 'America/Sao_Paulo') as ini,
+           (((p_fim + 1) - 7 * (k - 1))::timestamp at time zone 'America/Sao_Paulo') as fim
+    from generate_series(1, 4) k
+  ),
+  validas as (
+    select s.k, s.ini, s.fim,
+           s.peso_base * least(1, extract(epoch from now() - s.ini) / (7 * 86400)) as peso,
+           case when s.fim > now() then 7 / greatest(extract(epoch from now() - s.ini) / 86400, 1) else 1 end as fator
+    from semanas s, primeira p
+    where p.em is not null and s.fim > p.em and s.ini < now()
+  ),
+  pesos as (select coalesce(sum(peso), 0) as total, count(*) as semanas from validas),
+  itens as (
+    select i.produto_id, s.peso, sum(i.quantidade) * s.fator as qtd, sum(i.subtotal) * s.fator as total,
+           sum(coalesce(i.valor_bruto, 0)) * s.fator as bruto
+    from validas s
+    join public.vendas v on not v.cancelada and v.criado_em >= s.ini and v.criado_em < s.fim
+    join public.venda_itens i on i.venda_id = v.id
+    where i.produto_id is not null
+    group by i.produto_id, s.k, s.peso, s.fator
+  ),
+  prev as (
+    select it.produto_id, sum(it.peso * it.qtd) / pw.total as qtd, sum(it.peso * it.total) / pw.total as total,
+           sum(it.peso * it.bruto) / pw.total as bruto
+    from itens it, pesos pw where pw.total > 0
+    group by it.produto_id, pw.total
+  ),
+  p2 as (
+    select pr.id, pr.nome, pr.icone, pr.imagem, pr.servico, pr.ordem, pr.alvejante_por_10mil, coalesce(pr.craft, '[]'::jsonb) as craft_un,
+           ceil(pv.qtd)::bigint as quantidade, round(pv.total) as total, round(pv.bruto) as bruto
+    from prev pv join public.produtos pr on pr.id = pv.produto_id and pr.ativo
+    where pv.qtd > 0
+  ),
+  mat as (
+    select e->>'material' as nome, ceil((e->>'quantidade')::numeric * p2.quantidade) as q
+    from p2, jsonb_array_elements(p2.craft_un) e
+    union all
+    select 'Alvejante', public._alvejante(p2.bruto, p2.alvejante_por_10mil) from p2 where p2.servico
+  )
+  select jsonb_build_object(
+    'inicio', p_fim + 1,
+    'fim', p_fim + 7,
+    'semanas', (select semanas from pesos),
+    'total', (select coalesce(sum(total), 0) from p2),
+    'produtos', coalesce((select jsonb_agg(jsonb_build_object('nome', nome, 'icone', icone, 'imagem', imagem, 'servico', servico,
+                                                              'quantidade', quantidade, 'total', total, 'bruto', bruto)
+                                           order by servico desc, total desc, ordem, nome) from p2), '[]'::jsonb),
+    'craft', coalesce((select jsonb_agg(jsonb_build_object('nome', nome, 'quantidade', q) order by nome)
+                       from (select nome, sum(q) as q from mat where q > 0 group by nome) x), '[]'::jsonb));
+$$;
+
 -- Relatório de um período (por padrão, a semana de segunda a domingo).
 create or replace function public._relatorio(p_inicio date, p_fim date)
 returns jsonb
@@ -2380,8 +2444,11 @@ as $$
       select jsonb_build_object('quantidade', count(*), 'bruto', coalesce(sum(i.valor_bruto), 0),
                'custos', coalesce(sum(coalesce(i.valor_maquina, 0) + coalesce(i.valor_secagem, 0)), 0),
                'lavagem', coalesce(sum(i.valor_maquina), 0), 'secagem', coalesce(sum(i.valor_secagem), 0),
-               'cliente', coalesce(sum(i.valor_cliente), 0), 'painel', coalesce(sum(i.subtotal), 0))
+               'cliente', coalesce(sum(i.valor_cliente), 0), 'painel', coalesce(sum(i.subtotal), 0),
+               'comissao', coalesce(sum(i.comissao), 0))
       from public.venda_itens i join v on v.id = i.venda_id where i.valor_bruto is not null),
+    -- Previsão da semana seguinte (vendas esperadas e materiais de craft), pelo histórico.
+    'previsao', public._previsao(p_fim),
     'por_vendedor', coalesce((
       select jsonb_agg(x order by x.total desc) from (
         select s.*, coalesce(pg.pago, 0) as pago, greatest(s.comissao - coalesce(pg.pago, 0), 0) as pendente,
@@ -2533,6 +2600,8 @@ declare
   v_var text := '';
   v_tab text := '';
   v_linhas text;
+  v_prev text;
+  v_embeds jsonb;
 begin
   select * into c from public.configuracoes where id = 1;
   select coalesce(sum((e->>'quantidade')::numeric), 0) into v_itens from jsonb_array_elements(coalesce(r->'por_produto', '[]')) e;
@@ -2553,11 +2622,10 @@ begin
   -- LAVAGEM DE DINHEIRO (só quando houve lavagem vendida na semana)
   if coalesce((r->'lavagens'->>'quantidade')::int, 0) > 0 then
     v_tab := v_tab || E'\n\n' || 'LAVAGEM DE DINHEIRO' || E'\n' || repeat('-', 37) || E'\n'
-      || public._col('Lavagens', 23) || public._col(r->'lavagens'->>'quantidade', 14, true) || E'\n'
-      || public._col('Valor lavado', 23) || public._col(public._num((r->'lavagens'->>'bruto')::numeric), 14, true) || E'\n'
-      || public._col('Lavagem + secagem', 23) || public._col(public._num((r->'lavagens'->>'custos')::numeric), 14, true) || E'\n'
-      || public._col('Devolvido a clientes', 23) || public._col(public._num((r->'lavagens'->>'cliente')::numeric), 14, true) || E'\n'
-      || public._col('Depositado no painel', 23) || public._col(public._num((r->'lavagens'->>'painel')::numeric), 14, true);
+      || public._col('Valor lavado (bruto)', 23) || public._col(public._num((r->'lavagens'->>'bruto')::numeric), 14, true) || E'\n'
+      || public._col('Pago a clientes', 23) || public._col(public._num((r->'lavagens'->>'cliente')::numeric), 14, true) || E'\n'
+      || public._col('Depositado no painel', 23) || public._col(public._num((r->'lavagens'->>'painel')::numeric), 14, true) || E'\n'
+      || public._col('Comissão paga', 23) || public._col(public._num((r->'lavagens'->>'comissao')::numeric), 14, true);
   end if;
 
   if jsonb_array_length(coalesce(r->'por_vendedor', '[]')) > 0 then
@@ -2624,20 +2692,60 @@ begin
 
   v_txt := '**Semana de ' || to_char(v_ini, 'DD/MM') || ' a ' || to_char(v_fim, 'DD/MM/YYYY') || '**' || v_var
            || E'\n' || 'Valores em ' || coalesce(nullif(v_moeda, ''), 'R$') || E'\n'
-           || '```' || E'\n' || left(v_tab, 3800) || E'\n' || '```';
+           || '```' || E'\n' || left(v_tab, 3600) || E'\n' || '```';
+
+  v_embeds := jsonb_build_array(jsonb_build_object(
+      'author', jsonb_build_object('name', c.nome_organizacao, 'icon_url', v_logo),
+      'title', '📊 Relatório semanal' || case when p_simulado then ' (simulação)' else '' end,
+      'description', v_txt,
+      'color', 2001125));
+
+  -- PREVISÃO DA PRÓXIMA SEMANA (segundo embed): vendas esperadas e materiais de craft
+  if jsonb_array_length(coalesce(r->'previsao'->'produtos', '[]')) > 0 then
+    v_prev := '';
+    select string_agg(public._col('Valor lavado', 23) || public._col(public._num((e->>'bruto')::numeric), 14, true), E'\n')
+      into v_linhas
+      from jsonb_array_elements(r->'previsao'->'produtos') e where (e->>'servico')::boolean;
+    if v_linhas is not null then
+      v_prev := 'LAVAGEM DE DINHEIRO' || E'\n' || repeat('-', 37) || E'\n' || v_linhas || E'\n\n';
+    end if;
+    select string_agg(public._col(e->>'nome', 20) || public._col(public._num((e->>'quantidade')::numeric), 5, true)
+                      || public._col(public._num((e->>'total')::numeric), 12, true), E'\n' order by ord)
+      into v_linhas
+      from jsonb_array_elements(r->'previsao'->'produtos') with ordinality t (e, ord)
+      where not (e->>'servico')::boolean and ord <= 15;
+    if v_linhas is not null then
+      v_prev := v_prev || public._col('PRODUTO', 20) || public._col('QTD', 5, true) || public._col('TOTAL', 12, true) || E'\n'
+        || repeat('-', 37) || E'\n' || v_linhas || E'\n\n';
+    end if;
+    select string_agg(public._col(e->>'nome', 25) || public._col(public._num((e->>'quantidade')::numeric), 12, true), E'\n' order by ord)
+      into v_linhas
+      from jsonb_array_elements(coalesce(r->'previsao'->'craft', '[]')) with ordinality t (e, ord) where ord <= 15;
+    if v_linhas is not null then
+      v_prev := v_prev || public._col('CRAFT PREVISTO', 25) || public._col('QTD', 12, true) || E'\n'
+        || repeat('-', 37) || E'\n' || v_linhas;
+    end if;
+    v_embeds := v_embeds || jsonb_build_array(jsonb_build_object(
+      'title', '🔮 Previsão da próxima semana',
+      'description', '**' || to_char((r->'previsao'->>'inicio')::date, 'DD/MM') || ' a '
+        || to_char((r->'previsao'->>'fim')::date, 'DD/MM/YYYY') || '** · média das últimas '
+        || (r->'previsao'->>'semanas') || ' semana' || case when (r->'previsao'->>'semanas')::int = 1 then '' else 's' end
+        || ' (as mais recentes pesam mais)' || E'\n'
+        || '```' || E'\n' || left(rtrim(v_prev, E'\n'), 1700) || E'\n' || '```',
+      'color', 10181046));
+  end if;
+  -- rodapé e horário no último embed
+  v_embeds := jsonb_set(v_embeds, array[(jsonb_array_length(v_embeds) - 1)::text, 'footer'],
+                        jsonb_build_object('text', 'Calculadora ' || c.nome_organizacao, 'icon_url', v_logo));
+  v_embeds := jsonb_set(v_embeds, array[(jsonb_array_length(v_embeds) - 1)::text, 'timestamp'],
+                        to_jsonb(to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')));
 
   return jsonb_strip_nulls(jsonb_build_object(
     'username', c.nome_organizacao || ' — Relatórios',
     'avatar_url', v_logo,
     'allowed_mentions', jsonb_build_object('parse', '[]'::jsonb),
     'content', case when p_simulado then '🧪 **Simulação do relatório semanal** — dados fictícios, só para aprovar o visual.' end,
-    'embeds', jsonb_build_array(jsonb_build_object(
-      'author', jsonb_build_object('name', c.nome_organizacao, 'icon_url', v_logo),
-      'title', '📊 Relatório semanal' || case when p_simulado then ' (simulação)' else '' end,
-      'description', v_txt,
-      'color', 2001125,
-      'footer', jsonb_build_object('text', 'Calculadora ' || c.nome_organizacao, 'icon_url', v_logo),
-      'timestamp', to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))));
+    'embeds', v_embeds));
 end;
 $$;
 
