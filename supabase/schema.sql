@@ -499,14 +499,15 @@ drop function if exists public._calculo_servico(numeric, numeric, numeric);
 
 -- Conta do serviço (lavagem): bruto − lavagem (% do bruto) = dinheiro molhado; − secagem (% do molhado) = dinheiro limpo.
 -- O cliente recebe bruto − taxa cobrada (% do bruto); a organização fica com o dinheiro limpo − o do cliente.
+-- Os valores finais (lavagem, secagem, cliente e organização) são arredondados para reais inteiros, sem centavos.
 create or replace function public._calculo_servico(p_bruto numeric, p_taxa_lavagem numeric, p_taxa_secagem numeric, p_taxa_cliente numeric)
 returns table (valor_maquina numeric, valor_secagem numeric, valor_organizacao numeric, valor_cliente numeric)
 language sql immutable
 as $$
-  select l.v, s.v, p_bruto - l.v - s.v - c.v, c.v
-  from (select round(p_bruto * coalesce(p_taxa_lavagem, 0) / 100, 2) as v) l
-  cross join lateral (select round((p_bruto - l.v) * coalesce(p_taxa_secagem, 0) / 100, 2) as v) s
-  cross join lateral (select p_bruto - round(p_bruto * coalesce(p_taxa_cliente, 0) / 100, 2) as v) c;
+  select l.v, s.v, round(p_bruto - l.v - s.v - c.v), c.v
+  from (select round(p_bruto * coalesce(p_taxa_lavagem, 0) / 100) as v) l
+  cross join lateral (select round((p_bruto - l.v) * coalesce(p_taxa_secagem, 0) / 100) as v) s
+  cross join lateral (select round(p_bruto - p_bruto * coalesce(p_taxa_cliente, 0) / 100) as v) c;
 $$;
 
 drop function if exists public._pct(numeric);
@@ -4042,6 +4043,18 @@ create table if not exists public.lavagens (
   atualizado_em timestamptz
 );
 create index if not exists lavagens_status_idx on public.lavagens (status, posicao);
+-- Lavagens abertas com centavos (conta antiga): refaz com os valores inteiros (a mensagem do Discord é atualizada).
+do $$
+begin
+  if to_regprocedure('public._calculo_servico(numeric, numeric, numeric, numeric)') is not null then
+    update public.lavagens l set valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem,
+      valor_organizacao = s.valor_organizacao, valor_cliente = s.valor_cliente, discord_ok = false
+    from public.lavagens x cross join lateral public._calculo_servico(x.valor, x.taxa_lavagem, x.taxa_secagem, x.taxa_cliente) s
+    where x.id = l.id and l.status in ('fila', 'lavando', 'secando')
+      and (l.valor_lavagem <> trunc(l.valor_lavagem) or l.valor_secagem <> trunc(l.valor_secagem)
+           or l.valor_cliente <> trunc(l.valor_cliente) or l.valor_organizacao <> trunc(l.valor_organizacao));
+  end if;
+end $$;
 -- Contato do cliente é opcional.
 alter table public.lavagens alter column contato drop not null;
 alter table public.lavagens drop constraint if exists lavagens_contato_check;

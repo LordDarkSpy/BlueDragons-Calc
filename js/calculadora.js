@@ -301,17 +301,19 @@
   // O cliente recebe bruto − taxa cobrada (pista ou parceria); a organização fica com o limpo − o do cliente
   // (mesma conta e arredondamento do banco, que recalcula ao registrar).
   const arred = (v) => Math.round(v * 100) / 100;
+  const inteiro = (v) => Math.round(Math.round(v * 1e6) / 1e6); // reais inteiros (o 1e6 evita 0,4999… do ponto flutuante)
   function taxaCliente(produto) {
     return Number((comParceria && produto.permite_parceria !== false ? produto.taxa_parceria : produto.taxa_pista) || 0);
   }
   function contaServico(produto, qtd = quantidades[produto.id] || 0) {
     const bruto = arred(qtd * precoAtual(produto)); // preço bruto pista ou parceria
-    const lavagem = arred(bruto * Number(produto.taxa_maquina || 0) / 100);
-    const secagem = arred((bruto - lavagem) * Number(produto.taxa_secagem || 0) / 100);
+    // Valores finais em reais inteiros, sem centavos (mesma conta do banco, _calculo_servico).
+    const lavagem = inteiro(bruto * Number(produto.taxa_maquina || 0) / 100);
+    const secagem = inteiro((bruto - lavagem) * Number(produto.taxa_secagem || 0) / 100);
     const liquido = arred(bruto - lavagem - secagem);
-    const cliente = arred(bruto - arred(bruto * taxaCliente(produto) / 100));
+    const cliente = inteiro(bruto - bruto * taxaCliente(produto) / 100);
     const minutos = Number(produto.minutos_por_10mil) > 0 ? bruto / 10000 * Number(produto.minutos_por_10mil) : null;
-    return { bruto, lavagem, secagem, liquido, organizacao: arred(liquido - cliente), cliente, minutos };
+    return { bruto, lavagem, secagem, liquido, organizacao: inteiro(liquido - cliente), cliente, minutos };
   }
 
   // Tempo da lavagem: "12 min 30 s", "1 h 05 min".

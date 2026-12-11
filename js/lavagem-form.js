@@ -2,17 +2,19 @@
 (function () {
   const { esc, formatarValor } = BD;
   const arred = (v) => Math.round(v * 100) / 100;
+  const inteiro = (v) => Math.round(Math.round(v * 1e6) / 1e6); // reais inteiros, sem centavos
 
   // Mesma conta do banco (_calculo_servico): bruto − lavagem = molhado; − secagem = limpo;
   // cliente = bruto − taxa cobrada; organização = limpo − cliente.
   BD.contaLavagem = function (produto, valor, comParceria) {
     const bruto = arred(Number(valor) || 0);
     const taxa = Number((comParceria && produto.permite_parceria !== false ? produto.taxa_parceria : produto.taxa_pista) || 0);
-    const lavagem = arred(bruto * Number(produto.taxa_maquina || 0) / 100);
-    const secagem = arred((bruto - lavagem) * Number(produto.taxa_secagem || 0) / 100);
-    const cliente = arred(bruto - arred(bruto * taxa / 100));
+    // Valores finais em reais inteiros (mesma conta do banco, _calculo_servico).
+    const lavagem = inteiro(bruto * Number(produto.taxa_maquina || 0) / 100);
+    const secagem = inteiro((bruto - lavagem) * Number(produto.taxa_secagem || 0) / 100);
+    const cliente = inteiro(bruto - bruto * taxa / 100);
     const minutos = Number(produto.minutos_por_10mil) > 0 ? bruto / 10000 * Number(produto.minutos_por_10mil) : null;
-    return { bruto, taxa, lavagem, secagem, cliente, organizacao: arred(bruto - lavagem - secagem - cliente), minutos };
+    return { bruto, taxa, lavagem, secagem, cliente, organizacao: inteiro(bruto - lavagem - secagem - cliente), minutos };
   };
 
   // Máquinas de lavagem (gestão): { maquinas, maximo } — maximo nulo = sem limite por máquina. Lido uma vez.
