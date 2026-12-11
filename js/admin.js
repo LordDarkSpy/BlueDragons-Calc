@@ -20,6 +20,7 @@
       { id: 'ver_calculadora', nome: '🧮 Calculadora (ver e simular)' },
       { id: 'ver_ranking', nome: '🏆 Ranking' },
       { id: 'ver_vendas', nome: '🧾 Vendas (página de vendas)' },
+      { id: 'ver_lavagens', nome: '🫧 Lavagens (fila de lavagem)' },
       { id: 'ver_painel', nome: '⚙️ Painel (entrar)' },
     ] },
     { grupo: 'Abas do painel', dica: 'Só valem com "Painel" marcado.', itens: [
@@ -39,6 +40,8 @@
       { id: 'aprovar_cadastros', nome: '📥 Aprovar / recusar pedidos de cadastro', requer: 'ver_usuarios' },
       { id: 'gerenciar_produtos', nome: 'Cadastrar e editar produtos e preços', requer: 'ver_produtos' },
       { id: 'enviar_notificacoes', nome: '📢 Enviar notificações (aba Gestão)', requer: 'ver_gestao' },
+      { id: 'agendar_lavagem', nome: '🫧 Agendar lavagens (calculadora e fila)', requer: 'ver_lavagens' },
+      { id: 'gerenciar_lavagens', nome: '🫧 Gerenciar a fila de lavagem (ordem, etapas, editar e cancelar)', requer: 'ver_lavagens' },
     ] },
   ];
   // Cada permissão com "requer" só pode ser marcada quando a outra estiver marcada (ex.: Gestão precisa do Painel).
@@ -1771,6 +1774,7 @@
     $('cfg-webhook-relatorios').value = data.webhook_relatorios || '';
     $('cfg-webhook-pagamentos').value = data.webhook_pagamentos || '';
     $('cfg-webhook-prints').value = data.webhook_prints || '';
+    $('cfg-webhook-lavagens').value = data.webhook_lavagens || '';
     $('cfg-notificar').checked = data.notificar_vendas;
     $('cfg-automatico').checked = data.relatorio_automatico;
     $('cfg-relatorio-dia').value = String(data.relatorio_dia || 1);
@@ -1791,7 +1795,8 @@
     const relatorios = $('cfg-webhook-relatorios').value.trim();
     const pagamentos = $('cfg-webhook-pagamentos').value.trim();
     const prints = $('cfg-webhook-prints').value.trim();
-    for (const url of [vendas, relatorios, pagamentos, prints]) {
+    const lavagens = $('cfg-webhook-lavagens').value.trim();
+    for (const url of [vendas, relatorios, pagamentos, prints, lavagens]) {
       if (url && !REGEX_WEBHOOK.test(url)) return BD.toast('URL de webhook do Discord inválida.', 'erro');
     }
     const categoria = $('cfg-categoria').value.trim();
@@ -1806,6 +1811,7 @@
       webhook_relatorios: relatorios || null,
       webhook_pagamentos: pagamentos || null,
       webhook_prints: prints || null,
+      webhook_lavagens: lavagens || null,
       notificar_vendas: $('cfg-notificar').checked,
       site_url: site,
       discord_categoria_parceiros: categoria || null,
@@ -2107,7 +2113,7 @@
 
   const NOMES_EXPURGO = {
     vendas: 'vendas', pagamentos: 'pagamentos', parcerias: 'parcerias', novidades: 'novidades',
-    logs_login: 'logs de login', solicitacoes: 'pedidos de cadastro',
+    logs_login: 'logs de login', solicitacoes: 'pedidos de cadastro', lavagens: 'lavagens',
   };
   const caixasExpurgo = () => [...document.querySelectorAll('#expurgo-opcoes input[type="checkbox"]')];
   const marcadosExpurgo = () => caixasExpurgo().filter((c) => c.checked).map((c) => c.value);

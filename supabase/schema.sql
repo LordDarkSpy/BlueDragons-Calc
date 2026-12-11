@@ -345,6 +345,8 @@ create index if not exists novidades_pendentes_idx on public.novidades (autor_ui
 -- Discord: webhook só para os pagamentos, horário do relatório, endereço do site (imagens) e
 -- categoria onde o bot mantém os fóruns de parceiros.
 alter table public.configuracoes add column if not exists webhook_pagamentos text;
+-- Canal da fila de lavagem (mensagens de cada lavagem, editadas a cada mudança).
+alter table public.configuracoes add column if not exists webhook_lavagens text;
 alter table public.configuracoes add column if not exists relatorio_dia int not null default 1 check (relatorio_dia between 1 and 7); -- 1 = segunda
 alter table public.configuracoes add column if not exists relatorio_hora time not null default '09:00';
 alter table public.configuracoes add column if not exists relatorio_ultima_semana date;
@@ -588,7 +590,7 @@ as $$ select array[
   'ver_ranking', 'ver_calculadora', 'registrar_venda', 'ver_painel',
   'ver_relatorio', 'ver_vendas', 'ver_usuarios', 'ver_parcerias', 'ver_produtos', 'ver_gestao',
   'editar_parcerias', 'encerrar_parceria', 'registrar_pagamento', 'cancelar_venda', 'gerenciar_vendedores', 'gerenciar_produtos', 'enviar_notificacoes',
-  'aprovar_cadastros'] $$;
+  'aprovar_cadastros', 'ver_lavagens', 'agendar_lavagem', 'gerenciar_lavagens'] $$;
 
 -- Permissões do usuário logado: o líder tem todas; os outros, as do perfil padrão, as do perfil do cadastro
 -- e as dos perfis ligados a cargos que a pessoa tem no Discord, somadas.
@@ -999,6 +1001,7 @@ begin
     new.webhook_relatorios := null;
     new.webhook_pagamentos := null;
     new.webhook_prints := null;
+    new.webhook_lavagens := null;
     delete from public.discord_cargos where true;
     delete from public.discord_foruns where true;
     delete from public.discord_posts where true;
@@ -3838,7 +3841,7 @@ grant execute on function public.bot_aparencia_salvar(text, text, boolean) to au
 create or replace function public._expurgo_itens()
 returns text[]
 language sql immutable
-as $$ select array['vendas', 'pagamentos', 'parcerias', 'novidades', 'logs_login', 'solicitacoes']; $$;
+as $$ select array['vendas', 'pagamentos', 'parcerias', 'novidades', 'logs_login', 'solicitacoes', 'lavagens']; $$;
 
 create or replace function public.expurgo_contagens()
 returns jsonb
@@ -3854,6 +3857,7 @@ begin
     'novidades', (select count(*) from public.novidades),
     'logs_login', (select count(*) from public.login_logs),
     'solicitacoes', (select count(*) from public.solicitacoes_cadastro),
+    'lavagens', (select count(*) from public.lavagens),
     'prints', (select count(*) from storage.objects where bucket_id = 'prints'),
     'imagens_parcerias', (select count(*) from storage.objects where bucket_id = 'parcerias'));
 end;
@@ -3918,6 +3922,12 @@ begin
     v_apagados := v_apagados || jsonb_build_object('solicitacoes', n);
   end if;
 
+  if 'lavagens' = any (v_itens) then
+    delete from public.lavagens where true;
+    get diagnostics n = row_count;
+    v_apagados := v_apagados || jsonb_build_object('lavagens', n);
+  end if;
+
   return jsonb_build_object('apagados', v_apagados, 'arquivos', v_arquivos);
 end;
 $$;
@@ -3931,6 +3941,421 @@ revoke execute on function public.expurgo_contagens() from public, anon;
 revoke execute on function public.expurgar(text[], text) from public, anon;
 grant execute on function public.expurgo_contagens() to authenticated;
 grant execute on function public.expurgar(text[], text) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- Fila de lavagem
+-- -----------------------------------------------------------------------------
+-- A lavagem demora (minutos a cada 10.000 no cadastro do serviço), então o dinheiro de cada cliente entra numa fila:
+-- nome, contato, ID e valor do cliente, pista ou parceria. A conta (lavagem, secagem, cliente e organização) é a do
+-- serviço escolhido, gravada no agendamento (refeita ao editar). Etapas: na fila → lavando → secando (rota) →
+-- concluída; ou cancelada, com o motivo.
+-- Permissões: ver_lavagens (página Lavagens), agendar_lavagem (calculadora e página) e gerenciar_lavagens
+-- (editar, mudar a ordem, avançar as etapas e cancelar).
+-- Migração (uma vez só, quando a tabela ainda não existe): quem realiza vendas passa a ver a fila e agendar.
+do $$
+begin
+  if to_regclass('public.lavagens') is null then
+    update public.perfis set permissoes = permissoes || array['ver_lavagens', 'agendar_lavagem']
+     where 'registrar_venda' = any (permissoes) and not ('ver_lavagens' = any (permissoes));
+  end if;
+end $$;
+
+create table if not exists public.lavagens (
+  id uuid primary key default gen_random_uuid(),
+  numero bigint generated always as identity,
+  produto_id uuid references public.produtos (id) on delete set null,
+  produto_nome text not null,
+  nome text not null check (length(nome) between 2 and 60),
+  contato text not null check (length(contato) between 2 and 60),
+  id_cliente text not null check (length(id_cliente) between 1 and 30),
+  valor numeric(16, 2) not null check (valor > 0),
+  com_parceria boolean not null default false,
+  parceria_id uuid references public.parcerias (id) on delete set null,
+  parceria_nome text,
+  observacao text check (observacao is null or length(observacao) <= 300),
+  taxa_lavagem numeric(5, 2),
+  taxa_secagem numeric(5, 2),
+  taxa_cliente numeric(5, 2),
+  valor_lavagem numeric(16, 2),
+  valor_secagem numeric(16, 2),
+  valor_organizacao numeric(16, 2),
+  valor_cliente numeric(16, 2),
+  minutos numeric(14, 2),
+  status text not null default 'fila' check (status in ('fila', 'lavando', 'secando', 'concluida', 'cancelada')),
+  posicao bigint not null default 0,
+  venda_id uuid references public.vendas (id) on delete set null,
+  venda_numero bigint,
+  criado_por_id uuid references public.vendedores (id) on delete set null,
+  criado_por_nome text,
+  criado_em timestamptz not null default now(),
+  iniciada_em timestamptz,
+  secagem_em timestamptz,
+  concluida_em timestamptz,
+  cancelada_em timestamptz,
+  cancelada_motivo text,
+  atualizado_por text,
+  atualizado_em timestamptz
+);
+create index if not exists lavagens_status_idx on public.lavagens (status, posicao);
+
+-- Leitura: quem vê a página Lavagens. Gravação: só pelas funções abaixo.
+alter table public.lavagens enable row level security;
+revoke all on public.lavagens from anon, authenticated;
+grant select on public.lavagens to authenticated;
+drop policy if exists lavagens_leitura on public.lavagens;
+create policy lavagens_leitura on public.lavagens for select to authenticated
+  using (public.tem_permissao('ver_lavagens'));
+
+-- Canal da fila de lavagem no Discord: cada lavagem vira uma mensagem no webhook (configurado na aba DEV), editada a
+-- cada mudança (posição na fila, etapa, valores, conclusão ou cancelamento). O envio é feito na hora de cada ação e
+-- repetido a cada minuto pelo agendamento (Discord fora do ar, limite de envios). Usa a extensão http (o pg_net não faz PATCH).
+alter table public.lavagens add column if not exists discord_msg_id text;
+alter table public.lavagens add column if not exists discord_hash text;
+alter table public.lavagens add column if not exists discord_ok boolean not null default false;
+
+set check_function_bodies = off;
+create or replace function public._webhook_api(p_metodo text, p_url text, p_corpo jsonb default null)
+returns table (status int, corpo jsonb)
+language plpgsql volatile security definer
+set search_path = public, extensions
+as $$
+declare
+  v_resp extensions.http_response;
+  v_corpo jsonb;
+begin
+  perform extensions.http_set_curlopt('CURLOPT_TIMEOUT_MS', '4000');
+  v_resp := extensions.http((
+    p_metodo, p_url,
+    array[extensions.http_header('User-Agent', 'BlueDragonsCalc (supabase, 1.0)')],
+    'application/json',
+    case when p_corpo is null then null else p_corpo::text end
+  )::extensions.http_request);
+  begin
+    v_corpo := nullif(v_resp.content, '')::jsonb;
+  exception when others then
+    v_corpo := jsonb_build_object('message', left(v_resp.content, 200));
+  end;
+  return query select v_resp.status, v_corpo;
+end;
+$$;
+reset check_function_bodies;
+
+-- Mensagem de uma lavagem. p_posicao: lugar na fila; p_inicio / p_fim: previsão (nulos quando não dá para prever).
+create or replace function public._lavagem_discord_corpo(l public.lavagens, p_posicao int, p_inicio timestamptz, p_fim timestamptz)
+returns jsonb
+language plpgsql stable
+set search_path = public
+as $$
+declare
+  v_etapa text;
+  v_cor int;
+  v_situacao text;
+  v_tempo text;
+  ts text;
+begin
+  v_etapa := case l.status when 'fila' then '⏳ Na fila' when 'lavando' then '🫧 Lavando' when 'secando' then '🚗 Secando (rota)'
+                           when 'concluida' then '✅ Concluída' else '✖ Cancelada' end;
+  v_cor := case l.status when 'fila' then 15774258 when 'lavando' then 3137791 when 'secando' then 1999103
+                         when 'concluida' then 3066993 else 16735086 end;
+  v_tempo := case when coalesce(l.minutos, 0) <= 0 then '—'
+                  when l.minutos >= 60 then floor(l.minutos / 60)::int || ' h ' || lpad((ceil(l.minutos)::int % 60)::text, 2, '0') || ' min'
+                  else ceil(l.minutos)::int || ' min' end;
+  v_situacao := case l.status
+    when 'fila' then 'Posição **' || p_posicao || 'º** na fila'
+      || case when p_inicio is not null then ' · começa ~<t:' || extract(epoch from p_inicio)::bigint || ':t> · pronta ~<t:'
+                                             || extract(epoch from p_fim)::bigint || ':t>' else '' end
+    when 'lavando' then 'Lavando desde <t:' || extract(epoch from l.iniciada_em)::bigint || ':t>'
+      || case when p_fim is not null then ' · pronta ~<t:' || extract(epoch from p_fim)::bigint || ':t> (<t:'
+                                          || extract(epoch from p_fim)::bigint || ':R>)' else '' end
+    when 'secando' then 'Na rota de secagem desde <t:' || extract(epoch from l.secagem_em)::bigint || ':t>'
+    when 'concluida' then 'Concluída <t:' || extract(epoch from l.concluida_em)::bigint || ':f> · dinheiro devolvido ao cliente'
+    else 'Cancelada <t:' || extract(epoch from l.cancelada_em)::bigint || ':f>' || coalesce(': ' || l.cancelada_motivo, '') end;
+  ts := to_char(l.criado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+  return jsonb_build_object(
+    'allowed_mentions', jsonb_build_object('parse', '[]'::jsonb),
+    'embeds', jsonb_build_array(jsonb_build_object(
+      'title', left('🫧 Lavagem #' || l.numero || ' — ' || v_etapa, 256),
+      'color', v_cor,
+      'description', left(v_situacao, 4000),
+      'fields', jsonb_build_array(
+        jsonb_build_object('name', '👤 Cliente', 'value', left(l.nome, 1024), 'inline', true),
+        jsonb_build_object('name', '🆔 ID', 'value', left(l.id_cliente, 1024), 'inline', true),
+        jsonb_build_object('name', '📞 Contato', 'value', left(l.contato, 1024), 'inline', true),
+        jsonb_build_object('name', '💰 Valor a lavar', 'value', public._formatar_valor(l.valor), 'inline', true),
+        jsonb_build_object('name', '🏷️ Tipo', 'value', case when l.com_parceria then '🤝 Parceria' || coalesce(' — ' || l.parceria_nome, '') else '🛣️ Pista' end, 'inline', true),
+        jsonb_build_object('name', '⏱ Tempo da lavagem', 'value', v_tempo, 'inline', true),
+        jsonb_build_object('name', '🧼 Lavagem + secagem', 'value', public._formatar_valor(coalesce(l.valor_lavagem, 0) + coalesce(l.valor_secagem, 0)), 'inline', true),
+        jsonb_build_object('name', '🏢 Organização', 'value', public._formatar_valor(l.valor_organizacao), 'inline', true),
+        jsonb_build_object('name', '💵 Devolver ao cliente', 'value', '**' || public._formatar_valor(l.valor_cliente) || '**', 'inline', true))
+        || case when l.observacao is not null then jsonb_build_array(jsonb_build_object('name', '📝 Observação', 'value', left(l.observacao, 1024))) else '[]'::jsonb end,
+      'footer', jsonb_build_object('text', left('Agendada por ' || coalesce(l.criado_por_nome, '—')
+                  || coalesce(' · venda #' || l.venda_numero, '') || coalesce(' · última ação: ' || l.atualizado_por, ''), 2048)),
+      'timestamp', ts)));
+end;
+$$;
+
+-- Posta / edita as mensagens que mudaram (as da fila e em andamento, e as encerradas ainda não atualizadas).
+-- Previsão: uma lavagem por vez, a partir do fim da que está lavando (sem lavagem em andamento, sem horários).
+create or replace function public._lavagens_discord_sincronizar(p_limite int default 30)
+returns int
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  v_url text := nullif(btrim(coalesce((select webhook_lavagens from public.configuracoes where id = 1), '')), '');
+  v_base text;
+  v_query text;
+  r public.lavagens;
+  v_corpo jsonb;
+  v_hash text;
+  v_ancora timestamptz;
+  v_pos int := 0;
+  v_ini timestamptz;
+  v_fim timestamptz;
+  s int;
+  b jsonb;
+  v_n int := 0;
+begin
+  if v_url is null then return 0; end if;
+  v_base := split_part(v_url, '?', 1);
+  v_query := nullif(split_part(v_url, '?', 2), '');
+  select max(iniciada_em + coalesce(minutos, 0) * interval '1 minute') into v_ancora from public.lavagens where status = 'lavando';
+  if v_ancora < now() then v_ancora := null; end if;
+
+  for r in
+    select * from public.lavagens
+    where status in ('fila', 'lavando', 'secando') or not discord_ok
+    order by case status when 'lavando' then 0 when 'secando' then 1 when 'fila' then 2 else 3 end, posicao, criado_em
+    limit p_limite
+  loop
+    v_ini := null;
+    v_fim := null;
+    if r.status = 'fila' then
+      v_pos := v_pos + 1;
+      if v_ancora is not null then
+        v_ini := v_ancora;
+        v_fim := v_ancora + coalesce(r.minutos, 0) * interval '1 minute';
+        v_ancora := v_fim;
+      end if;
+    elsif r.status = 'lavando' and r.minutos > 0 then
+      v_fim := r.iniciada_em + r.minutos * interval '1 minute';
+    end if;
+
+    -- Encerrada que nunca foi postada (antes de configurar o canal): não posta o histórico.
+    if r.status in ('concluida', 'cancelada') and r.discord_msg_id is null then
+      update public.lavagens set discord_ok = true where id = r.id;
+      continue;
+    end if;
+
+    v_corpo := public._lavagem_discord_corpo(r, v_pos, v_ini, v_fim);
+    v_hash := md5(v_corpo::text || v_url);
+    if r.discord_hash is not distinct from v_hash then
+      if not r.discord_ok then update public.lavagens set discord_ok = true where id = r.id; end if;
+      continue;
+    end if;
+
+    s := null;
+    b := null;
+    begin
+      if r.discord_msg_id is not null then
+        select x.status, x.corpo into s, b
+        from public._webhook_api('PATCH', v_base || '/messages/' || r.discord_msg_id || coalesce('?' || v_query, ''), v_corpo) x;
+      end if;
+      if r.discord_msg_id is null or s = 404 then
+        select x.status, x.corpo into s, b
+        from public._webhook_api('POST', v_base || '?wait=true' || coalesce('&' || v_query, ''), v_corpo) x;
+      end if;
+    exception when others then
+      return v_n; -- Discord fora do ar: tenta de novo no próximo minuto
+    end;
+
+    if s between 200 and 299 then
+      update public.lavagens
+         set discord_msg_id = coalesce(b->>'id', discord_msg_id), discord_hash = v_hash, discord_ok = true
+       where id = r.id;
+      v_n := v_n + 1;
+    elsif s = 429 then
+      return v_n; -- limite do Discord: continua no próximo minuto
+    end if;
+  end loop;
+  return v_n;
+end;
+$$;
+
+-- Chamada depois de cada ação na fila: um erro no Discord nunca desfaz a ação.
+create or replace function public._lavagens_discord_tentar()
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+begin
+  perform public._lavagens_discord_sincronizar();
+exception when others then
+  raise warning 'Fila de lavagem no Discord: %', sqlerrm;
+end;
+$$;
+
+revoke execute on function public._webhook_api(text, text, jsonb) from public, anon, authenticated;
+revoke execute on function public._lavagens_discord_sincronizar(int) from public, anon, authenticated;
+revoke execute on function public._lavagens_discord_tentar() from public, anon, authenticated;
+
+-- Agenda (p_id nulo, permissão agendar_lavagem) ou edita (permissão gerenciar_lavagens) uma lavagem.
+-- p_venda_id: venda da calculadora que originou a lavagem (opcional).
+create or replace function public.salvar_lavagem(
+  p_id uuid,
+  p_produto_id uuid,
+  p_nome text,
+  p_contato text,
+  p_id_cliente text,
+  p_valor numeric,
+  p_com_parceria boolean,
+  p_parceria_id uuid default null,
+  p_observacao text default null,
+  p_venda_id uuid default null
+)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  v_vendedor public.vendedores;
+  p public.produtos;
+  l public.lavagens;
+  v_parceria public.parcerias;
+  v_venda public.vendas;
+  v_taxa numeric;
+  v_valor numeric := round(coalesce(p_valor, 0), 2);
+  v_nome text := left(regexp_replace(btrim(coalesce(p_nome, '')), '\s+', ' ', 'g'), 60);
+  v_contato text := left(regexp_replace(btrim(coalesce(p_contato, '')), '\s+', ' ', 'g'), 60);
+  v_id_cliente text := left(regexp_replace(btrim(coalesce(p_id_cliente, '')), '\s+', ' ', 'g'), 30);
+  v_com boolean := coalesce(p_com_parceria, false);
+  s record;
+begin
+  v_vendedor := public._exigir_vendedor();
+  if p_id is null then
+    if not public.tem_permissao('agendar_lavagem') then raise exception 'Seu perfil não agenda lavagens.'; end if;
+  else
+    if not public.tem_permissao('gerenciar_lavagens') then raise exception 'Seu perfil não edita a fila de lavagem.'; end if;
+    select * into l from public.lavagens where id = p_id for update;
+    if l.id is null then raise exception 'Lavagem não encontrada.'; end if;
+    if l.status in ('concluida', 'cancelada') then raise exception 'Esta lavagem já foi encerrada e não pode ser editada.'; end if;
+  end if;
+
+  select * into p from public.produtos where id = p_produto_id and servico;
+  if p.id is null or (not p.ativo and p.id is distinct from l.produto_id) then raise exception 'Escolha o serviço de lavagem.'; end if;
+  if length(v_nome) < 2 then raise exception 'Informe o nome do cliente.'; end if;
+  if length(v_contato) < 2 then raise exception 'Informe o contato do cliente.'; end if;
+  if v_id_cliente = '' then raise exception 'Informe o ID do cliente.'; end if;
+  if v_valor <= 0 then raise exception 'Informe o valor a lavar.'; end if;
+  if v_valor > 99999999999999 then raise exception 'Valor muito alto.'; end if;
+  if v_com and p_parceria_id is not null then
+    select * into v_parceria from public.parcerias where id = p_parceria_id;
+    if v_parceria.id is null then raise exception 'Parceria não encontrada.'; end if;
+  end if;
+  if p_venda_id is not null then
+    select * into v_venda from public.vendas where id = p_venda_id;
+  end if;
+
+  v_taxa := case when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end;
+  select * into s from public._calculo_servico(v_valor, p.taxa_maquina, p.taxa_secagem, v_taxa);
+
+  if p_id is null then
+    insert into public.lavagens (produto_id, produto_nome, nome, contato, id_cliente, valor, com_parceria, parceria_id, parceria_nome,
+                                 observacao, taxa_lavagem, taxa_secagem, taxa_cliente, valor_lavagem, valor_secagem,
+                                 valor_organizacao, valor_cliente, minutos, posicao, venda_id, venda_numero, criado_por_id, criado_por_nome)
+    values (p.id, p.nome, v_nome, v_contato, v_id_cliente, v_valor, v_com, v_parceria.id, v_parceria.nome,
+            nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), p.taxa_maquina, p.taxa_secagem, v_taxa,
+            s.valor_maquina, s.valor_secagem, s.valor_organizacao, s.valor_cliente,
+            case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end,
+            coalesce((select max(posicao) from public.lavagens), 0) + 1, v_venda.id, v_venda.numero,
+            v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
+    returning * into l;
+  else
+    update public.lavagens set
+      produto_id = p.id, produto_nome = p.nome, nome = v_nome, contato = v_contato, id_cliente = v_id_cliente, valor = v_valor,
+      com_parceria = v_com, parceria_id = v_parceria.id, parceria_nome = v_parceria.nome,
+      observacao = nullif(left(btrim(coalesce(p_observacao, '')), 300), ''),
+      taxa_lavagem = p.taxa_maquina, taxa_secagem = p.taxa_secagem, taxa_cliente = v_taxa,
+      valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem, valor_organizacao = s.valor_organizacao,
+      valor_cliente = s.valor_cliente,
+      minutos = case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end,
+      atualizado_por = public._nome_logado(), atualizado_em = now(), discord_ok = false
+    where id = p_id
+    returning * into l;
+  end if;
+  perform public._lavagens_discord_tentar();
+
+  return jsonb_build_object('id', l.id, 'numero', l.numero,
+    'na_frente', (select count(*) from public.lavagens x where x.status in ('fila', 'lavando') and x.id <> l.id
+                    and (x.status = 'lavando' or x.posicao < l.posicao)));
+end;
+$$;
+
+-- Etapas e ordem da fila (permissão gerenciar_lavagens):
+--   iniciar (fila → lavando), secar (lavando → secando), concluir (lavando/secando → concluída),
+--   voltar (desfaz a última etapa), cancelar (com motivo), reabrir (cancelada → fim da fila), subir / descer (na fila).
+create or replace function public.lavagem_acao(p_id uuid, p_acao text, p_motivo text default null)
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  l public.lavagens;
+  v_vizinho public.lavagens;
+  v_motivo text := left(btrim(coalesce(p_motivo, '')), 300);
+begin
+  perform public._exigir_vendedor();
+  if not public.tem_permissao('gerenciar_lavagens') then raise exception 'Seu perfil não gerencia a fila de lavagem.'; end if;
+  select * into l from public.lavagens where id = p_id for update;
+  if l.id is null then raise exception 'Lavagem não encontrada.'; end if;
+
+  if p_acao = 'iniciar' then
+    if l.status <> 'fila' then raise exception 'Só uma lavagem na fila pode ser iniciada.'; end if;
+    update public.lavagens set status = 'lavando', iniciada_em = now() where id = l.id;
+  elsif p_acao = 'secar' then
+    if l.status <> 'lavando' then raise exception 'Só uma lavagem em andamento vai para a secagem.'; end if;
+    update public.lavagens set status = 'secando', secagem_em = now() where id = l.id;
+  elsif p_acao = 'concluir' then
+    if l.status not in ('lavando', 'secando') then raise exception 'Só uma lavagem em andamento pode ser concluída.'; end if;
+    update public.lavagens set status = 'concluida', concluida_em = now() where id = l.id;
+  elsif p_acao = 'voltar' then
+    if l.status = 'lavando' then update public.lavagens set status = 'fila', iniciada_em = null where id = l.id;
+    elsif l.status = 'secando' then update public.lavagens set status = 'lavando', secagem_em = null where id = l.id;
+    elsif l.status = 'concluida' then
+      update public.lavagens set status = case when secagem_em is null then 'lavando' else 'secando' end, concluida_em = null where id = l.id;
+    else raise exception 'Não há etapa para desfazer.'; end if;
+  elsif p_acao = 'cancelar' then
+    if l.status in ('concluida', 'cancelada') then raise exception 'Esta lavagem já foi encerrada.'; end if;
+    if length(v_motivo) < 3 then raise exception 'Informe o motivo do cancelamento.'; end if;
+    update public.lavagens set status = 'cancelada', cancelada_em = now(), cancelada_motivo = v_motivo where id = l.id;
+  elsif p_acao = 'reabrir' then
+    if l.status <> 'cancelada' then raise exception 'Só uma lavagem cancelada pode ser reaberta.'; end if;
+    update public.lavagens set status = 'fila', cancelada_em = null, cancelada_motivo = null, iniciada_em = null,
+      secagem_em = null, posicao = coalesce((select max(posicao) from public.lavagens), 0) + 1
+    where id = l.id;
+  elsif p_acao in ('subir', 'descer') then
+    if l.status <> 'fila' then raise exception 'Só dá para mudar a ordem de quem está na fila.'; end if;
+    if p_acao = 'subir' then
+      select * into v_vizinho from public.lavagens where status = 'fila' and posicao < l.posicao order by posicao desc limit 1 for update;
+    else
+      select * into v_vizinho from public.lavagens where status = 'fila' and posicao > l.posicao order by posicao limit 1 for update;
+    end if;
+    if v_vizinho.id is null then return; end if;
+    update public.lavagens set posicao = v_vizinho.posicao where id = l.id;
+    update public.lavagens set posicao = l.posicao where id = v_vizinho.id;
+  else
+    raise exception 'Ação inválida.';
+  end if;
+
+  update public.lavagens set atualizado_por = public._nome_logado(), atualizado_em = now(), discord_ok = false where id = l.id;
+  perform public._lavagens_discord_tentar();
+end;
+$$;
+
+revoke execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid) from public, anon;
+revoke execute on function public.lavagem_acao(uuid, text, text) from public, anon;
+grant execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid) to authenticated;
+grant execute on function public.lavagem_acao(uuid, text, text) to authenticated;
 
 -- -----------------------------------------------------------------------------
 -- Agendamentos
@@ -3949,6 +4374,10 @@ select cron.unschedule(jobid) from cron.job where jobname = 'bluedragons-forum-p
 select cron.schedule('bluedragons-forum-parceiros', '* * * * *', 'select public._forum_sincronizar()');
 select cron.unschedule(jobid) from cron.job where jobname = 'bluedragons-emojis-produtos';
 select cron.schedule('bluedragons-emojis-produtos', '* * * * *', 'select public._emojis_sincronizar()');
+
+-- Fila de lavagem no Discord: posta / edita o que ficou pendente a cada minuto.
+select cron.unschedule(jobid) from cron.job where jobname = 'bluedragons-lavagens-discord';
+select cron.schedule('bluedragons-lavagens-discord', '* * * * *', 'select public._lavagens_discord_sincronizar()');
 
 -- Novidades com mais de 90 dias saem da lista.
 select cron.unschedule(jobid) from cron.job where jobname = 'bluedragons-limpar-novidades';

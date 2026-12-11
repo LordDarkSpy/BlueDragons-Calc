@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Calculadora de Venda — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=33">
+<link rel="stylesheet" href="css/style.css?v=34">
 </head>
 <body>
 
@@ -19,6 +19,7 @@
         <button id="botao-novidades" type="button" class="botao botao-pequeno botao-novidades" aria-label="Novidades" hidden>🔔<span class="contador"></span></button>
         <a class="botao botao-pequeno" href="ranking.html" data-link-permissao="ver_ranking" hidden>🏆 Ranking</a>
         <a class="botao botao-pequeno" href="vendas.html" data-link-permissao="ver_vendas" hidden>🧾 Vendas</a>
+        <a class="botao botao-pequeno" href="lavagens.html" data-link-permissao="ver_lavagens" hidden>🫧 Lavagens</a>
         <a class="botao botao-pequeno" href="admin.html" data-link-permissao="ver_painel" hidden>⚙️ Painel</a>
       </div>
   </div>
@@ -90,6 +91,7 @@
       <label class="rotulo" for="observacao">Observação <span class="opcional">(opcional)</span></label>
       <textarea id="observacao" maxlength="300" rows="2" placeholder="Ex.: entrega, combinado…"></textarea>
       <button id="registrar" type="button" class="botao-primario botao-bloco">📝 Registrar venda</button>
+      <button id="botao-fila-lavagem" type="button" class="botao botao-bloco" hidden>🫧 Adicionar à fila de lavagem</button>
       <p id="status" class="status" role="status" hidden></p>
       <button id="limpar" type="button" class="botao-secundario botao-bloco">Limpar tudo</button>
     </aside>
@@ -213,6 +215,7 @@
     </div>
     <div id="sucesso-botoes" hidden>
       <p id="sucesso-detalhe" class="sucesso-detalhe"></p>
+      <button id="sucesso-fila-lavagem" type="button" class="botao botao-bloco" hidden>🫧 Adicionar à fila de lavagem</button>
       <button id="sucesso-ok" type="button" class="botao-primario botao-bloco">Nova venda</button>
     </div>
   </div>
@@ -221,6 +224,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=10"></script>
-<script src="js/calculadora.js?v=22"></script>
+<script src="js/lavagem-form.js?v=1"></script>
+<script src="js/calculadora.js?v=23"></script>
 </body>
 </html>

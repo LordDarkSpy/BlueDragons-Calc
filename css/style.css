@@ -1173,3 +1173,45 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 .expurgo-opcao input { margin-top: 2px; flex-shrink: 0; }
 .expurgo-opcao .dica { display: block; margin-top: 2px; }
 .expurgo-opcao .etiqueta:empty { display: none; }
+
+/* Fila de lavagem (lavagens.html e o formulário de agendar, também na calculadora) */
+.lavagem-previa { margin-top: 14px; }
+.lavagem-previa .lavagem-previa-cliente strong { margin-left: auto; color: var(--verde); }
+.lavagem-item {
+  background: var(--cartao-item);
+  border: 1px solid var(--borda);
+  border-left: 4px solid var(--borda);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+.lavagem-item:last-child { margin-bottom: 0; }
+.lavagem-item.lavagem-fila { border-left-color: var(--amarelo); }
+.lavagem-item.lavagem-lavando, .lavagem-item.lavagem-secando { border-left-color: var(--ciano); }
+.lavagem-item.lavagem-concluida { border-left-color: var(--verde); }
+.lavagem-item.lavagem-cancelada { border-left-color: var(--vermelho); opacity: 0.8; }
+.lavagem-topo { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; }
+.lavagem-posicao {
+  flex: none;
+  min-width: 38px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(240, 178, 50, 0.15);
+  color: var(--amarelo);
+  font-weight: 800;
+  text-align: center;
+}
+.lavagem-cliente { flex: 1 1 200px; min-width: 0; }
+.lavagem-dados { font-size: 0.85rem; color: var(--texto-suave); margin-top: 2px; overflow-wrap: anywhere; }
+.lavagem-copiar { font-size: inherit; padding: 0; }
+.lavagem-etiquetas { display: flex; flex-wrap: wrap; gap: 6px; }
+.lavagem-valores { list-style: none; margin: 10px 0 0; padding: 0; font-size: 0.88rem; }
+.lavagem-valores li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px dashed var(--borda); }
+.lavagem-valores li > :nth-child(2) { margin-left: auto; white-space: nowrap; }
+.lavagem-valores .lavagem-devolver strong { color: var(--verde); font-size: 1.05rem; }
+.lavagem-tempo { margin: 8px 0 0; font-size: 0.85rem; }
+.lavagem-progresso { height: 8px; border-radius: 999px; background: var(--cartao); border: 1px solid var(--borda); overflow: hidden; margin-bottom: 6px; }
+.lavagem-progresso span { display: block; height: 100%; background: linear-gradient(90deg, var(--azul), var(--ciano)); transition: width 0.5s; }
+.lavagem-acoes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.lavagem-acoes .botao-primario { width: auto; }
+#botao-fila-lavagem, #sucesso-fila-lavagem { margin-top: 10px; }

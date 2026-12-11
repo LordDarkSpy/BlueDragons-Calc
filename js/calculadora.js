@@ -185,6 +185,7 @@
     }
     BD.ajustarLinksTopo(perfil);
     perfilLogado = perfil;
+    atualizarResumo(); // o botão da fila de lavagem depende do perfil
     if (perfil && perfil.cadastrado) {
       clearInterval(timerAguardando);
       mostrarSemCalculadora(!BD.pode(perfil, "ver_calculadora"));
@@ -371,7 +372,44 @@
     const cliente = totalCliente();
     $('total-cliente').hidden = !lista.some((p) => p.servico);
     valorTotal($('total-cliente-valor'), cliente);
+    $('botao-fila-lavagem').hidden = !podeAgendarLavagem() || !lista.some((p) => p.servico);
   }
+
+  // ---------------------------------------------------------------- fila de lavagem
+
+  let lavagemDaVenda = null; // dados da lavagem da última venda registrada (para agendar na tela de sucesso)
+  function podeAgendarLavagem() { return BD.pode(perfilLogado, 'agendar_lavagem'); }
+
+  // Dados para o formulário da fila: o primeiro serviço da venda, com o bruto e o tipo (pista ou parceria) atuais.
+  function dadosLavagem() {
+    const servico = selecionados().find((p) => p.servico);
+    if (!servico) return null;
+    return {
+      produto_id: servico.id,
+      valor: contaServico(servico).bruto,
+      com_parceria: comParceria,
+      parceria_id: comParceria ? els.selectParceria.value || null : null,
+      nome: comParceria ? (els.selectParceria.value ? els.selectParceria.selectedOptions[0].textContent : '') : els.cliente.value.trim(),
+    };
+  }
+
+  function abrirFilaLavagem(inicial) {
+    BD.formLavagem({ servicos: produtos.filter((p) => p.servico), parcerias, inicial });
+  }
+
+  $('botao-fila-lavagem').addEventListener('click', () => {
+    const dados = dadosLavagem();
+    if (dados) abrirFilaLavagem(dados);
+  });
+
+  $('sucesso-fila-lavagem').addEventListener('click', () => {
+    if (!lavagemDaVenda) return;
+    const dados = lavagemDaVenda;
+    lavagemDaVenda = null;
+    $('sucesso-fila-lavagem').hidden = true;
+    BD.fecharModal($('modal-confirmar'));
+    abrirFilaLavagem(dados);
+  });
 
   function atualizarLinha(produto) {
     const linha = $(`linha-${produto.id}`);
@@ -550,6 +588,7 @@
     if (botao.disabled) return;
     const itens = selecionados().map((p) => ({ produto_id: p.id, quantidade: quantidades[p.id] }));
     const parceriaNome = comParceria ? els.selectParceria.selectedOptions[0].textContent : '';
+    const lavagem = dadosLavagem();
     botao.disabled = true;
     botao.textContent = '⏳ Registrando…';
     const { data, error } = await db.rpc('registrar_venda', {
@@ -578,6 +617,9 @@
     mostrarValoresServico(org, data.pago_cliente != null ? Number(data.pago_cliente) : valoresServico.cliente);
     valoresServico.total = totalSucesso;
     const print = printArquivo;
+    // Venda com serviço: oferece agendar a lavagem já ligada à venda.
+    lavagemDaVenda = lavagem && podeAgendarLavagem() ? { ...lavagem, venda_id: data.id, venda_numero: data.numero } : null;
+    $('sucesso-fila-lavagem').hidden = !lavagemDaVenda;
     limparTudo();
     atualizarMinhaSemana();
     modoConfirmacao(true);

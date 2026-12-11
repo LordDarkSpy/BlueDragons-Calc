@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Painel — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=33">
+<link rel="stylesheet" href="css/style.css?v=34">
 </head>
 <body>
 
@@ -22,6 +22,7 @@
         <a class="botao botao-pequeno" href="ranking.html" data-link-permissao="ver_ranking" hidden>🏆 Ranking</a>
         <a class="botao botao-pequeno" href="./" data-link-permissao="ver_calculadora" hidden>🧮 Calculadora</a>
         <a class="botao botao-pequeno" href="vendas.html" data-link-permissao="ver_vendas" hidden>🧾 Vendas</a>
+        <a class="botao botao-pequeno" href="lavagens.html" data-link-permissao="ver_lavagens" hidden>🫧 Lavagens</a>
         <button id="sair" type="button" class="botao botao-pequeno" hidden>Sair</button>
       </div>
   </div>
@@ -212,6 +213,11 @@
           <input id="cfg-webhook-prints" type="url" placeholder="https://discord.com/api/webhooks/…" style="flex:1;min-width:220px">
           <button type="button" class="botao" data-testar="cfg-webhook-prints">Testar</button>
         </div>
+        <label class="rotulo" for="cfg-webhook-lavagens">Webhook da fila de lavagem <span class="opcional">(cada lavagem agendada vira uma mensagem, atualizada a cada mudança de status; vazio = não posta)</span></label>
+        <div class="barra-ferramentas">
+          <input id="cfg-webhook-lavagens" type="url" placeholder="https://discord.com/api/webhooks/…" style="flex:1;min-width:220px">
+          <button type="button" class="botao" data-testar="cfg-webhook-lavagens">Testar</button>
+        </div>
 
         <label class="rotulo" for="cfg-site-url">Endereço do site <span class="opcional">(usado para as imagens dos produtos e o logo no Discord)</span></label>
         <input id="cfg-site-url" type="url" placeholder="https://lorddarkspy.github.io/BlueDragons-Calc/">
@@ -287,6 +293,7 @@
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="novidades"><span><strong>Novidades e notificações</strong> <span class="etiqueta" data-contagem="novidades"></span></span></label>
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="logs_login"><span><strong>Logs de login</strong> <span class="etiqueta" data-contagem="logs_login"></span></span></label>
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="solicitacoes"><span><strong>Pedidos de cadastro</strong> <span class="etiqueta" data-contagem="solicitacoes"></span><span class="dica">Pendentes e recusados.</span></span></label>
+          <label class="checkbox expurgo-opcao"><input type="checkbox" value="lavagens"><span><strong>Fila de lavagem</strong> <span class="etiqueta" data-contagem="lavagens"></span><span class="dica">Todas as lavagens: na fila, em andamento, concluídas e canceladas.</span></span></label>
         </div>
         <label class="rotulo" for="expurgo-confirmacao" style="margin-top:16px">Digite APAGAR para confirmar</label>
         <input id="expurgo-confirmacao" type="text" autocomplete="off" spellcheck="false" placeholder="APAGAR">
@@ -471,6 +478,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=10"></script>
-<script src="js/admin.js?v=38"></script>
+<script src="js/admin.js?v=39"></script>
 </body>
 </html>
