@@ -148,6 +148,10 @@
     $('lavagens-historico').innerHTML = historico.length
       ? historico.map((l, i) => cartao(l, i, historico, null)).join('')
       : '<p class="vazio">Nenhuma lavagem concluída ou cancelada no período.</p>';
+    // Na aba Histórico: quantas concluídas ainda estão sem a venda registrada.
+    const semVenda = historico.filter((l) => l.status === 'concluida' && !l.venda_id).length;
+    $('aba-historico-pendentes').hidden = !semVenda;
+    $('aba-historico-pendentes').textContent = semVenda ? `${semVenda} sem venda` : '';
 
     const soma = (lista, campo) => lista.reduce((s, l) => s + Number(l[campo] || 0), 0);
     $('kpi-fila').textContent = fila.length;
@@ -273,6 +277,14 @@
 
   $('lavagens-atualizar').addEventListener('click', carregar);
   document.querySelectorAll('input[name="historico"]').forEach((r) => r.addEventListener('change', carregar));
+
+  // Abas: a fila (em andamento e na fila) e o histórico.
+  function mostrarAba(nome) {
+    document.querySelectorAll('[data-aba-lavagens]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.abaLavagens === nome)));
+    $('aba-lavagens-fila').hidden = nome !== 'fila';
+    $('aba-lavagens-historico').hidden = nome !== 'historico';
+  }
+  document.querySelectorAll('[data-aba-lavagens]').forEach((b) => b.addEventListener('click', () => mostrarAba(b.dataset.abaLavagens)));
 
   // Recalcula os tempos a cada 15 s e busca a fila de novo a cada 30 s (com a aba visível).
   setInterval(() => { if (!document.hidden && ativas.length && !ocupado) renderizar(); }, 15000);

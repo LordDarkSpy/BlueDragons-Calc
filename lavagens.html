@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Lavagens — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=39">
+<link rel="stylesheet" href="css/style.css?v=40">
 </head>
 <body>
 
@@ -55,6 +55,12 @@
       <p class="dica">Para agendar, monte o serviço na calculadora e use <strong>🫧 Adicionar à fila de lavagem</strong>. Uma lavagem por vez: inicie, conclua e registre a venda. A previsão usa o tempo do cadastro do serviço (minutos a cada 10.000).</p>
     </section>
 
+    <nav class="abas" role="tablist" aria-label="Fila ou histórico">
+      <button type="button" role="tab" data-aba-lavagens="fila" aria-selected="true">🫧 Fila</button>
+      <button type="button" role="tab" data-aba-lavagens="historico" aria-selected="false">📜 Histórico <span id="aba-historico-pendentes" class="aba-pendentes" hidden></span></button>
+    </nav>
+
+    <div id="aba-lavagens-fila">
     <section class="cartao">
       <h2>⚙️ Em andamento</h2>
       <div id="lavagens-andamento"><p class="carregando">Carregando…</p></div>
@@ -64,8 +70,9 @@
       <h2>⏳ Na fila</h2>
       <div id="lavagens-fila"><p class="carregando">Carregando…</p></div>
     </section>
+    </div>
 
-    <section class="cartao">
+    <section id="aba-lavagens-historico" class="cartao" hidden>
       <h2>📜 Histórico</h2>
       <div class="seletor-parceria seletor-periodo" role="radiogroup" aria-label="Período do histórico">
         <label><input type="radio" name="historico" value="1" checked><span>Hoje</span></label>
@@ -145,6 +152,6 @@
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=11"></script>
 <script src="js/lavagem-form.js?v=3"></script>
-<script src="js/lavagens.js?v=4"></script>
+<script src="js/lavagens.js?v=5"></script>
 </body>
 </html>

@@ -4053,6 +4053,7 @@ $$;
 reset check_function_bodies;
 
 -- Mensagem de uma lavagem. p_posicao: lugar na fila; p_inicio / p_fim: previsão (nulos quando não dá para prever).
+-- Layout: cliente e situação no topo; a conta alinhada num bloco; depositar no painel e devolver ao cliente em destaque.
 create or replace function public._lavagem_discord_corpo(l public.lavagens, p_posicao int, p_inicio timestamptz, p_fim timestamptz)
 returns jsonb
 language plpgsql stable
@@ -4063,45 +4064,67 @@ declare
   v_cor int;
   v_situacao text;
   v_tempo text;
+  v_conta text;
+  v_w int;
   ts text;
+  pct text;
+  t_ini text;
+  t_fim text;
 begin
-  v_etapa := case l.status when 'fila' then '⏳ Na fila' when 'lavando' then '🫧 Lavando' when 'secando' then '🚗 Secando (rota)'
+  v_etapa := case l.status when 'fila' then '⏳ Na fila' when 'lavando' then '🫧 Lavando' when 'secando' then '🫧 Lavando'
                            when 'concluida' then '✅ Concluída' else '✖ Cancelada' end;
-  v_cor := case l.status when 'fila' then 15774258 when 'lavando' then 3137791 when 'secando' then 1999103
+  v_cor := case l.status when 'fila' then 15774258 when 'lavando' then 3137791 when 'secando' then 3137791
                          when 'concluida' then 3066993 else 16735086 end;
   v_tempo := case when coalesce(l.minutos, 0) <= 0 then '—'
                   when l.minutos >= 60 then floor(l.minutos / 60)::int || ' h ' || lpad((ceil(l.minutos)::int % 60)::text, 2, '0') || ' min'
                   else ceil(l.minutos)::int || ' min' end;
+  t_ini := '<t:' || extract(epoch from p_inicio)::bigint || ':t>';
+  t_fim := '<t:' || extract(epoch from p_fim)::bigint || ':t>';
   v_situacao := case l.status
-    when 'fila' then 'Posição **' || p_posicao || 'º** na fila'
-      || case when p_inicio is not null then ' · começa ~<t:' || extract(epoch from p_inicio)::bigint || ':t> · pronta ~<t:'
-                                             || extract(epoch from p_fim)::bigint || ':t>' else '' end
-    when 'lavando' then 'Lavando desde <t:' || extract(epoch from l.iniciada_em)::bigint || ':t>'
-      || case when p_fim is not null then ' · pronta ~<t:' || extract(epoch from p_fim)::bigint || ':t> (<t:'
-                                          || extract(epoch from p_fim)::bigint || ':R>)' else '' end
-    when 'secando' then 'Na rota de secagem desde <t:' || extract(epoch from l.secagem_em)::bigint || ':t>'
-    when 'concluida' then 'Concluída <t:' || extract(epoch from l.concluida_em)::bigint || ':f> · dinheiro devolvido ao cliente'
-    else 'Cancelada <t:' || extract(epoch from l.cancelada_em)::bigint || ':f>' || coalesce(': ' || l.cancelada_motivo, '') end;
+    when 'fila' then '📍 **' || p_posicao || 'º na fila**'
+      || case when p_inicio is not null then E'\n🕒 Começa ~' || t_ini || ' · pronta ~' || t_fim else '' end
+    when 'lavando' then '🫧 **Lavando** desde <t:' || extract(epoch from l.iniciada_em)::bigint || ':t>'
+      || case when p_fim is not null then E'\n🕒 Pronta ~' || t_fim || ' (<t:' || extract(epoch from p_fim)::bigint || ':R>)' else '' end
+    when 'secando' then '🫧 **Lavando** desde <t:' || extract(epoch from l.iniciada_em)::bigint || ':t>'
+    when 'concluida' then '✅ **Concluída** <t:' || extract(epoch from l.concluida_em)::bigint || ':f>'
+      || coalesce(E'\n🧾 Venda #' || l.venda_numero, E'\n🧾 Venda ainda não registrada')
+    else '✖ **Cancelada** <t:' || extract(epoch from l.cancelada_em)::bigint || ':f>' || coalesce(E'\n📝 ' || l.cancelada_motivo, '') end;
+
+  -- Conta alinhada (bloco de código: colunas certas no Discord).
+  pct := case when l.taxa_cliente is null then '' else ' (' || replace(trim_scale(100 - l.taxa_cliente)::text, '.', ',') || '%)' end;
+  v_w := greatest(length(public._formatar_valor(l.valor)), length(public._formatar_valor(l.valor_lavagem)),
+                  length(public._formatar_valor(l.valor_secagem)), length(public._formatar_valor(l.valor_cliente)),
+                  length(public._formatar_valor(l.valor_organizacao)));
+  v_conta := '```' || E'\n'
+    || rpad('Valor a lavar', 18) || lpad(public._formatar_valor(l.valor), v_w) || E'\n'
+    || rpad('− Lavagem (' || replace(trim_scale(coalesce(l.taxa_lavagem, 0))::text, '.', ',') || '%)', 18) || lpad(public._formatar_valor(l.valor_lavagem), v_w) || E'\n'
+    || case when coalesce(l.valor_secagem, 0) > 0
+         then rpad('− Secagem (' || replace(trim_scale(coalesce(l.taxa_secagem, 0))::text, '.', ',') || '%)', 18) || lpad(public._formatar_valor(l.valor_secagem), v_w) || E'\n'
+         else '' end
+    || rpad('− Cliente' || pct, 18) || lpad(public._formatar_valor(l.valor_cliente), v_w) || E'\n'
+    || rpad('', 18 + v_w, '─') || E'\n'
+    || rpad('= Painel', 18) || lpad(public._formatar_valor(l.valor_organizacao), v_w) || E'\n'
+    || '```';
+
   ts := to_char(l.criado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
   return jsonb_build_object(
     'allowed_mentions', jsonb_build_object('parse', '[]'::jsonb),
     'embeds', jsonb_build_array(jsonb_build_object(
-      'title', left('🫧 Lavagem #' || l.numero || ' — ' || v_etapa, 256),
+      'title', left('Lavagem #' || l.numero || '  ·  ' || v_etapa, 256),
       'color', v_cor,
-      'description', left(v_situacao, 4000),
+      'description', left(
+        '👤 **' || l.nome || '**' || E'\n'
+        || '🆔 `' || l.id_cliente || '`' || coalesce('  ·  📞 `' || l.contato || '`', '') || E'\n'
+        || case when l.com_parceria then '🤝 Parceria' || coalesce(' — ' || l.parceria_nome, '') else '🛣️ Pista' end
+        || E'\n\n' || v_situacao, 4000),
       'fields', jsonb_build_array(
-        jsonb_build_object('name', '👤 Cliente', 'value', left(l.nome, 1024), 'inline', true),
-        jsonb_build_object('name', '🆔 ID', 'value', left(l.id_cliente, 1024), 'inline', true),
-        jsonb_build_object('name', '📞 Contato', 'value', coalesce(left(l.contato, 1024), '—'), 'inline', true),
-        jsonb_build_object('name', '💰 Valor a lavar', 'value', public._formatar_valor(l.valor), 'inline', true),
-        jsonb_build_object('name', '🏷️ Tipo', 'value', case when l.com_parceria then '🤝 Parceria' || coalesce(' — ' || l.parceria_nome, '') else '🛣️ Pista' end, 'inline', true),
-        jsonb_build_object('name', '⏱ Tempo da lavagem', 'value', v_tempo, 'inline', true),
-        jsonb_build_object('name', '🧼 Lavagem + secagem', 'value', public._formatar_valor(coalesce(l.valor_lavagem, 0) + coalesce(l.valor_secagem, 0)), 'inline', true),
-        jsonb_build_object('name', '🏦 Depositar no painel', 'value', public._formatar_valor(l.valor_organizacao), 'inline', true),
-        jsonb_build_object('name', '💵 Devolver ao cliente', 'value', '**' || public._formatar_valor(l.valor_cliente) || '**', 'inline', true))
+        jsonb_build_object('name', '💵 Devolver ao cliente', 'value', '**' || public._formatar_valor(l.valor_cliente) || '**', 'inline', true),
+        jsonb_build_object('name', '🏦 Depositar no painel', 'value', '**' || public._formatar_valor(l.valor_organizacao) || '**', 'inline', true),
+        jsonb_build_object('name', '⏱ Tempo', 'value', v_tempo, 'inline', true),
+        jsonb_build_object('name', '🧮 Conta', 'value', left(v_conta, 1024)))
         || case when l.observacao is not null then jsonb_build_array(jsonb_build_object('name', '📝 Observação', 'value', left(l.observacao, 1024))) else '[]'::jsonb end,
       'footer', jsonb_build_object('text', left('Agendada por ' || coalesce(l.criado_por_nome, '—')
-                  || coalesce(' · venda #' || l.venda_numero, '') || coalesce(' · última ação: ' || l.atualizado_por, ''), 2048)),
+                  || coalesce(' · última ação: ' || l.atualizado_por, ''), 2048)),
       'timestamp', ts)));
 end;
 $$;

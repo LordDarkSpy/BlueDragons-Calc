@@ -1231,3 +1231,8 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 .lavagem-previa .lavagem-previa-cliente strong { color: var(--verde); }
 .resumo-copiar small.dica { display: block; margin: 0; }
 .lavagem-tipo-fixo { margin: 10px 0 4px; padding: 8px 10px; border-radius: 8px; background: var(--cartao-item); border: 1px solid var(--borda); }
+/* Página Lavagens: abas Fila / Histórico */
+.painel > .abas { margin-bottom: 0; }
+#aba-lavagens-fila { display: flex; flex-direction: column; gap: 20px; }
+#aba-lavagens-fila[hidden] { display: none; }
+.aba-pendentes { margin-left: 6px; padding: 1px 8px; border-radius: 999px; background: var(--amarelo); color: #1a1300; font-size: 0.75rem; font-weight: 700; }
