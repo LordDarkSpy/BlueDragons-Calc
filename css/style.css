@@ -463,7 +463,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 /* Conta do serviço (lavagem) em linhas: bruto − custos − cliente = painel */
 .resumo-lista li.resumo-servico > span:nth-child(2) { color: var(--texto-suave); font-size: 0.85rem; }
 .servico-conta { flex-basis: 100%; list-style: none; margin: 6px 0 2px; padding: 6px 10px; border-radius: 8px; background: var(--cartao-item); border: 1px solid var(--borda); }
-.resumo-lista .servico-conta li { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; border: 0; font-size: 0.85rem; }
+.resumo-lista .servico-conta li { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 8px; padding: 3px 0; border: 0; font-size: 0.85rem; }
 .resumo-lista .servico-conta li > span:nth-child(2) { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .servico-conta .conta-custo { color: var(--texto-suave); }
 .servico-conta .conta-cliente span:nth-child(2) { color: var(--verde); font-weight: 600; }

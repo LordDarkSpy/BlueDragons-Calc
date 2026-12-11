@@ -335,7 +335,7 @@
       ${linha('Valor bruto', formatarValor(c.bruto))}
       ${linha(`− Lavagem (${pctTexto(produto.taxa_maquina)})`, formatarValor(c.lavagem), 'conta-custo')}
       ${c.secagem ? linha(`− Secagem (${pctTexto(produto.taxa_secagem)} do molhado)`, formatarValor(c.secagem), 'conta-custo') : ''}
-      ${linha(`− 💵 Devolver ao cliente (${pctTexto(100 - taxaCliente(produto))})`, formatarValor(c.cliente), 'conta-cliente')}
+      ${linha(`− 💵 Cliente (${pctTexto(100 - taxaCliente(produto))})`, formatarValor(c.cliente), 'conta-cliente')}
       ${linha('= 🏦 Depositar no painel', formatarValor(c.organizacao), 'conta-painel')}
       ${c.minutos != null ? linha('⏱ Tempo estimado', tempoTexto(c.minutos), 'conta-tempo') : ''}
     </ul>`;
