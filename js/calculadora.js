@@ -56,6 +56,7 @@
     const registra = !nova || nova.registra;
     els.modoVisualizacao.hidden = registra;
     [els.registrar, els.observacao, els.observacao.previousElementSibling].forEach((el) => { el.hidden = !registra; });
+    if (selecionados().some((p) => p.servico)) els.registrar.hidden = true; // lavagem: só pela fila
     if (nova && nova.registra) atualizarMinhaSemana();
     else els.minhaSemana.hidden = true;
   }
@@ -319,27 +320,32 @@
     if (h) return `${h} h ${String(m).padStart(2, '0')} min`;
     return [m && `${m} min`, seg && `${seg} s`].filter(Boolean).join(' ') || '0 min';
   }
-  const tempoServico = (c) => (c.minutos != null ? ` · ⏱ ${tempoTexto(c.minutos)}` : '');
 
   // Valor do item na venda: no serviço, a parte da organização.
   function valorItem(produto) {
     return produto.servico ? contaServico(produto).organizacao : precoAtual(produto) * (quantidades[produto.id] || 0);
   }
 
-  // Linha do item no resumo e na confirmação.
-  // Na confirmação (confirmacao = true), o serviço vale o dinheiro limpo (bruto − lavagem − secagem),
-  // que se divide entre organização e cliente.
-  function linhaResumo(produto, icone, confirmacao = false) {
+  // Linha do item no resumo e na confirmação. O serviço mostra a conta em linhas, na ordem:
+  // bruto − lavagem − secagem − cliente = depositar no painel (e o tempo estimado).
+  const pctTexto = (v) => String(Number(v || 0)).replace('.', ',') + '%';
+  function contaServicoHtml(produto, c) {
+    const linha = (rotulo, valor, classe = '') => `<li${classe ? ` class="${classe}"` : ''}><span>${rotulo}</span><span>${valor}</span></li>`;
+    return `<ul class="servico-conta">
+      ${linha('Valor bruto', formatarValor(c.bruto))}
+      ${linha(`− Lavagem (${pctTexto(produto.taxa_maquina)})`, formatarValor(c.lavagem), 'conta-custo')}
+      ${c.secagem ? linha(`− Secagem (${pctTexto(produto.taxa_secagem)} do molhado)`, formatarValor(c.secagem), 'conta-custo') : ''}
+      ${linha(`− 💵 Devolver ao cliente (${pctTexto(100 - taxaCliente(produto))})`, formatarValor(c.cliente), 'conta-cliente')}
+      ${linha('= 🏦 Depositar no painel', formatarValor(c.organizacao), 'conta-painel')}
+      ${c.minutos != null ? linha('⏱ Tempo estimado', tempoTexto(c.minutos), 'conta-tempo') : ''}
+    </ul>`;
+  }
+  function linhaResumo(produto, icone) {
     if (!produto.servico) {
       return `<li><span>${icone} ${esc(produto.nome)} x${qtdTexto(quantidades[produto.id])}</span><span>${formatarValor(valorItem(produto))}</span></li>`;
     }
     const c = contaServico(produto);
-    if (confirmacao) {
-      return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)} x${qtdTexto(quantidades[produto.id])}</span><span>${formatarValor(c.liquido)}</span>
-      <small>Bruto ${formatarValor(c.bruto)} − lavagem ${formatarValor(c.lavagem)}${c.secagem ? ` − secagem ${formatarValor(c.secagem)}` : ''} = ${formatarValor(c.liquido)} (painel ${formatarValor(c.organizacao)} + cliente ${formatarValor(c.cliente)})${tempoServico(c)}</small></li>`;
-    }
-    return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)} x${qtdTexto(quantidades[produto.id])}</span><span>${formatarValor(c.organizacao)}</span>
-      <small>Bruto ${formatarValor(c.bruto)} · Lavagem ${formatarValor(c.lavagem)}${c.secagem ? ` · Secagem ${formatarValor(c.secagem)}` : ''} · Depositar no painel ${formatarValor(c.organizacao)} · <strong>Devolver ao cliente ${formatarValor(c.cliente)}</strong>${tempoServico(c)}</small></li>`;
+    return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)}</span><span>${qtdTexto(quantidades[produto.id])} und.</span>${contaServicoHtml(produto, c)}</li>`;
   }
 
   // Mostra na confirmação a parte da organização e o valor do cliente (só com serviço na venda).
@@ -372,7 +378,14 @@
     const cliente = totalCliente();
     $('total-cliente').hidden = !lista.some((p) => p.servico);
     valorTotal($('total-cliente-valor'), cliente);
-    $('botao-fila-lavagem').hidden = !podeAgendarLavagem() || !lista.some((p) => p.servico);
+    // Serviço de lavagem: não se registra a venda aqui; agenda-se na fila e a venda sai ao concluir a lavagem.
+    const temServico = lista.some((p) => p.servico);
+    $('botao-fila-lavagem').hidden = !podeAgendarLavagem() || !temServico;
+    $('aviso-lavagem').hidden = !temServico;
+    $('aviso-lavagem').textContent = podeAgendarLavagem()
+      ? 'A venda da lavagem é registrada ao concluir a lavagem. Adicione à fila' + (lista.length > 1 ? ' e registre os outros itens numa venda separada.' : '.')
+      : 'Lavagem: o seu perfil não agenda lavagens. Peça a quem agenda para adicionar à fila.';
+    els.registrar.hidden = (sessao && !sessao.registra) || temServico;
   }
 
   // ---------------------------------------------------------------- fila de lavagem
@@ -542,6 +555,7 @@
     if (!sessao) return abrirModalVendedor(null);
     if (!sessao.registra) return mostrarStatus('O seu perfil só visualiza a calculadora.', 'erro');
     if (!selecionados().length) return mostrarStatus('Adicione pelo menos um item antes de registrar.', 'erro');
+    if (selecionados().some((p) => p.servico)) return mostrarStatus('Serviço de lavagem: adicione à fila. A venda é registrada ao concluir a lavagem.', 'erro');
     if (comParceria && !els.selectParceria.value) {
       els.selectParceria.classList.add('invalido');
       els.selectParceria.focus();
@@ -550,7 +564,7 @@
     const cliente = comParceria ? els.selectParceria.selectedOptions[0].textContent : els.cliente.value.trim();
     $('confirmar-tipo').textContent = comParceria ? '🤝 Parceria' : '🛣️ Pista';
     $('confirmar-cliente').textContent = cliente || '— (não informado)';
-    $('confirmar-itens').innerHTML = selecionados().map((p) => linhaResumo(p, BD.iconeProduto(p, 'chip-img'), true)).join('');
+    $('confirmar-itens').innerHTML = selecionados().map((p) => linhaResumo(p, BD.iconeProduto(p, 'chip-img'))).join('');
     // Com serviço: valor total = bruto − custos (organização + cliente), sem botão de copiar; copia-se cada parte.
     const temServico = selecionados().some((p) => p.servico);
     totalConfirmacao = selecionados().reduce((soma, p) => soma + (p.servico ? contaServico(p).liquido : valorItem(p)), 0);

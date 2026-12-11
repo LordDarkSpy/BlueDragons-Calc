@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Calculadora de Venda — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=36">
+<link rel="stylesheet" href="css/style.css?v=37">
 </head>
 <body>
 
@@ -91,7 +91,8 @@
       <label class="rotulo" for="observacao">Observação <span class="opcional">(opcional)</span></label>
       <textarea id="observacao" maxlength="300" rows="2" placeholder="Ex.: entrega, combinado…"></textarea>
       <button id="registrar" type="button" class="botao-primario botao-bloco">📝 Registrar venda</button>
-      <button id="botao-fila-lavagem" type="button" class="botao botao-bloco" hidden>🫧 Adicionar à fila de lavagem</button>
+      <button id="botao-fila-lavagem" type="button" class="botao-primario botao-bloco" hidden>🫧 Adicionar à fila de lavagem</button>
+      <p id="aviso-lavagem" class="dica aviso-lavagem" hidden></p>
       <p id="status" class="status" role="status" hidden></p>
       <button id="limpar" type="button" class="botao-secundario botao-bloco">Limpar tudo</button>
     </aside>
@@ -226,6 +227,6 @@
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=11"></script>
 <script src="js/lavagem-form.js?v=2"></script>
-<script src="js/calculadora.js?v=25"></script>
+<script src="js/calculadora.js?v=26"></script>
 </body>
 </html>

@@ -1501,6 +1501,14 @@ begin
     raise exception 'A quantidade máxima por item é 999.999.999.';
   end if;
 
+  -- Serviço de lavagem: entra na fila pela calculadora e a venda é registrada ao concluir a lavagem
+  -- (registrar_venda_lavagem liga a marca bd.venda_lavagem só durante a própria chamada).
+  if coalesce(current_setting('bd.venda_lavagem', true), '') <> 'on' and exists (
+    select 1 from jsonb_to_recordset(p_itens) as i (produto_id uuid, quantidade bigint)
+    join public.produtos p on p.id = i.produto_id where p.servico and i.quantidade > 0) then
+    raise exception 'Serviço de lavagem: agende pela calculadora (Adicionar à fila de lavagem). A venda é registrada ao concluir a lavagem.';
+  end if;
+
   -- Serviço: quantidade × preço bruto (pista ou parceria); a conta (máquina, organização, cliente) é feita sobre o bruto total.
   select coalesce(jsonb_agg(x), '[]'::jsonb),
          coalesce(sum(x.subtotal), 0),
@@ -4391,11 +4399,13 @@ begin
   v_qtd := round(l.valor / v_preco);
   if v_qtd < 1 then raise exception 'Valor da lavagem pequeno demais para o preço do serviço.'; end if;
 
+  perform set_config('bd.venda_lavagem', 'on', true);
   v_venda := public.registrar_venda(
     jsonb_build_array(jsonb_build_object('produto_id', p.id, 'quantidade', v_qtd)),
     v_parceria,
     case when l.com_parceria then null else l.nome end,
     left('Lavagem #' || l.numero || ' · ID ' || l.id_cliente || coalesce(' · ' || l.observacao, ''), 300));
+  perform set_config('bd.venda_lavagem', 'off', true);
 
   update public.lavagens set venda_id = (v_venda->>'id')::uuid, venda_numero = (v_venda->>'numero')::bigint,
     parceria_id = coalesce(parceria_id, v_parceria),
