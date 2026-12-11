@@ -338,6 +338,7 @@
       ${c.secagem ? linha(`− Secagem (${pctTexto(produto.taxa_secagem)} do molhado)`, formatarValor(c.secagem), 'conta-custo') : ''}
       ${linha(`− 💵 Cliente (${pctTexto(100 - taxaCliente(produto))})`, formatarValor(c.cliente), 'conta-cliente')}
       ${linha('= 🏦 Depositar no painel', formatarValor(c.organizacao), 'conta-painel')}
+      ${BD.alvejante(c.bruto, produto) ? linha('🧴 Alvejante', `${BD.alvejante(c.bruto, produto).toLocaleString('pt-BR')} und.`, 'conta-tempo') : ''}
       ${c.minutos != null ? linha('⏱ Tempo estimado', BD.tempoComMaquinas(c.minutos, c.bruto), 'conta-tempo') : ''}
     </ul>`;
   }
@@ -723,7 +724,7 @@
 
   async function carregarCatalogo() {
     const [resProdutos, resParcerias] = await Promise.all([
-      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, permite_parceria, servico, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, minutos_por_10mil, botoes_quantidade').eq('ativo', true).order('ordem').order('nome'),
+      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, permite_parceria, servico, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, minutos_por_10mil, alvejante_por_10mil, botoes_quantidade').eq('ativo', true).order('ordem').order('nome'),
       db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
     ]);
     if (resProdutos.error) {

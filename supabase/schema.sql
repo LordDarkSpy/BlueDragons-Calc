@@ -443,6 +443,17 @@ alter table public.produtos add column if not exists taxa_parceria numeric(5, 2)
 -- Tempo da lavagem: minutos a cada 10.000 do valor bruto (vazio = a calculadora não mostra o tempo).
 alter table public.produtos add column if not exists minutos_por_10mil numeric(8, 2)
   check (minutos_por_10mil is null or minutos_por_10mil > 0);
+-- Matéria-prima da lavagem (farm): Alvejante a cada 10.000 do valor bruto (vazio = não usa). Arredonda para cima.
+alter table public.produtos add column if not exists alvejante_por_10mil numeric(10, 2)
+  check (alvejante_por_10mil is null or alvejante_por_10mil > 0);
+
+-- Alvejante de uma lavagem: valor ÷ 10.000 × o do serviço, arredondado para cima (nulo = o serviço não usa).
+create or replace function public._alvejante(p_valor numeric, p_por_10mil numeric)
+returns int
+language sql immutable
+as $$
+  select case when coalesce(p_por_10mil, 0) > 0 and coalesce(p_valor, 0) > 0 then ceil(p_valor / 10000 * p_por_10mil)::int end;
+$$;
 -- Preço de parceria liberado para o produto? Se não, cobra o preço de pista mesmo numa venda de parceria.
 alter table public.produtos add column if not exists permite_parceria boolean not null default true;
 -- Botões de quantidade na calculadora: cada valor N vira o par −N / +N (até 4 valores; vazio = sem botões, só digitar).
@@ -792,6 +803,7 @@ begin
     new.taxa_pista := null;
     new.taxa_parceria := null;
     new.minutos_por_10mil := null;
+    new.alvejante_por_10mil := null;
   end if;
 
   if jsonb_typeof(coalesce(new.craft, '[]'::jsonb)) <> 'array' then raise exception 'Craft inválido.'; end if;
@@ -1529,6 +1541,8 @@ begin
            round(case when p.servico then s.valor_organizacao
                       else q.quantidade * (case when p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end * v_pct, 2) as comissao,
            p.craft as craft_un,
+           -- serviço de lavagem: Alvejante gasto (entra no craft do item e no do relatório)
+           case when p.servico then public._alvejante(q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end), p.alvejante_por_10mil) end as alvejante,
            case when p.servico then q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end as valor_bruto,
            p.taxa_maquina, p.taxa_secagem,
            case when p.servico then (case when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) end as taxa_cliente,
@@ -1565,10 +1579,11 @@ begin
                                   valor_bruto, taxa_maquina, taxa_secagem, taxa_cliente, valor_maquina, valor_secagem, valor_cliente)
   select v_id, l.produto_id, l.nome, l.icone, l.quantidade, l.preco, l.subtotal, l.comissao,
          coalesce((select jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::bigint * l.quantidade))
-                   from jsonb_array_elements(coalesce(l.craft_un, '[]'::jsonb)) e), '[]'::jsonb),
+                   from jsonb_array_elements(coalesce(l.craft_un, '[]'::jsonb)) e), '[]'::jsonb)
+           || case when l.alvejante > 0 then jsonb_build_array(jsonb_build_object('material', 'Alvejante', 'quantidade', l.alvejante)) else '[]'::jsonb end,
          l.valor_bruto, l.taxa_maquina, l.taxa_secagem, l.taxa_cliente, l.valor_maquina, l.valor_secagem, l.valor_cliente
   from jsonb_to_recordset(v_linhas) as l (produto_id uuid, nome text, icone text, quantidade int, preco numeric,
-                                          subtotal numeric, comissao numeric, craft_un jsonb, valor_bruto numeric, taxa_maquina numeric,
+                                          subtotal numeric, comissao numeric, craft_un jsonb, alvejante int, valor_bruto numeric, taxa_maquina numeric,
                                           taxa_secagem numeric, taxa_cliente numeric, valor_maquina numeric, valor_secagem numeric,
                                           valor_cliente numeric)
   order by l.nome;
@@ -4048,6 +4063,8 @@ alter table public.lavagens add column if not exists discord_hash text;
 alter table public.lavagens add column if not exists discord_ok boolean not null default false;
 -- Lotes: valor ÷ máximo por máquina (gravado ao agendar/editar); máquinas: quantas a lavagem ocupa (ao iniciar).
 alter table public.lavagens add column if not exists lotes int;
+-- Alvejante (matéria-prima) que a lavagem gasta, pelo cadastro do serviço ao agendar/editar.
+alter table public.lavagens add column if not exists alvejante int;
 alter table public.lavagens add column if not exists maquinas int;
 
 -- Máquinas e máximo por máquina, para as páginas (as configurações só os admins leem).
@@ -4195,7 +4212,9 @@ begin
       'fields', jsonb_build_array(
         jsonb_build_object('name', '💵 Devolver ao cliente', 'value', '**' || public._formatar_valor(l.valor_cliente) || '**', 'inline', true),
         jsonb_build_object('name', '🏦 Depositar no painel', 'value', '**' || public._formatar_valor(l.valor_organizacao) || '**', 'inline', true),
-        jsonb_build_object('name', '⏱ Tempo', 'value', v_tempo, 'inline', true),
+        jsonb_build_object('name', '⏱ Tempo', 'value', v_tempo, 'inline', true))
+        || case when l.alvejante > 0 then jsonb_build_array(jsonb_build_object('name', '🧴 Alvejante', 'value', '**' || l.alvejante || '**', 'inline', true)) else '[]'::jsonb end
+        || jsonb_build_array(
         jsonb_build_object('name', '🧮 Conta', 'value', left(v_conta, 1024)))
         || case when l.observacao is not null then jsonb_build_array(jsonb_build_object('name', '📝 Observação', 'value', left(l.observacao, 1024))) else '[]'::jsonb end,
       'footer', jsonb_build_object('text', left('Agendada por ' || coalesce(l.criado_por_nome, '—')
@@ -4388,12 +4407,12 @@ begin
   if p_id is null then
     insert into public.lavagens (produto_id, produto_nome, nome, contato, id_cliente, valor, com_parceria, parceria_id, parceria_nome,
                                  observacao, taxa_lavagem, taxa_secagem, taxa_cliente, valor_lavagem, valor_secagem,
-                                 valor_organizacao, valor_cliente, minutos, lotes, posicao, venda_id, venda_numero, criado_por_id, criado_por_nome)
+                                 valor_organizacao, valor_cliente, minutos, lotes, alvejante, posicao, venda_id, venda_numero, criado_por_id, criado_por_nome)
     values (p.id, p.nome, v_nome, v_contato, v_id_cliente, v_valor, v_com, v_parceria.id, v_parceria.nome,
             nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), p.taxa_maquina, p.taxa_secagem, v_taxa,
             s.valor_maquina, s.valor_secagem, s.valor_organizacao, s.valor_cliente,
             case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end,
-            public._lavagem_lotes(v_valor),
+            public._lavagem_lotes(v_valor), public._alvejante(v_valor, p.alvejante_por_10mil),
             coalesce((select max(posicao) from public.lavagens), 0) + 1, v_venda.id, v_venda.numero,
             v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
     returning * into l;
@@ -4406,7 +4425,7 @@ begin
       valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem, valor_organizacao = s.valor_organizacao,
       valor_cliente = s.valor_cliente,
       minutos = case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end,
-      lotes = public._lavagem_lotes(v_valor),
+      lotes = public._lavagem_lotes(v_valor), alvejante = public._alvejante(v_valor, p.alvejante_por_10mil),
       atualizado_por = public._nome_logado(), atualizado_em = now(), discord_ok = false
     where id = p_id
     returning * into l;
