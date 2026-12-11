@@ -41,7 +41,7 @@
   let totalAtual = 0;
   let totalSucesso = 0;
   let totalConfirmacao = 0; // total mostrado na confirmação (com serviço: bruto − custos = dinheiro limpo)
-  const valoresServico = { total: 0, organizacao: 0, cliente: 0 }; // o que os botões "Copiar" da confirmação copiam
+  const valoresServico = { total: 0, organizacao: 0, cliente: 0, painel: 0 }; // o que os botões "Copiar" da confirmação copiam
   let printsAtivo = false; // canal dos prints configurado no painel
   let printArquivo = null; // print colado ou escolhido na confirmação (já reduzido)
   const quantidades = {};
@@ -309,8 +309,19 @@
     const liquido = arred(bruto - lavagem - secagem);
     const cliente = arred(bruto - arred(bruto * taxaCliente(produto) / 100));
     const minutos = Number(produto.minutos_por_10mil) > 0 ? bruto / 10000 * Number(produto.minutos_por_10mil) : null;
-    return { bruto, lavagem, secagem, liquido, organizacao: arred(liquido - cliente), cliente, minutos };
+    const organizacao = arred(liquido - cliente);
+    // Organização (taxa − custos) é a base da comissão; o resto vai para o painel.
+    const pct = pctComissao();
+    const comissao = pct == null ? null : arred(organizacao * pct);
+    return { bruto, lavagem, secagem, liquido, organizacao, cliente, minutos, comissao, painel: pct == null ? null : arred(organizacao - comissao) };
   }
+
+  // Percentual de comissão do vendedor (vem do perfil; null sem login).
+  function pctComissao() {
+    return perfilLogado && perfilLogado.percentual_comissao != null ? Number(perfilLogado.percentual_comissao) : null;
+  }
+  const pctTexto = () => `${String(Math.round(pctComissao() * 1000) / 10).replace('.', ',')}%`;
+  const textoPainel = (c) => (c.painel != null ? ` = comissão ${formatarValor(c.comissao)} + painel ${formatarValor(c.painel)}` : '');
 
   // Tempo da lavagem: "12 min 30 s", "1 h 05 min".
   function tempoTexto(minutos) {
@@ -336,19 +347,29 @@
     const c = contaServico(produto);
     if (confirmacao) {
       return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)} x${qtdTexto(quantidades[produto.id])}</span><span>${formatarValor(c.liquido)}</span>
-      <small>Bruto ${formatarValor(c.bruto)} − lavagem ${formatarValor(c.lavagem)}${c.secagem ? ` − secagem ${formatarValor(c.secagem)}` : ''} = ${formatarValor(c.liquido)} (organização ${formatarValor(c.organizacao)} + cliente ${formatarValor(c.cliente)})${tempoServico(c)}</small></li>`;
+      <small>Bruto ${formatarValor(c.bruto)} − lavagem ${formatarValor(c.lavagem)}${c.secagem ? ` − secagem ${formatarValor(c.secagem)}` : ''} = ${formatarValor(c.liquido)} (organização ${formatarValor(c.organizacao)}${textoPainel(c)}; cliente ${formatarValor(c.cliente)})${tempoServico(c)}</small></li>`;
     }
     return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)} x${qtdTexto(quantidades[produto.id])}</span><span>${formatarValor(c.organizacao)}</span>
-      <small>Bruto ${formatarValor(c.bruto)} · Lavagem ${formatarValor(c.lavagem)}${c.secagem ? ` · Secagem ${formatarValor(c.secagem)}` : ''} · Organização ${formatarValor(c.organizacao)} · <strong>Devolver ao cliente ${formatarValor(c.cliente)}</strong>${tempoServico(c)}</small></li>`;
+      <small>Bruto ${formatarValor(c.bruto)} · Lavagem ${formatarValor(c.lavagem)}${c.secagem ? ` · Secagem ${formatarValor(c.secagem)}` : ''} · Organização ${formatarValor(c.organizacao)}${c.painel != null ? ` (comissão ${formatarValor(c.comissao)} · painel ${formatarValor(c.painel)})` : ''} · <strong>Devolver ao cliente ${formatarValor(c.cliente)}</strong>${tempoServico(c)}</small></li>`;
   }
 
   // Mostra na confirmação a parte da organização e o valor do cliente (só com serviço na venda).
-  function mostrarValoresServico(organizacao, cliente) {
+  function mostrarValoresServico(organizacao, cliente, painel = totalPainel()) {
     valoresServico.organizacao = organizacao;
     valoresServico.cliente = cliente;
+    valoresServico.painel = painel;
+    $('confirmar-painel').hidden = painel == null;
+    $('confirmar-painel-dica').textContent = painel == null ? '' : `organização − comissão de ${pctTexto()}`;
+    if (painel != null) valorTotal($('confirmar-painel-valor'), painel);
     valorTotal($('confirmar-org-valor'), organizacao);
     valorTotal($('confirmar-cliente-valor'), cliente);
     document.querySelectorAll('[data-copiar]').forEach((b) => { b.textContent = '📋 Copiar'; });
+  }
+
+  // Quanto depositar no painel pelos serviços da venda (organização − comissão); null sem o percentual de comissão.
+  function totalPainel() {
+    if (pctComissao() == null) return null;
+    return selecionados().filter((p) => p.servico).reduce((soma, p) => soma + contaServico(p).painel, 0);
   }
 
   // Quanto devolver aos clientes dos serviços da venda (0 se não houver serviço).
@@ -372,6 +393,9 @@
     const cliente = totalCliente();
     $('total-cliente').hidden = !lista.some((p) => p.servico);
     valorTotal($('total-cliente-valor'), cliente);
+    const painel = totalPainel();
+    $('total-painel').hidden = !lista.some((p) => p.servico) || painel == null;
+    if (painel != null) valorTotal($('total-painel-valor'), painel);
     $('botao-fila-lavagem').hidden = !podeAgendarLavagem() || !lista.some((p) => p.servico);
   }
 
@@ -394,7 +418,7 @@
   }
 
   function abrirFilaLavagem(inicial) {
-    BD.formLavagem({ servicos: produtos.filter((p) => p.servico), parcerias, inicial });
+    BD.formLavagem({ servicos: produtos.filter((p) => p.servico), parcerias, inicial, pctComissao: pctComissao() });
   }
 
   $('botao-fila-lavagem').addEventListener('click', () => {
@@ -614,7 +638,7 @@
     els.sucessoDetalhe.textContent = `Venda #${data.numero} · ${comParceria ? 'Parceria — ' + parceriaNome : 'Pista'} · sua comissão ${formatarValor(data.comissao)}`
       + (data.pago_cliente != null ? ` · devolver ao cliente ${formatarValor(data.pago_cliente)}` : '');
     const org = valoresServico.organizacao;
-    mostrarValoresServico(org, data.pago_cliente != null ? Number(data.pago_cliente) : valoresServico.cliente);
+    mostrarValoresServico(org, data.pago_cliente != null ? Number(data.pago_cliente) : valoresServico.cliente, valoresServico.painel);
     valoresServico.total = totalSucesso;
     const print = printArquivo;
     // Venda com serviço: oferece agendar a lavagem já ligada à venda.
