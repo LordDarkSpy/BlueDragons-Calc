@@ -56,8 +56,10 @@
   }
 
   function acoes(l, i, fila) {
-    if (!pode('gerenciar_lavagens')) return '';
     const b = [];
+    // Concluída sem venda: registrar a venda (quem registra vendas).
+    if (l.status === 'concluida' && !l.venda_id && pode('registrar_venda')) b.push(botao('vender', l.id, '🧾 Registrar venda', 'botao-primario'));
+    if (!pode('gerenciar_lavagens')) return b.length ? `<div class="lavagem-acoes">${b.join('')}</div>` : '';
     if (l.status === 'fila') {
       b.push(botao('subir', l.id, '⬆️', 'botao', i === 0 ? ' disabled title="Já é a primeira"' : ' title="Subir na fila"'));
       b.push(botao('descer', l.id, '⬇️', 'botao', i === fila.length - 1 ? ' disabled title="Já é a última"' : ' title="Descer na fila"'));
@@ -192,7 +194,7 @@
 
   async function carregarCatalogo() {
     const [resServ, resParc] = await Promise.all([
-      db.from('produtos').select('id, nome, ativo, servico, permite_parceria, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, minutos_por_10mil')
+      db.from('produtos').select('id, nome, icone, ativo, servico, permite_parceria, preco_sem_parceria, preco_com_parceria, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, minutos_por_10mil')
         .eq('servico', true).order('ordem').order('nome'),
       db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
     ]);
@@ -239,8 +241,14 @@
       $('cancelar-lavagem-erro').hidden = true;
       return BD.abrirModal($('modal-cancelar-lavagem'), $('cancelar-lavagem-motivo'));
     }
+    if (b.dataset.acao === 'vender') return abrirVenda(l);
     const ok = await executar(b.dataset.acao, l.id);
-    if (ok && b.dataset.acao === 'concluir') BD.toast(`✅ Lavagem #${l.numero} concluída: devolver ${formatarValor(l.valor_cliente)} a ${l.nome}.`, 'ok');
+    if (ok && b.dataset.acao === 'concluir') {
+      // Concluiu: oferece registrar a venda, como na calculadora (se ainda não tem venda).
+      const atual = todas().find((x) => x.id === l.id) || l;
+      if (!atual.venda_id && pode('registrar_venda')) abrirVenda(atual);
+      else BD.toast(`✅ Lavagem #${l.numero} concluída: devolver ${formatarValor(l.valor_cliente)} a ${l.nome}.`, 'ok');
+    }
   });
 
   $('form-cancelar-lavagem').addEventListener('submit', async (e) => {
@@ -264,10 +272,6 @@
   $('modal-cancelar-lavagem').addEventListener('click', (e) => { if (e.target === e.currentTarget) BD.fecharModal(e.currentTarget); });
 
   $('lavagens-atualizar').addEventListener('click', carregar);
-  $('lavagens-agendar').addEventListener('click', async () => {
-    if (!servicos.length) await carregarCatalogo();
-    BD.formLavagem({ servicos, parcerias, inicial: {}, aoSalvar: carregar });
-  });
   document.querySelectorAll('input[name="historico"]').forEach((r) => r.addEventListener('change', carregar));
 
   // Recalcula os tempos a cada 15 s e busca a fila de novo a cada 30 s (com a aba visível).
@@ -276,6 +280,148 @@
     if (!document.hidden && !ocupado && document.querySelector('.modal-fundo:not([hidden])') === null) carregar();
   }, 30000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && perfil) carregar(); });
+
+  // ---------------------------------------------------------------- venda da lavagem concluída
+  // Mesma confirmação da calculadora: o serviço com a quantidade (valor ÷ preço bruto), o valor total (bruto − custos),
+  // o que depositar no painel e o que devolver ao cliente, com copiar, e o print opcional. O banco refaz a conta.
+
+  let printsAtivo = false;
+  let vendaLavagem = null; // lavagem da venda aberta no modal
+  let vendaPrint = null; // print colado ou escolhido (já reduzido)
+  const vendaValores = { organizacao: 0, cliente: 0 };
+  const modalVenda = $('modal-venda-lavagem');
+
+  function definirVendaPrint(arquivo) {
+    vendaPrint = arquivo;
+    const img = $('venda-print-img');
+    if (img.src) URL.revokeObjectURL(img.src);
+    img.removeAttribute('src');
+    if (arquivo) img.src = URL.createObjectURL(arquivo);
+    $('venda-print-previa').hidden = !arquivo;
+    $('venda-print-colar').hidden = !!arquivo;
+  }
+
+  async function receberVendaPrint(arquivo) {
+    try {
+      definirVendaPrint(await BD.prepararPrint(arquivo));
+      $('venda-print-status').hidden = true;
+    } catch (erro) {
+      $('venda-print-status').textContent = '⚠️ ' + BD.mensagemErro(erro);
+      $('venda-print-status').hidden = false;
+    }
+  }
+
+  function mostrarVendaValores(organizacao, cliente) {
+    vendaValores.organizacao = Number(organizacao || 0);
+    vendaValores.cliente = Number(cliente || 0);
+    $('venda-lavagem-org').textContent = formatarValor(vendaValores.organizacao);
+    $('venda-lavagem-devolver').textContent = formatarValor(vendaValores.cliente);
+    modalVenda.querySelectorAll('[data-copiar-venda]').forEach((b) => { b.textContent = '📋 Copiar'; });
+  }
+
+  function modoVendaRegistrada(registrada) {
+    modalVenda.classList.toggle('registrada', registrada);
+    $('venda-lavagem-icone').hidden = !registrada;
+    $('venda-lavagem-botoes').hidden = registrada;
+    $('venda-lavagem-sucesso').hidden = !registrada;
+    $('venda-print-area').hidden = registrada || !printsAtivo;
+  }
+
+  function abrirVenda(l) {
+    vendaLavagem = l;
+    const servico = servicos.find((s) => s.id === l.produto_id);
+    const preco = servico ? Number(l.com_parceria && servico.permite_parceria !== false ? servico.preco_com_parceria : servico.preco_sem_parceria) : 0;
+    const qtd = preco > 0 ? Math.round(Number(l.valor) / preco) : 0;
+    const limpo = Number(l.valor) - Number(l.valor_lavagem || 0) - Number(l.valor_secagem || 0);
+    const precisaParceria = l.com_parceria && !l.parceria_id;
+    $('venda-lavagem-titulo').textContent = `Registrar venda — lavagem #${l.numero}`;
+    $('venda-lavagem-texto').textContent = 'Lavagem concluída. Confira os dados e registre a venda.';
+    $('venda-lavagem-tipo').textContent = l.com_parceria ? '🤝 Parceria' : '🛣️ Pista';
+    $('venda-lavagem-cliente').textContent = l.com_parceria ? (l.parceria_nome || '— (escolha abaixo)') : `${l.nome} · ID ${l.id_cliente}`;
+    $('venda-lavagem-parceria-bloco').hidden = !precisaParceria;
+    $('venda-lavagem-parceria').innerHTML = '<option value="">Selecione o parceiro…</option>'
+      + parcerias.map((p) => `<option value="${esc(p.id)}">${esc(p.nome)}</option>`).join('');
+    $('venda-lavagem-parceria').classList.remove('invalido');
+    $('venda-lavagem-itens').innerHTML = `<li class="resumo-servico"><span>${servico ? BD.iconeProduto(servico, 'chip-img') : '🫧'} ${esc(l.produto_nome)}${qtd ? ` x${qtd.toLocaleString('pt-BR')}` : ''}</span><span>${formatarValor(limpo)}</span>
+      <small>Bruto ${formatarValor(l.valor)} − lavagem ${formatarValor(l.valor_lavagem)}${Number(l.valor_secagem) ? ` − secagem ${formatarValor(l.valor_secagem)}` : ''} = ${formatarValor(limpo)} (painel ${formatarValor(l.valor_organizacao)} + cliente ${formatarValor(l.valor_cliente)})</small></li>`;
+    $('venda-lavagem-total').textContent = formatarValor(limpo);
+    mostrarVendaValores(l.valor_organizacao, l.valor_cliente);
+    definirVendaPrint(null);
+    $('venda-print-status').hidden = true;
+    $('venda-lavagem-erro').hidden = true;
+    $('venda-lavagem-ok').disabled = false;
+    $('venda-lavagem-ok').textContent = '✅ Registrar venda';
+    modoVendaRegistrada(false);
+    BD.abrirModal(modalVenda, precisaParceria ? $('venda-lavagem-parceria') : $('venda-lavagem-ok'));
+  }
+
+  $('venda-lavagem-ok').addEventListener('click', async () => {
+    const botao = $('venda-lavagem-ok');
+    const l = vendaLavagem;
+    if (botao.disabled || !l) return;
+    const parceria = $('venda-lavagem-parceria').value || null;
+    if (l.com_parceria && !l.parceria_id && !parceria) {
+      $('venda-lavagem-parceria').classList.add('invalido');
+      $('venda-lavagem-parceria').focus();
+      $('venda-lavagem-erro').textContent = 'Selecione o parceiro (cliente da venda).';
+      $('venda-lavagem-erro').hidden = false;
+      return;
+    }
+    botao.disabled = true;
+    botao.textContent = '⏳ Registrando…';
+    const { data, error } = await db.rpc('registrar_venda_lavagem', { p_lavagem_id: l.id, p_parceria_id: parceria });
+    botao.disabled = false;
+    botao.textContent = '✅ Registrar venda';
+    if (error) {
+      $('venda-lavagem-erro').textContent = `Não foi possível registrar a venda: ${BD.mensagemErro(error)}`;
+      $('venda-lavagem-erro').hidden = false;
+      return;
+    }
+    // O banco refaz a conta com o cadastro atual: mostra os valores que ficaram na venda.
+    mostrarVendaValores(data.total, data.pago_cliente != null ? data.pago_cliente : vendaValores.cliente);
+    $('venda-lavagem-titulo').textContent = 'Venda registrada!';
+    $('venda-lavagem-texto').textContent = 'Venda salva e enviada para o Discord.';
+    $('venda-lavagem-detalhe').textContent = `Venda #${data.numero} · lavagem #${l.numero} · sua comissão ${formatarValor(data.comissao)}`
+      + (data.pago_cliente != null ? ` · devolver ao cliente ${formatarValor(data.pago_cliente)}` : '');
+    const print = vendaPrint;
+    modoVendaRegistrada(true);
+    $('venda-lavagem-fechar').focus();
+    if (print) BD.enviarPrint(data.id, print, $('venda-print-status'));
+    carregar();
+  });
+
+  modalVenda.querySelectorAll('[data-copiar-venda]').forEach((b) => b.addEventListener('click', () => {
+    const v = Math.round(vendaValores[b.dataset.copiarVenda] * 100) / 100;
+    BD.copiar(String(v)).then(() => { b.textContent = '✅ Copiado!'; });
+  }));
+  const fecharVenda = () => {
+    BD.fecharModal(modalVenda);
+    vendaLavagem = null;
+    definirVendaPrint(null);
+  };
+  $('venda-lavagem-depois').addEventListener('click', () => {
+    const l = vendaLavagem;
+    fecharVenda();
+    if (l) BD.toast(`Lavagem #${l.numero} concluída sem venda. Registre depois pelo histórico (🧾 Registrar venda).`, 'ok');
+  });
+  $('venda-lavagem-fechar').addEventListener('click', fecharVenda);
+  modalVenda.addEventListener('click', (e) => { if (e.target === modalVenda && modalVenda.classList.contains('registrada')) fecharVenda(); });
+  $('venda-lavagem-parceria').addEventListener('change', (e) => {
+    e.target.classList.remove('invalido');
+    $('venda-lavagem-erro').hidden = true;
+    $('venda-lavagem-cliente').textContent = e.target.value ? e.target.selectedOptions[0].textContent : '— (escolha abaixo)';
+  });
+  document.addEventListener('paste', (e) => {
+    if (modalVenda.hidden || $('venda-print-area').hidden) return;
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith('image/'));
+    if (!item) return;
+    e.preventDefault();
+    receberVendaPrint(item.getAsFile());
+  });
+  $('venda-print-colar').addEventListener('click', () => $('venda-print-arquivo').click());
+  $('venda-print-colar').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('venda-print-arquivo').click(); } });
+  $('venda-print-arquivo').addEventListener('change', (e) => { if (e.target.files[0]) receberVendaPrint(e.target.files[0]); e.target.value = ''; });
+  $('venda-print-remover').addEventListener('click', () => definirVendaPrint(null));
 
   // ---------------------------------------------------------------- login
 
@@ -323,7 +469,8 @@
     perfil = p;
     $('lavagens-login').hidden = true;
     $('lavagens-app').hidden = false;
-    $('lavagens-agendar').hidden = !pode('agendar_lavagem');
+    $('lavagens-agendar').hidden = !pode('agendar_lavagem') || !pode('ver_calculadora');
+    db.rpc('prints_ativo').then(({ data }) => { printsAtivo = !!data; });
     await carregarCatalogo();
     carregar();
     BD.novidades(p);

@@ -4359,6 +4359,57 @@ begin
 end;
 $$;
 
+-- Registra a venda de uma lavagem concluída (oferecida ao concluir, como na confirmação da calculadora), em nome de
+-- quem registra: o serviço vai com a quantidade = valor a lavar ÷ preço bruto (pista ou parceria) e a conta é a da
+-- registrar_venda. Na parceria, a parceria da lavagem (ou a escolhida agora, se a lavagem não tem). A lavagem fica ligada à venda.
+create or replace function public.registrar_venda_lavagem(p_lavagem_id uuid, p_parceria_id uuid default null)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  l public.lavagens;
+  p public.produtos;
+  v_parceria uuid;
+  v_preco numeric;
+  v_qtd bigint;
+  v_venda jsonb;
+begin
+  perform public._exigir_vendedor();
+  select * into l from public.lavagens where id = p_lavagem_id for update;
+  if l.id is null then raise exception 'Lavagem não encontrada.'; end if;
+  if l.status <> 'concluida' then raise exception 'A venda é registrada quando a lavagem é concluída.'; end if;
+  if l.venda_id is not null then raise exception 'Esta lavagem já tem a venda #% registrada.', l.venda_numero; end if;
+  select * into p from public.produtos where id = l.produto_id and servico and ativo;
+  if p.id is null then raise exception 'O serviço desta lavagem não está mais disponível no cadastro.'; end if;
+  if l.com_parceria then
+    v_parceria := coalesce(l.parceria_id, p_parceria_id);
+    if v_parceria is null then raise exception 'Selecione a parceria (cliente da venda).'; end if;
+  end if;
+  v_preco := case when l.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end;
+  if coalesce(v_preco, 0) <= 0 then raise exception 'O serviço está sem preço bruto no cadastro.'; end if;
+  v_qtd := round(l.valor / v_preco);
+  if v_qtd < 1 then raise exception 'Valor da lavagem pequeno demais para o preço do serviço.'; end if;
+
+  v_venda := public.registrar_venda(
+    jsonb_build_array(jsonb_build_object('produto_id', p.id, 'quantidade', v_qtd)),
+    v_parceria,
+    case when l.com_parceria then null else l.nome end,
+    left('Lavagem #' || l.numero || ' · ID ' || l.id_cliente || coalesce(' · ' || l.observacao, ''), 300));
+
+  update public.lavagens set venda_id = (v_venda->>'id')::uuid, venda_numero = (v_venda->>'numero')::bigint,
+    parceria_id = coalesce(parceria_id, v_parceria),
+    parceria_nome = coalesce(parceria_nome, (select nome from public.parcerias where id = v_parceria)),
+    atualizado_por = public._nome_logado(), atualizado_em = now(), discord_ok = false
+  where id = l.id;
+  perform public._lavagens_discord_tentar();
+  return v_venda || jsonb_build_object('quantidade', v_qtd);
+end;
+$$;
+
+revoke execute on function public.registrar_venda_lavagem(uuid, uuid) from public, anon;
+grant execute on function public.registrar_venda_lavagem(uuid, uuid) to authenticated;
+
 revoke execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid) from public, anon;
 revoke execute on function public.lavagem_acao(uuid, text, text) from public, anon;
 grant execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid) to authenticated;

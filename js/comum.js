@@ -301,6 +301,31 @@
           <p>Veja o passo a passo no README do repositório.</p>
         </section>`;
     },
+
+    // Print da venda: reduz (no máximo 1920 px de largura, JPEG) para enviar rápido e caber no limite de 5 MB.
+    async prepararPrint(arquivo) {
+      if (!arquivo || !/^image\/(png|jpeg|webp)$/.test(arquivo.type)) throw new Error('Use uma imagem PNG, JPG ou WEBP.');
+      const bitmap = await createImageBitmap(arquivo);
+      const escala = Math.min(1, 1920 / bitmap.width);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bitmap.width * escala);
+      canvas.height = Math.round(bitmap.height * escala);
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/jpeg', 0.85));
+      if (!blob || blob.size > 5 * 1024 * 1024) throw new Error('O print ficou grande demais (máximo 5 MB).');
+      return blob;
+    },
+
+    // Depois de registrar: envia o print ao Storage e publica no canal (a venda já está gravada, mesmo se falhar).
+    async enviarPrint(vendaId, arquivo, status) {
+      status.textContent = '📤 Enviando o print para o Discord…';
+      status.hidden = false;
+      const caminho = `${vendaId}.jpg`;
+      const envio = await BD.db.storage.from('prints').upload(caminho, arquivo, { contentType: 'image/jpeg', upsert: false });
+      const { error } = envio.error ? envio : await BD.db.rpc('enviar_print_venda', { p_venda_id: vendaId, p_caminho: caminho });
+      status.textContent = error ? `⚠️ A venda foi registrada, mas o print não foi enviado: ${BD.mensagemErro(error)}` : '✅ Print publicado no Discord.';
+    },
   };
 
   window.BD = BD;

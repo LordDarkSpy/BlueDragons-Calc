@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Lavagens — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=35">
+<link rel="stylesheet" href="css/style.css?v=36">
 </head>
 <body>
 
@@ -50,9 +50,9 @@
         <span id="lavagens-atualizado" class="usuario-admin"></span>
         <span class="espaco"></span>
         <button id="lavagens-atualizar" type="button" class="botao">🔄 Atualizar</button>
-        <button id="lavagens-agendar" type="button" class="botao-primario" hidden>➕ Agendar lavagem</button>
+        <a id="lavagens-agendar" class="botao-primario" href="./" hidden>🧮 Agendar pela calculadora</a>
       </div>
-      <p class="dica">A previsão considera uma lavagem por vez, na ordem da fila, com o tempo do cadastro do serviço (minutos a cada 10.000).</p>
+      <p class="dica">Para agendar, monte o serviço na calculadora e use <strong>🫧 Adicionar à fila de lavagem</strong>. Uma lavagem por vez: inicie, conclua e registre a venda. A previsão usa o tempo do cadastro do serviço (minutos a cada 10.000).</p>
     </section>
 
     <section class="cartao">
@@ -95,10 +95,56 @@
   </form>
 </div>
 
+<!-- Registrar a venda da lavagem concluída (como a confirmação da calculadora) -->
+<div id="modal-venda-lavagem" class="modal-fundo modal-venda" hidden>
+  <div class="modal modal-largo cartao" role="dialog" aria-modal="true" aria-labelledby="venda-lavagem-titulo">
+    <div id="venda-lavagem-icone" class="sucesso-icone" aria-hidden="true" hidden>✓</div>
+    <h2 id="venda-lavagem-titulo">Registrar venda</h2>
+    <p id="venda-lavagem-texto" class="modal-texto">Lavagem concluída. Confira os dados e registre a venda.</p>
+    <dl class="confirmar-dados">
+      <div><dt>Tipo</dt><dd id="venda-lavagem-tipo">—</dd></div>
+      <div><dt>Cliente</dt><dd id="venda-lavagem-cliente">—</dd></div>
+    </dl>
+    <div id="venda-lavagem-parceria-bloco" hidden>
+      <label class="rotulo" for="venda-lavagem-parceria">Parceria (cliente da venda) <span class="obrigatorio">*</span></label>
+      <select id="venda-lavagem-parceria"></select>
+    </div>
+    <ul id="venda-lavagem-itens" class="resumo-lista"></ul>
+    <div class="resumo-total"><span>Valor total (bruto − custos)</span><strong id="venda-lavagem-total">R$ 0</strong></div>
+    <div class="confirmar-servico">
+      <div class="resumo-copiar"><span>🏦 Depositar no painel <small class="dica">(organização; a comissão é paga no fechamento da semana)</small></span><strong id="venda-lavagem-org">R$ 0</strong>
+        <button type="button" class="botao botao-pequeno" data-copiar-venda="organizacao">📋 Copiar</button></div>
+      <div class="resumo-copiar resumo-copiar-cliente"><span>💵 Devolver ao cliente</span><strong id="venda-lavagem-devolver">R$ 0</strong>
+        <button type="button" class="botao botao-pequeno" data-copiar-venda="cliente">📋 Copiar</button></div>
+    </div>
+    <div id="venda-print-area" class="print-area" hidden>
+      <span class="rotulo">📸 Print da venda <span class="opcional">(opcional — publicado no canal do Discord)</span></span>
+      <div id="venda-print-colar" class="print-colar" tabindex="0" role="button" aria-label="Colar ou escolher o print da venda">
+        Cole o print aqui (<kbd>Ctrl</kbd>+<kbd>V</kbd>) ou <u>clique para escolher um arquivo</u>
+      </div>
+      <input id="venda-print-arquivo" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+      <div id="venda-print-previa" class="print-previa" hidden>
+        <img id="venda-print-img" alt="Print da venda">
+        <button type="button" id="venda-print-remover" class="botao-perigo botao-pequeno">Remover print</button>
+      </div>
+    </div>
+    <p id="venda-print-status" class="dica" hidden></p>
+    <p id="venda-lavagem-erro" class="status erro" hidden></p>
+    <div id="venda-lavagem-botoes">
+      <button id="venda-lavagem-ok" type="button" class="botao-primario botao-bloco">✅ Registrar venda</button>
+      <button id="venda-lavagem-depois" type="button" class="botao-secundario botao-bloco">Agora não (dá para registrar depois, pelo histórico)</button>
+    </div>
+    <div id="venda-lavagem-sucesso" hidden>
+      <p id="venda-lavagem-detalhe" class="sucesso-detalhe"></p>
+      <button id="venda-lavagem-fechar" type="button" class="botao-primario botao-bloco">Fechar</button>
+    </div>
+  </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
-<script src="js/comum.js?v=10"></script>
+<script src="js/comum.js?v=11"></script>
 <script src="js/lavagem-form.js?v=2"></script>
-<script src="js/lavagens.js?v=2"></script>
+<script src="js/lavagens.js?v=3"></script>
 </body>
 </html>
