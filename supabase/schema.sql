@@ -356,6 +356,11 @@ alter table public.configuracoes add column if not exists lavagem_max_maquina nu
 alter table public.configuracoes add column if not exists fabricacao_impressoras int not null default 1 check (fabricacao_impressoras between 1 and 50);
 alter table public.configuracoes add column if not exists fabricacao_max_impressora int not null default 5 check (fabricacao_max_impressora between 1 and 10000);
 alter table public.configuracoes add column if not exists fabricacao_segundos int not null default 5 check (fabricacao_segundos between 1 and 86400);
+-- Produto fabricado nas impressoras (a mochila): os materiais de cada unidade são o craft do cadastro dele.
+alter table public.configuracoes add column if not exists fabricacao_produto_id uuid references public.produtos (id) on delete set null;
+update public.configuracoes set fabricacao_produto_id = (
+    select id from public.produtos where lower(btrim(nome)) like 'mochila%' order by ativo desc, lower(btrim(nome)) = 'mochila' desc, ordem limit 1)
+  where id = 1 and fabricacao_produto_id is null;
 alter table public.configuracoes add column if not exists relatorio_dia int not null default 1 check (relatorio_dia between 1 and 7); -- 1 = segunda
 alter table public.configuracoes add column if not exists relatorio_hora time not null default '09:00';
 alter table public.configuracoes add column if not exists relatorio_ultima_semana date;
@@ -461,6 +466,17 @@ as $$
 $$;
 -- Preço de parceria liberado para o produto? Se não, cobra o preço de pista mesmo numa venda de parceria.
 alter table public.produtos add column if not exists permite_parceria boolean not null default true;
+-- Vai para a fila de fabricação: não é vendido direto. Entra na fila pela calculadora (serviço → fila de lavagem;
+-- os outros → fila das impressoras) e a venda é registrada ao concluir. Serviço sempre vai para a fila.
+-- Não se vende produto de fila junto com os outros. Migração (uma vez só): serviços e o produto fabricado da Gestão.
+do $$
+begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'produtos' and column_name = 'vai_fila') then
+    alter table public.produtos add column vai_fila boolean not null default false;
+    update public.produtos set vai_fila = true
+     where servico or id = (select fabricacao_produto_id from public.configuracoes where id = 1);
+  end if;
+end $$;
 -- Botões de quantidade na calculadora: cada valor N vira o par −N / +N (até 4 valores; vazio = sem botões, só digitar).
 alter table public.produtos add column if not exists botoes_quantidade int[] not null default '{1,5,10}';
 alter table public.produtos drop constraint if exists produtos_botoes_quantidade_check;
@@ -785,6 +801,7 @@ begin
   -- Serviço: os preços pista/parceria são os valores brutos por unidade; percentuais obrigatórios (craft opcional).
   -- Os outros produtos não guardam percentuais.
   new.servico := public._categoria_servico(new.categoria);
+  if new.servico then new.vai_fila := true; end if;
   new.valor_bruto := null;
   -- Sem preço de parceria liberado: o preço de parceria fica zerado (cobra o de pista).
   if not new.permite_parceria then new.preco_com_parceria := 0; end if;
@@ -1001,8 +1018,8 @@ as $$
 begin
   -- Pelo site (usuário logado): fora a gestão (permissões, cargos de acesso, nome, moeda, comissão e agendamento do relatório), tudo é do DEV. (Jobs do banco não têm usuário.)
   if auth.uid() is not null and not public._e_dev()
-     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'atualizado_em'])
-       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'atualizado_em']) then
+     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'atualizado_em'])
+       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'atualizado_em']) then
     raise exception 'Só o DEV pode alterar as configurações do Discord e do site.';
   end if;
   -- Gestão (líder): permissões, cargos que acessam o painel, nome da organização, moeda, comissão e agendamento do relatório.
@@ -1014,7 +1031,8 @@ begin
        or new.lavagem_maquinas is distinct from old.lavagem_maquinas or new.lavagem_max_maquina is distinct from old.lavagem_max_maquina
        or new.fabricacao_impressoras is distinct from old.fabricacao_impressoras
        or new.fabricacao_max_impressora is distinct from old.fabricacao_max_impressora
-       or new.fabricacao_segundos is distinct from old.fabricacao_segundos)
+       or new.fabricacao_segundos is distinct from old.fabricacao_segundos
+       or new.fabricacao_produto_id is distinct from old.fabricacao_produto_id)
      and not public._e_lider() then
     raise exception 'Só o líder pode alterar a gestão de acessos e permissões.';
   end if;
@@ -1527,12 +1545,13 @@ begin
     raise exception 'A quantidade máxima por item é 999.999.999.';
   end if;
 
-  -- Serviço de lavagem: entra na fila pela calculadora e a venda é registrada ao concluir a lavagem
-  -- (registrar_venda_lavagem liga a marca bd.venda_lavagem só durante a própria chamada).
+  -- Produtos de fila (serviço de lavagem e os marcados "vai para a fila"): entram na fila pela calculadora e a venda é
+  -- registrada ao concluir (registrar_venda_lavagem / registrar_venda_fabricacao ligam a marca bd.venda_lavagem só
+  -- durante a própria chamada).
   if coalesce(current_setting('bd.venda_lavagem', true), '') <> 'on' and exists (
     select 1 from jsonb_to_recordset(p_itens) as i (produto_id uuid, quantidade bigint)
-    join public.produtos p on p.id = i.produto_id where p.servico and i.quantidade > 0) then
-    raise exception 'Serviço de lavagem: agende pela calculadora (Adicionar à fila de lavagem). A venda é registrada ao concluir a lavagem.';
+    join public.produtos p on p.id = i.produto_id where (p.servico or p.vai_fila) and i.quantidade > 0) then
+    raise exception 'Este produto vai para a fila de fabricação: use Adicionar à fila de fabricação na calculadora. A venda é registrada ao concluir.';
   end if;
 
   -- Serviço: quantidade × preço bruto (pista ou parceria); a conta (máquina, organização, cliente) é feita sobre o bruto total.
@@ -4609,7 +4628,8 @@ grant execute on function public.lavagem_acao(uuid, text, text) to authenticated
 -- Fila de fabricação de mochilas (página Fabricação, aba Mochilas)
 -- -----------------------------------------------------------------------------
 -- Cada pedido de mochilas entra numa fila com a quantidade (e, opcionalmente, para quem e uma observação). Cada mochila
--- gasta 10 Fio, 10 Tecido e 2 Filamento (gravados no pedido). As impressoras 3D (aba Gestão) fazem até o máximo por vez,
+-- gasta o craft do produto (o total fica gravado no pedido). Os pedidos vêm da calculadora (produtos marcados "vai para a
+-- fila"), com pista ou parceria e o cliente; a venda é registrada ao concluir. As impressoras 3D (aba Gestão) fazem até o máximo por vez,
 -- numa rodada (5 s por padrão); acima do máximo o pedido vira lotes, um por impressora livre, rodando em paralelo.
 -- Etapas: na fila → fabricando → concluída; ou cancelada, com o motivo.
 -- Permissões: ver_lavagens (página Fabricação), agendar_mochila e gerenciar_mochilas.
@@ -4656,20 +4676,27 @@ drop policy if exists mochilas_leitura on public.mochilas;
 create policy mochilas_leitura on public.mochilas for select to authenticated
   using (public.tem_permissao('ver_lavagens'));
 
--- Materiais de uma mochila (por unidade).
-create or replace function public._mochila_materiais_un()
-returns jsonb
-language sql immutable
-as $$ select '[{"material": "Fio", "quantidade": 10}, {"material": "Tecido", "quantidade": 10}, {"material": "Filamento", "quantidade": 2}]'::jsonb; $$;
+-- Produto fabricado e nome dele no pedido.
+alter table public.mochilas add column if not exists produto_id uuid references public.produtos (id) on delete set null;
+alter table public.mochilas add column if not exists produto_nome text;
+-- Venda: pista ou parceria (como na calculadora), o cliente (nome; na parceria, o parceiro) e a venda registrada ao concluir.
+alter table public.mochilas add column if not exists com_parceria boolean not null default false;
+alter table public.mochilas add column if not exists parceria_id uuid references public.parcerias (id) on delete set null;
+alter table public.mochilas add column if not exists parceria_nome text;
+alter table public.mochilas add column if not exists venda_id uuid references public.vendas (id) on delete set null;
+alter table public.mochilas add column if not exists venda_numero bigint;
 
--- Impressoras, máximo por impressora, segundos por rodada e materiais por mochila, para as páginas.
+drop function if exists public._mochila_materiais_un();
+
+
+-- Impressoras, máximo por impressora e segundos por rodada, para as páginas.
 create or replace function public.fabricacao_config()
 returns jsonb
 language sql stable security definer
 set search_path = public
 as $$
   select jsonb_build_object('impressoras', coalesce(c.fabricacao_impressoras, 1), 'maximo', coalesce(c.fabricacao_max_impressora, 5),
-                            'segundos', coalesce(c.fabricacao_segundos, 5), 'materiais', public._mochila_materiais_un())
+                            'segundos', coalesce(c.fabricacao_segundos, 5))
   from (select 1) x left join public.configuracoes c on c.id = 1;
 $$;
 revoke execute on function public.fabricacao_config() from public, anon;
@@ -4686,8 +4713,19 @@ as $$
                    where status = 'fabricando' and id is distinct from p_exceto), 0)::int;
 $$;
 
--- Agenda (p_id nulo, permissão agendar_mochila) ou edita (permissão gerenciar_mochilas) um pedido de mochilas.
-create or replace function public.salvar_mochila(p_id uuid, p_quantidade int, p_nome text default null, p_observacao text default null)
+-- Agenda (p_id nulo, pela calculadora, permissão agendar_mochila) ou edita (permissão gerenciar_mochilas) um pedido de
+-- fabricação: o produto (marcado "vai para a fila", não serviço), a quantidade, pista ou parceria e o cliente.
+-- Na edição, produto e tipo nulos ficam como estão. Os materiais são o craft do produto × a quantidade.
+drop function if exists public.salvar_mochila(uuid, int, text, text);
+create or replace function public.salvar_mochila(
+  p_id uuid,
+  p_produto_id uuid,
+  p_quantidade int,
+  p_com_parceria boolean default null,
+  p_parceria_id uuid default null,
+  p_nome text default null,
+  p_observacao text default null
+)
 returns jsonb
 language plpgsql volatile security definer
 set search_path = public
@@ -4700,31 +4738,52 @@ declare
   v_obs text := nullif(left(btrim(coalesce(p_observacao, '')), 300), '');
   v_mat jsonb;
   v_vendedor public.vendedores;
+  v_produto public.produtos;
+  v_com boolean;
+  v_parceria public.parcerias;
 begin
   v_vendedor := public._exigir_vendedor();
   if p_id is null then
-    if not public.tem_permissao('agendar_mochila') then raise exception 'Seu perfil não agenda a fabricação de mochilas.'; end if;
+    if not public.tem_permissao('agendar_mochila') then raise exception 'Seu perfil não agenda a fabricação.'; end if;
   else
-    if not public.tem_permissao('gerenciar_mochilas') then raise exception 'Seu perfil não edita a fila de mochilas.'; end if;
+    if not public.tem_permissao('gerenciar_mochilas') then raise exception 'Seu perfil não edita a fila de fabricação.'; end if;
     select * into m from public.mochilas where id = p_id for update;
     if m.id is null then raise exception 'Pedido não encontrado.'; end if;
     if m.status <> 'fila' then raise exception 'Só um pedido na fila pode ser editado.'; end if;
   end if;
-  if p_quantidade is null or p_quantidade < 1 or p_quantidade > 100000 then
-    raise exception 'Informe a quantidade de mochilas (1 a 100.000).';
+
+  select * into v_produto from public.produtos where id = coalesce(p_produto_id, m.produto_id);
+  if v_produto.id is null or v_produto.servico or not v_produto.vai_fila
+     or (not v_produto.ativo and v_produto.id is distinct from m.produto_id) then
+    raise exception 'Escolha um produto que vai para a fila de fabricação.';
   end if;
-  select coalesce(jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::int * p_quantidade)), '[]')
-    into v_mat from jsonb_array_elements(public._mochila_materiais_un()) e;
+  if p_quantidade is null or p_quantidade < 1 or p_quantidade > 100000 then
+    raise exception 'Informe a quantidade (1 a 100.000).';
+  end if;
+
+  v_com := coalesce(p_com_parceria, m.com_parceria, false);
+  if v_com then
+    select * into v_parceria from public.parcerias where id = coalesce(p_parceria_id, m.parceria_id) and (ativo or id = m.parceria_id);
+    if v_parceria.id is null then raise exception 'Selecione o parceiro (cliente da venda).'; end if;
+    v_nome := v_parceria.nome;
+  end if;
+
+  select coalesce(jsonb_agg(jsonb_build_object('material', e->>'material', 'quantidade', (e->>'quantidade')::numeric * p_quantidade)), '[]')
+    into v_mat from jsonb_array_elements(coalesce(v_produto.craft, '[]'::jsonb)) e;
 
   if p_id is null then
-    insert into public.mochilas (quantidade, nome, observacao, materiais, lotes, segundos, posicao, criado_por_id, criado_por_nome)
-    values (p_quantidade, v_nome, v_obs, v_mat, ceil(p_quantidade::numeric / v_max)::int, v_seg,
+    insert into public.mochilas (produto_id, produto_nome, quantidade, nome, observacao, materiais, lotes, segundos, posicao,
+                                 com_parceria, parceria_id, parceria_nome, criado_por_id, criado_por_nome)
+    values (v_produto.id, v_produto.nome, p_quantidade, v_nome, v_obs, v_mat, ceil(p_quantidade::numeric / v_max)::int, v_seg,
             coalesce((select max(posicao) from public.mochilas), 0) + 1,
+            v_com, v_parceria.id, v_parceria.nome,
             v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
     returning * into m;
   else
-    update public.mochilas set quantidade = p_quantidade, nome = v_nome, observacao = v_obs, materiais = v_mat,
+    update public.mochilas set produto_id = v_produto.id, produto_nome = v_produto.nome,
+      quantidade = p_quantidade, nome = v_nome, observacao = v_obs, materiais = v_mat,
       lotes = ceil(p_quantidade::numeric / v_max)::int, segundos = v_seg,
+      com_parceria = v_com, parceria_id = v_parceria.id, parceria_nome = v_parceria.nome,
       atualizado_por = public._nome_logado(), atualizado_em = now()
     where id = m.id returning * into m;
   end if;
@@ -4764,6 +4823,7 @@ begin
     if m.status = 'fabricando' then
       update public.mochilas set status = 'fila', iniciada_em = null, impressoras = null where id = m.id;
     elsif m.status = 'concluida' then
+      if m.venda_id is not null then raise exception 'Este pedido já tem a venda #% registrada: não dá para desfazer a conclusão.', m.venda_numero; end if;
       v_livres := public._mochila_impressoras_livres(m.id);
       if v_livres < 1 then
         raise exception 'Todas as impressoras estão ocupadas. Conclua um pedido antes de desfazer esta conclusão.';
@@ -4799,10 +4859,51 @@ begin
 end;
 $$;
 
-revoke execute on function public.salvar_mochila(uuid, int, text, text) from public, anon;
+-- Registra a venda de um pedido de fabricação concluído (oferecida ao concluir, como na lavagem), em nome de quem
+-- registra, pelo registrar_venda (preços, comissão e craft atuais). Na parceria, a do pedido (ou a escolhida agora).
+create or replace function public.registrar_venda_fabricacao(p_id uuid, p_parceria_id uuid default null)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  m public.mochilas;
+  v_parceria uuid;
+  v_venda jsonb;
+begin
+  perform public._exigir_vendedor();
+  select * into m from public.mochilas where id = p_id for update;
+  if m.id is null then raise exception 'Pedido não encontrado.'; end if;
+  if m.status <> 'concluida' then raise exception 'A venda é registrada quando a fabricação é concluída.'; end if;
+  if m.venda_id is not null then raise exception 'Este pedido já tem a venda #% registrada.', m.venda_numero; end if;
+  if m.com_parceria then
+    v_parceria := coalesce(m.parceria_id, p_parceria_id);
+    if v_parceria is null then raise exception 'Selecione a parceria (cliente da venda).'; end if;
+  end if;
+
+  perform set_config('bd.venda_lavagem', 'on', true);
+  v_venda := public.registrar_venda(
+    jsonb_build_array(jsonb_build_object('produto_id', m.produto_id, 'quantidade', m.quantidade)),
+    v_parceria,
+    case when m.com_parceria then null else m.nome end,
+    left('Fabricação #' || m.numero || coalesce(' · ' || m.observacao, ''), 300));
+  perform set_config('bd.venda_lavagem', 'off', true);
+
+  update public.mochilas set venda_id = (v_venda->>'id')::uuid, venda_numero = (v_venda->>'numero')::bigint,
+    parceria_id = coalesce(parceria_id, v_parceria),
+    parceria_nome = coalesce(parceria_nome, (select nome from public.parcerias where id = v_parceria)),
+    atualizado_por = public._nome_logado(), atualizado_em = now()
+  where id = m.id;
+  return v_venda;
+end;
+$$;
+
+revoke execute on function public.salvar_mochila(uuid, uuid, int, boolean, uuid, text, text) from public, anon;
 revoke execute on function public.mochila_acao(uuid, text, text) from public, anon;
-grant execute on function public.salvar_mochila(uuid, int, text, text) to authenticated;
+revoke execute on function public.registrar_venda_fabricacao(uuid, uuid) from public, anon;
+grant execute on function public.salvar_mochila(uuid, uuid, int, boolean, uuid, text, text) to authenticated;
 grant execute on function public.mochila_acao(uuid, text, text) to authenticated;
+grant execute on function public.registrar_venda_fabricacao(uuid, uuid) to authenticated;
 
 -- -----------------------------------------------------------------------------
 -- Agendamentos

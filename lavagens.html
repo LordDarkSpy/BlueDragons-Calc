@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Fabricação — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=42">
+<link rel="stylesheet" href="css/style.css?v=43">
 </head>
 <body>
 
@@ -103,14 +103,14 @@
           <span id="mochilas-atualizado" class="usuario-admin"></span>
           <span class="espaco"></span>
           <button id="mochilas-atualizar" type="button" class="botao">🔄 Atualizar</button>
-          <button id="mochilas-novo" type="button" class="botao-primario" hidden>🎒 Adicionar à fila</button>
+          <a id="mochilas-novo" class="botao-primario" href="./" hidden>🧮 Agendar pela calculadora</a>
         </div>
         <p id="mochilas-regra" class="dica"></p>
       </section>
 
       <nav class="abas" role="tablist" aria-label="Fila ou histórico de mochilas">
         <button type="button" role="tab" data-aba-mochilas="fila" aria-selected="true">🎒 Fila</button>
-        <button type="button" role="tab" data-aba-mochilas="historico" aria-selected="false">📜 Histórico</button>
+        <button type="button" role="tab" data-aba-mochilas="historico" aria-selected="false">📜 Histórico <span id="aba-mochilas-pendentes" class="aba-pendentes" hidden></span></button>
       </nav>
 
       <div id="aba-mochilas-fila" class="painel">
@@ -155,19 +155,21 @@
   </form>
 </div>
 
-<!-- Adicionar / editar pedido de mochilas -->
+<!-- Editar pedido de fabricação (os novos vêm da calculadora) -->
 <div id="modal-mochila" class="modal-fundo" hidden>
   <form id="form-mochila" class="modal cartao" role="dialog" aria-modal="true" aria-labelledby="mochila-titulo" novalidate>
-    <h2 id="mochila-titulo">🎒 Fabricar mochilas</h2>
-    <label class="rotulo" for="mochila-quantidade">Quantidade de mochilas <span class="obrigatorio">*</span></label>
+    <h2 id="mochila-titulo">✏️ Editar pedido</h2>
+    <label class="rotulo" for="mochila-quantidade">Quantidade <span class="obrigatorio">*</span></label>
     <input id="mochila-quantidade" type="number" min="1" max="100000" step="1" inputmode="numeric" required>
-    <label class="rotulo" for="mochila-nome">Para quem <span class="opcional">(opcional)</span></label>
-    <input id="mochila-nome" type="text" maxlength="60" autocomplete="off" placeholder="Ex.: estoque, nome do cliente">
+    <div id="mochila-nome-bloco">
+      <label class="rotulo" for="mochila-nome">Cliente <span class="opcional">(opcional)</span></label>
+      <input id="mochila-nome" type="text" maxlength="60" autocomplete="off">
+    </div>
     <label class="rotulo" for="mochila-observacao">Observação <span class="opcional">(opcional)</span></label>
     <textarea id="mochila-observacao" maxlength="300" rows="2"></textarea>
     <ul id="mochila-previa" class="lavagem-valores"></ul>
     <p id="mochila-erro" class="status erro" hidden></p>
-    <button id="mochila-salvar" type="submit" class="botao-primario botao-bloco">🎒 Adicionar à fila</button>
+    <button id="mochila-salvar" type="submit" class="botao-primario botao-bloco">💾 Salvar</button>
     <button id="mochila-voltar" type="button" class="botao-secundario botao-bloco">Voltar</button>
   </form>
 </div>
@@ -183,6 +185,34 @@
     <button type="submit" class="botao-perigo botao-bloco">Cancelar fabricação</button>
     <button id="cancelar-mochila-voltar" type="button" class="botao-secundario botao-bloco">Voltar</button>
   </form>
+</div>
+
+<!-- Registrar a venda do pedido de fabricação concluído -->
+<div id="modal-venda-mochila" class="modal-fundo modal-venda" hidden>
+  <div class="modal modal-largo cartao" role="dialog" aria-modal="true" aria-labelledby="venda-mochila-titulo">
+    <div id="venda-mochila-icone" class="sucesso-icone" aria-hidden="true" hidden>✓</div>
+    <h2 id="venda-mochila-titulo">Registrar venda</h2>
+    <p class="modal-texto">Fabricação concluída. Confira os dados e registre a venda (preços atuais do cadastro).</p>
+    <dl class="confirmar-dados">
+      <div><dt>Tipo</dt><dd id="venda-mochila-tipo">—</dd></div>
+      <div><dt>Cliente</dt><dd id="venda-mochila-cliente">—</dd></div>
+    </dl>
+    <div id="venda-mochila-parceria-bloco" hidden>
+      <label class="rotulo" for="venda-mochila-parceria">Parceria (cliente da venda) <span class="obrigatorio">*</span></label>
+      <select id="venda-mochila-parceria"></select>
+    </div>
+    <ul id="venda-mochila-itens" class="resumo-lista"></ul>
+    <div class="resumo-total"><span>Total</span><strong id="venda-mochila-total">R$ 0</strong></div>
+    <p id="venda-mochila-erro" class="status erro" hidden></p>
+    <div id="venda-mochila-botoes">
+      <button id="venda-mochila-ok" type="button" class="botao-primario botao-bloco">✅ Registrar venda</button>
+      <button id="venda-mochila-depois" type="button" class="botao-secundario botao-bloco">Agora não (dá para registrar depois, pelo histórico)</button>
+    </div>
+    <div id="venda-mochila-sucesso" hidden>
+      <p id="venda-mochila-detalhe" class="sucesso-detalhe"></p>
+      <button id="venda-mochila-fechar" type="button" class="botao-primario botao-bloco">Fechar</button>
+    </div>
+  </div>
 </div>
 
 <!-- Registrar a venda da lavagem concluída (como a confirmação da calculadora) -->
@@ -235,7 +265,7 @@
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=11"></script>
 <script src="js/lavagem-form.js?v=6"></script>
-<script src="js/mochilas.js?v=1"></script>
+<script src="js/mochilas.js?v=3"></script>
 <script src="js/lavagens.js?v=9"></script>
 </body>
 </html>

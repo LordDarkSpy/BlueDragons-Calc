@@ -472,6 +472,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .servico-conta .conta-tempo { color: var(--texto-suave); font-size: 0.8rem !important; flex-wrap: wrap !important; }
 .servico-conta .conta-tempo span:nth-child(2) { white-space: normal !important; text-align: right; }
 .aviso-lavagem { margin: 6px 0 0; text-align: center; }
+.aviso-lavagem.aviso-erro { color: var(--vermelho); font-weight: 600; }
 
 .status {
   margin: 10px 0 0;

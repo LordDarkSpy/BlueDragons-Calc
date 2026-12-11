@@ -1,13 +1,16 @@
-// Fabricação de mochilas (página Fabricação, aba 🎒 Mochilas): fila de pedidos nas impressoras 3D.
-// Cada mochila gasta os materiais do banco (10 Fio, 10 Tecido, 2 Filamento); cada impressora faz até o máximo por vez,
-// numa rodada (segundos da Gestão). Pedido acima do máximo vira lotes, um por impressora livre, em paralelo.
+// Fabricação nas impressoras 3D (página Fabricação, aba 🎒 Mochilas): fila dos produtos marcados "vai para a fila"
+// (não serviços), agendados pela calculadora com pista ou parceria e o cliente. Cada unidade gasta o craft do produto;
+// cada impressora faz até o máximo por vez, numa rodada (segundos da Gestão). Pedido acima do máximo vira lotes, um por
+// impressora livre, em paralelo. Ao concluir, registra-se a venda (como na lavagem).
 (function () {
   const { db, esc } = BD;
   const $ = (id) => document.getElementById(id);
   if (!db) return;
 
   let perfil = null;
-  let cfg = { impressoras: 1, maximo: 5, segundos: 5, materiais: [] };
+  let cfg = { impressoras: 1, maximo: 5, segundos: 5 };
+  let produtos = []; // preços atuais (estimativa da venda)
+  let parcerias = [];
   let ativas = [];
   let historico = [];
   let ocupado = false;
@@ -33,7 +36,14 @@
     const i = Math.max(1, Math.min(Number(impressoras) || 1, l));
     return (Number(segundos) || 0) * Math.ceil(l / i);
   }
-  const materiaisDe = (qtd) => cfg.materiais.map((m) => ({ material: m.material, quantidade: Number(m.quantidade) * qtd }));
+  // Materiais de outro total: os do pedido divididos pela quantidade dele (o craft por unidade) × a nova quantidade.
+  const materiaisDe = (m, qtd) => (m.materiais || []).map((x) => ({ material: x.material, quantidade: Number(x.quantidade) / (Number(m.quantidade) || 1) * qtd }));
+  // Soma os materiais de vários pedidos.
+  function somarMateriais(lista) {
+    const mapa = new Map();
+    lista.forEach((m) => (m.materiais || []).forEach((x) => mapa.set(x.material, (mapa.get(x.material) || 0) + Number(x.quantidade))));
+    return [...mapa].map(([material, quantidade]) => ({ material, quantidade }));
+  }
   const materiaisTexto = (lista) => (lista || []).map((m) => `${num(m.quantidade)} ${esc(m.material)}`).join(' · ');
   function tempoTexto(seg) {
     const s = Math.max(0, Math.ceil(seg));
@@ -72,8 +82,10 @@
   }
 
   function acoes(m, i, lista) {
-    if (!pode('gerenciar_mochilas')) return '';
     const b = [];
+    // Concluído sem venda: registrar a venda (quem registra vendas).
+    if (m.status === 'concluida' && !m.venda_id && pode('registrar_venda')) b.push(botao('vender', m.id, '🧾 Registrar venda', 'botao-primario'));
+    if (!pode('gerenciar_mochilas')) return b.length ? `<div class="lavagem-acoes">${b.join('')}</div>` : '';
     if (m.status === 'fila') {
       b.push(botao('subir', m.id, '⬆️', 'botao', i === 0 ? ' disabled title="Já é o primeiro"' : ' title="Subir na fila"'));
       b.push(botao('descer', m.id, '⬇️', 'botao', i === lista.length - 1 ? ' disabled title="Já é o último"' : ' title="Descer na fila"'));
@@ -86,7 +98,7 @@
       b.push(botao('voltar', m.id, '↩️ Voltar para a fila'));
     }
     if (['fila', 'fabricando'].includes(m.status)) b.push(botao('cancelar', m.id, '✖ Cancelar', 'botao-perigo'));
-    if (m.status === 'concluida') b.push(botao('voltar', m.id, '↩️ Desfazer conclusão'));
+    if (m.status === 'concluida' && !m.venda_id) b.push(botao('voltar', m.id, '↩️ Desfazer conclusão'));
     if (m.status === 'cancelada') b.push(botao('reabrir', m.id, '♻️ Reabrir (volta ao fim da fila)'));
     return `<div class="lavagem-acoes">${b.join('')}</div>`;
   }
@@ -117,17 +129,19 @@
         <div class="lavagem-topo">
           ${m.status === 'fila' ? `<span class="lavagem-posicao">${i + 1}º</span>` : ''}
           <div class="lavagem-cliente">
-            <strong>🎒 ${plural(m.quantidade, 'mochila', 'mochilas')}</strong> <span class="dica">#${m.numero}</span>
-            ${m.nome ? `<div class="lavagem-dados">Para: ${esc(m.nome)}</div>` : ''}
+            <strong>🎒 ${num(m.quantidade)}× ${esc(m.produto_nome || 'Mochila')}</strong> <span class="dica">#${m.numero}</span>
+            ${!m.com_parceria && m.nome ? `<div class="lavagem-dados">Cliente: ${esc(m.nome)}</div>` : ''}
           </div>
-          <div class="lavagem-etiquetas"><span class="etiqueta ${cor}">${icone} ${etapa}</span></div>
+          <div class="lavagem-etiquetas"><span class="etiqueta ${cor}">${icone} ${etapa}</span>${m.com_parceria
+            ? `<span class="etiqueta parceria">🤝 Parceria${m.parceria_nome ? ' — ' + esc(m.parceria_nome) : ''}</span>`
+            : '<span class="etiqueta sem-valor">🛣️ Pista</span>'}</div>
         </div>
         <ul class="lavagem-valores">
           <li><span>🧵 Materiais</span><strong>${materiaisTexto(m.materiais)}</strong></li>
         </ul>
         <p class="lavagem-tempo">${tempo}</p>
         ${m.observacao ? `<p class="dica">📝 ${esc(m.observacao)}</p>` : ''}
-        <p class="dica">Agendado por ${esc(m.criado_por_nome || '—')} em ${esc(BD.dataHoraBR(m.criado_em))}${m.atualizado_por ? ` · última ação: ${esc(m.atualizado_por)}` : ''}</p>
+        <p class="dica">Agendado por ${esc(m.criado_por_nome || '—')} em ${esc(BD.dataHoraBR(m.criado_em))}${m.venda_numero ? ` · 🧾 venda #${m.venda_numero}` : ''}${m.atualizado_por ? ` · última ação: ${esc(m.atualizado_por)}` : ''}</p>
         ${acoes(m, i, lista)}
       </article>`;
   }
@@ -159,7 +173,11 @@
     const hoje = historico.filter((m) => m.status === 'concluida' && new Date(m.concluida_em) >= inicioHoje);
     const qtdHoje = soma(hoje);
     $('mochila-kpi-hoje').textContent = num(qtdHoje);
-    $('mochila-kpi-hoje-materiais').textContent = qtdHoje ? materiaisDe(qtdHoje).map((m) => `${num(m.quantidade)} ${m.material}`).join(' · ') : '';
+    $('mochila-kpi-hoje-materiais').textContent = qtdHoje ? somarMateriais(hoje).map((m) => `${num(m.quantidade)} ${m.material}`).join(' · ') : '';
+    // Na aba Histórico: quantos concluídos ainda estão sem a venda registrada.
+    const semVenda = historico.filter((m) => m.status === 'concluida' && !m.venda_id).length;
+    $('aba-mochilas-pendentes').hidden = !semVenda;
+    $('aba-mochilas-pendentes').textContent = semVenda ? `${semVenda} sem venda` : '';
 
     // Na aba do setor: quantos pedidos estão na fila ou fabricando.
     const contador = $('setor-mochilas-contador');
@@ -168,10 +186,10 @@
   }
 
   function textoRegra() {
-    const por = cfg.materiais.map((m) => `${num(m.quantidade)} ${m.material}`).join(', ');
-    $('mochilas-regra').textContent = `Cada mochila gasta ${por}. ${plural(cfg.impressoras, 'impressora 3D', 'impressoras 3D')}, `
-      + `até ${plural(cfg.maximo, 'mochila', 'mochilas')} por impressora a cada ${tempoTexto(cfg.segundos)}. `
-      + 'Acima do máximo, o pedido é dividido em lotes e usa mais impressoras (as da aba Gestão do painel).';
+    $('mochilas-regra').textContent = 'Para agendar, monte o pedido na calculadora com os produtos marcados "Vai para a fila de fabricação" e use '
+      + `🏭 Adicionar à fila de fabricação. Cada unidade gasta o craft do produto. ${plural(cfg.impressoras, 'impressora 3D', 'impressoras 3D')}, `
+      + `até ${num(cfg.maximo)} por impressora a cada ${tempoTexto(cfg.segundos)}; acima do máximo, o pedido é dividido em lotes e usa mais impressoras `
+      + '(aba Gestão do painel). Ao concluir, registre a venda.';
   }
 
   // ---------------------------------------------------------------- dados
@@ -183,7 +201,6 @@
         impressoras: Math.max(1, Number(data.impressoras) || 1),
         maximo: Math.max(1, Number(data.maximo) || 5),
         segundos: Math.max(1, Number(data.segundos) || 5),
-        materiais: Array.isArray(data.materiais) ? data.materiais : [],
       };
     }
     textoRegra();
@@ -239,6 +256,7 @@
     if (!m) return;
     const acao = b.dataset.mochilaAcao;
     if (acao === 'editar') return abrirForm(m);
+    if (acao === 'vender') return abrirVenda(m);
     if (acao === 'cancelar') {
       cancelando = m;
       $('cancelar-mochila-info').textContent = `#${m.numero} — ${plural(m.quantidade, 'mochila', 'mochilas')}${m.nome ? ' para ' + m.nome : ''}`;
@@ -247,28 +265,35 @@
       return BD.abrirModal($('modal-cancelar-mochila'), $('cancelar-mochila-motivo'));
     }
     const ok = await executar(acao, m.id);
-    if (ok && acao === 'concluir') BD.toast(`✅ ${plural(m.quantidade, 'mochila pronta', 'mochilas prontas')} (pedido #${m.numero}).`, 'ok');
+    if (ok && acao === 'concluir') {
+      // Concluiu: oferece registrar a venda (se ainda não tem venda).
+      const atual = ativas.concat(historico).find((x) => x.id === m.id) || m;
+      if (!atual.venda_id && pode('registrar_venda')) abrirVenda(atual);
+      else BD.toast(`✅ Pedido #${m.numero} pronto: ${num(m.quantidade)}× ${m.produto_nome || 'Mochila'}.`, 'ok');
+    }
   });
 
-  // Formulário: novo pedido (agendar_mochila) ou edição de um na fila (gerenciar_mochilas).
+  // Formulário de edição de um pedido na fila (gerenciar_mochilas): quantidade, cliente (na pista) e observação.
+  // Novos pedidos vêm da calculadora.
   function atualizarPrevia() {
     const qtd = Math.floor(Number($('mochila-quantidade').value) || 0);
-    if (qtd < 1) { $('mochila-previa').innerHTML = ''; return; }
+    if (qtd < 1 || !editando) { $('mochila-previa').innerHTML = ''; return; }
     const lotes = lotesDe(qtd);
     const imp = Math.min(lotes, cfg.impressoras);
+    const mats = materiaisDe(editando, qtd);
     $('mochila-previa').innerHTML = `
-      <li><span>🧵 Materiais</span><strong>${materiaisTexto(materiaisDe(qtd))}</strong></li>
+      ${mats.length ? `<li><span>🧵 Materiais</span><strong>${materiaisTexto(mats.map((x) => ({ ...x, quantidade: Math.round(x.quantidade * 100) / 100 })))}</strong></li>` : ''}
       <li><span>🖨️ ${plural(lotes, 'lote', 'lotes')} (até ${num(cfg.maximo)} por impressora)</span><span>${plural(imp, 'impressora', 'impressoras')}</span></li>
       <li><span>⏱ Tempo (com as impressoras livres)</span><strong>${tempoTexto(duracao(cfg.segundos, lotes, imp))}</strong></li>`;
   }
 
   function abrirForm(m) {
-    editando = m || null;
-    $('mochila-titulo').textContent = m ? `✏️ Editar pedido #${m.numero}` : '🎒 Fabricar mochilas';
-    $('mochila-salvar').textContent = m ? '💾 Salvar' : '🎒 Adicionar à fila';
-    $('mochila-quantidade').value = m ? m.quantidade : '';
-    $('mochila-nome').value = m ? m.nome || '' : '';
-    $('mochila-observacao').value = m ? m.observacao || '' : '';
+    editando = m;
+    $('mochila-titulo').textContent = `✏️ Editar pedido #${m.numero} — ${m.produto_nome || 'Mochila'}`;
+    $('mochila-quantidade').value = m.quantidade;
+    $('mochila-nome').value = m.nome || '';
+    $('mochila-nome-bloco').hidden = !!m.com_parceria;
+    $('mochila-observacao').value = m.observacao || '';
     $('mochila-erro').hidden = true;
     $('mochila-salvar').disabled = false;
     atualizarPrevia();
@@ -276,7 +301,6 @@
   }
 
   $('mochila-quantidade').addEventListener('input', atualizarPrevia);
-  $('mochilas-novo').addEventListener('click', () => abrirForm(null));
   $('mochila-voltar').addEventListener('click', () => BD.fecharModal($('modal-mochila')));
   $('modal-mochila').addEventListener('click', (e) => { if (e.target === e.currentTarget) BD.fecharModal(e.currentTarget); });
 
@@ -284,11 +308,13 @@
     e.preventDefault();
     const erro = (t) => { $('mochila-erro').textContent = t; $('mochila-erro').hidden = false; };
     const qtd = Number($('mochila-quantidade').value);
-    if (!(Number.isInteger(qtd) && qtd >= 1 && qtd <= 100000)) return erro('Informe a quantidade de mochilas (1 a 100.000).');
+    if (!(Number.isInteger(qtd) && qtd >= 1 && qtd <= 100000)) return erro('Informe a quantidade (1 a 100.000).');
+    if (!editando) return;
     const botao = $('mochila-salvar');
     botao.disabled = true;
     const { data, error } = await db.rpc('salvar_mochila', {
-      p_id: editando ? editando.id : null,
+      p_id: editando.id,
+      p_produto_id: null,
       p_quantidade: qtd,
       p_nome: $('mochila-nome').value.trim() || null,
       p_observacao: $('mochila-observacao').value.trim() || null,
@@ -296,7 +322,7 @@
     botao.disabled = false;
     if (error) return erro(BD.mensagemErro(error));
     BD.fecharModal($('modal-mochila'));
-    BD.toast(editando ? `Pedido #${data.numero} salvo.` : `🎒 Pedido #${data.numero} na fila: ${plural(qtd, 'mochila', 'mochilas')}.`, 'ok');
+    BD.toast(`Pedido #${data.numero} salvo.`, 'ok');
     carregar();
   });
 
@@ -341,12 +367,88 @@
   }, 30000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && perfil) carregar(); });
 
+  // ---------------------------------------------------------------- venda do pedido concluído
+  // Confirmação como a da calculadora: tipo, cliente, o produto × quantidade e o total estimado pelos preços atuais
+  // (o banco refaz a conta ao registrar). Na parceria sem parceiro gravado, escolhe-se aqui.
+  let vendendo = null;
+  const modalVenda = $('modal-venda-mochila');
+  function precoDe(m) {
+    const p = produtos.find((x) => x.id === m.produto_id);
+    if (!p) return null;
+    return Number(m.com_parceria && p.permite_parceria !== false ? p.preco_com_parceria : p.preco_sem_parceria);
+  }
+  function abrirVenda(m) {
+    vendendo = m;
+    const preco = precoDe(m);
+    const precisaParceria = m.com_parceria && !m.parceria_id;
+    $('venda-mochila-titulo').textContent = `Registrar venda — fabricação #${m.numero}`;
+    $('venda-mochila-tipo').textContent = m.com_parceria ? '🤝 Parceria' : '🛣️ Pista';
+    $('venda-mochila-cliente').textContent = m.com_parceria ? (m.parceria_nome || '— (escolha abaixo)') : (m.nome || '— (não informado)');
+    $('venda-mochila-parceria-bloco').hidden = !precisaParceria;
+    $('venda-mochila-parceria').innerHTML = '<option value="">Selecione o parceiro…</option>'
+      + parcerias.map((p) => `<option value="${esc(p.id)}">${esc(p.nome)}</option>`).join('');
+    $('venda-mochila-itens').innerHTML = `<li><span>${esc(m.produto_nome || 'Mochila')} x${num(m.quantidade)}</span><span>${preco != null ? BD.formatarValor(preco * m.quantidade) : '—'}</span></li>`;
+    $('venda-mochila-total').textContent = preco != null ? BD.formatarValor(preco * m.quantidade) : '—';
+    $('venda-mochila-erro').hidden = true;
+    $('venda-mochila-ok').disabled = false;
+    $('venda-mochila-ok').textContent = '✅ Registrar venda';
+    $('venda-mochila-botoes').hidden = false;
+    $('venda-mochila-sucesso').hidden = true;
+    $('venda-mochila-icone').hidden = true;
+    modalVenda.classList.remove('registrada');
+    BD.abrirModal(modalVenda, precisaParceria ? $('venda-mochila-parceria') : $('venda-mochila-ok'));
+  }
+  $('venda-mochila-ok').addEventListener('click', async () => {
+    const botao = $('venda-mochila-ok');
+    const m = vendendo;
+    if (botao.disabled || !m) return;
+    const parceria = $('venda-mochila-parceria').value || null;
+    const erro = (t) => { $('venda-mochila-erro').textContent = t; $('venda-mochila-erro').hidden = false; };
+    if (m.com_parceria && !m.parceria_id && !parceria) return erro('Selecione o parceiro (cliente da venda).');
+    botao.disabled = true;
+    botao.textContent = '⏳ Registrando…';
+    const { data, error } = await db.rpc('registrar_venda_fabricacao', { p_id: m.id, p_parceria_id: parceria });
+    botao.disabled = false;
+    botao.textContent = '✅ Registrar venda';
+    if (error) return erro(`Não foi possível registrar a venda: ${BD.mensagemErro(error)}`);
+    modalVenda.classList.add('registrada');
+    $('venda-mochila-icone').hidden = false;
+    $('venda-mochila-titulo').textContent = 'Venda registrada!';
+    $('venda-mochila-total').textContent = BD.formatarValor(data.total);
+    $('venda-mochila-detalhe').textContent = `Venda #${data.numero} · fabricação #${m.numero} · sua comissão ${BD.formatarValor(data.comissao)}`;
+    $('venda-mochila-botoes').hidden = true;
+    $('venda-mochila-sucesso').hidden = false;
+    $('venda-mochila-fechar').focus();
+    carregar();
+  });
+  const fecharVenda = () => { BD.fecharModal(modalVenda); vendendo = null; };
+  $('venda-mochila-depois').addEventListener('click', () => {
+    const m = vendendo;
+    fecharVenda();
+    if (m) BD.toast(`Pedido #${m.numero} concluído sem venda. Registre depois pelo histórico (🧾 Registrar venda).`, 'ok');
+  });
+  $('venda-mochila-fechar').addEventListener('click', fecharVenda);
+  modalVenda.addEventListener('click', (e) => { if (e.target === modalVenda && modalVenda.classList.contains('registrada')) fecharVenda(); });
+  $('venda-mochila-parceria').addEventListener('change', (e) => {
+    $('venda-mochila-erro').hidden = true;
+    $('venda-mochila-cliente').textContent = e.target.value ? e.target.selectedOptions[0].textContent : '— (escolha abaixo)';
+  });
+
+  async function carregarCatalogo() {
+    const [pr, pa] = await Promise.all([
+      db.from('produtos').select('id, nome, permite_parceria, preco_sem_parceria, preco_com_parceria'),
+      db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
+    ]);
+    produtos = pr.data || [];
+    parcerias = pa.data || [];
+  }
+
   // Chamado pela página depois do login (lavagens.js).
   BD.iniciarMochilas = async function (p) {
     perfil = p;
-    $('mochilas-novo').hidden = !pode('agendar_mochila');
+    $('mochilas-novo').hidden = !pode('agendar_mochila') || !pode('ver_calculadora');
     mostrarSetor(BD.lerSalvo('fabricacao-setor') === 'mochilas' ? 'mochilas' : 'lavagem');
-    await carregarConfig();
+    await Promise.all([carregarConfig(), carregarCatalogo()]);
     carregar();
   };
 })();

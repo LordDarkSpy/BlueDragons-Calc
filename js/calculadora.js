@@ -56,7 +56,7 @@
     const registra = !nova || nova.registra;
     els.modoVisualizacao.hidden = registra;
     [els.registrar, els.observacao, els.observacao.previousElementSibling].forEach((el) => { el.hidden = !registra; });
-    if (selecionados().some((p) => p.servico)) els.registrar.hidden = true; // lavagem: só pela fila
+    if (selecionados().some(naFila)) els.registrar.hidden = true; // produtos de fila: só pela fila de fabricação
     if (nova && nova.registra) atualizarMinhaSemana();
     else els.minhaSemana.hidden = true;
   }
@@ -382,20 +382,54 @@
     const cliente = totalCliente();
     $('total-cliente').hidden = !lista.some((p) => p.servico);
     valorTotal($('total-cliente-valor'), cliente);
-    // Serviço de lavagem: não se registra a venda aqui; agenda-se na fila e a venda sai ao concluir a lavagem.
-    const temServico = lista.some((p) => p.servico);
-    $('botao-fila-lavagem').hidden = !podeAgendarLavagem() || !temServico;
-    $('aviso-lavagem').hidden = !temServico;
-    $('aviso-lavagem').textContent = podeAgendarLavagem()
-      ? 'A venda da lavagem é registrada ao concluir a lavagem. Adicione à fila' + (lista.length > 1 ? ' e registre os outros itens numa venda separada.' : '.')
-      : 'Lavagem: o seu perfil não agenda lavagens. Peça a quem agenda para adicionar à fila.';
-    els.registrar.hidden = (sessao && !sessao.registra) || temServico;
+    // Produtos de fila (lavagem e os marcados "vai para a fila"): não se registra a venda aqui; entram na fila de
+    // fabricação e a venda sai ao concluir. Não se vendem junto com os outros produtos.
+    const temFila = lista.some(naFila);
+    const misturado = temFila && lista.some((p) => !naFila(p));
+    const semPermissao = filaSemPermissao(lista);
+    $('botao-fila-lavagem').hidden = !temFila || !!semPermissao;
+    $('botao-fila-lavagem').disabled = misturado;
+    $('aviso-lavagem').hidden = !temFila;
+    $('aviso-lavagem').classList.toggle('aviso-erro', misturado);
+    $('aviso-lavagem').textContent = misturado
+      ? '⚠️ Produtos que vão para a fila de fabricação não podem ser vendidos junto com os outros. Venda separadamente: tire os itens de um dos tipos.'
+      : semPermissao || 'Estes itens vão para a fila de fabricação. A venda é registrada ao concluir, na página Fabricação.';
+    els.registrar.hidden = (sessao && !sessao.registra) || temFila;
   }
 
   // ---------------------------------------------------------------- fila de lavagem
 
   let lavagemDaVenda = null; // dados da lavagem da última venda registrada (para agendar na tela de sucesso)
   function podeAgendarLavagem() { return BD.pode(perfilLogado, 'agendar_lavagem'); }
+  // Produto de fila: serviço (fila de lavagem) ou marcado "vai para a fila" no cadastro (fila das impressoras).
+  function naFila(p) { return !!(p.servico || p.vai_fila); }
+  // Texto quando o perfil não pode agendar algum item de fila da lista (nulo = pode todos).
+  function filaSemPermissao(lista) {
+    if (lista.some((p) => p.servico) && !podeAgendarLavagem()) return 'Lavagem: o seu perfil não agenda lavagens. Peça a quem agenda para adicionar à fila.';
+    if (lista.some((p) => naFila(p) && !p.servico) && !BD.pode(perfilLogado, 'agendar_mochila')) {
+      return 'O seu perfil não adiciona produtos à fila de fabricação. Peça a quem agenda para adicionar.';
+    }
+    return null;
+  }
+
+  // Pedidos das impressoras (um por produto de fila que não é serviço), com o tipo, o cliente e a observação atuais.
+  async function criarPedidosFabricacao(itens, tipo) {
+    const numeros = [];
+    for (const p of itens) {
+      const { data, error } = await db.rpc('salvar_mochila', {
+        p_id: null,
+        p_produto_id: p.id,
+        p_quantidade: quantidades[p.id],
+        p_com_parceria: tipo.comParceria,
+        p_parceria_id: tipo.parceria,
+        p_nome: tipo.comParceria ? null : (tipo.cliente || null),
+        p_observacao: tipo.observacao || null,
+      });
+      if (error) throw new Error(`${p.nome}: ${BD.mensagemErro(error)}`);
+      numeros.push(`#${data.numero}`);
+    }
+    return numeros;
+  }
 
   // Dados para o formulário da fila: o primeiro serviço da venda, com o bruto e o tipo (pista ou parceria) atuais.
   function dadosLavagem() {
@@ -414,20 +448,50 @@
     BD.formLavagem({ servicos: produtos.filter((p) => p.servico), parcerias, inicial, aoSalvar, travarTipo: true });
   }
 
-  // Lavagem entra na fila pela calculadora; a venda é registrada ao concluir a lavagem (página Fabricação).
-  $('botao-fila-lavagem').addEventListener('click', () => {
+  // Produtos de fila entram na fila de fabricação pela calculadora; a venda é registrada ao concluir (página Fabricação).
+  // Com lavagem, abre o agendamento dela; ao salvar, os outros itens viram pedidos das impressoras.
+  let adicionandoFila = false;
+  $('botao-fila-lavagem').addEventListener('click', async () => {
     mostrarStatus('', '');
-    // Na parceria, o parceiro é escolhido aqui na calculadora (o agendamento usa o mesmo).
+    const lista = selecionados();
+    if (adicionandoFila || !lista.some(naFila)) return;
+    if (lista.some((p) => !naFila(p))) {
+      return mostrarStatus('Produtos que vão para a fila de fabricação não podem ser vendidos junto com os outros. Venda separadamente.', 'erro');
+    }
+    const semPermissao = filaSemPermissao(lista);
+    if (semPermissao) return mostrarStatus(semPermissao, 'erro');
+    // Na parceria, o parceiro é escolhido aqui na calculadora (a fila usa o mesmo).
     if (comParceria && !els.selectParceria.value) {
       els.selectParceria.classList.add('invalido');
       els.selectParceria.focus();
-      return mostrarStatus('Selecione o parceiro (cliente da lavagem) antes de agendar.', 'erro');
+      return mostrarStatus('Selecione o parceiro (cliente da venda) antes de adicionar à fila.', 'erro');
     }
+    const tipo = {
+      comParceria,
+      parceria: comParceria ? els.selectParceria.value : null,
+      cliente: comParceria ? '' : els.cliente.value.trim(),
+      observacao: els.observacao.value.trim(),
+    };
+    const impressoras = lista.filter((p) => !p.servico);
+    const botao = $('botao-fila-lavagem');
+    const adicionar = async (lavagem) => {
+      adicionandoFila = true;
+      botao.disabled = true;
+      try {
+        const numeros = await criarPedidosFabricacao(impressoras, tipo);
+        limparTudo();
+        const partes = [lavagem && `🫧 Lavagem #${lavagem.numero}`, numeros.length && `🖨️ Fabricação ${numeros.join(', ')}`].filter(Boolean);
+        mostrarStatus(`${partes.join(' e ')} na fila. A venda é registrada ao concluir, na página Fabricação.`, 'ok');
+      } catch (erro) {
+        mostrarStatus((lavagem ? `🫧 Lavagem #${lavagem.numero} na fila, mas falhou a fabricação — ` : '') + BD.mensagemErro(erro), 'erro');
+      } finally {
+        adicionandoFila = false;
+        botao.disabled = false;
+      }
+    };
     const dados = dadosLavagem();
-    if (dados) abrirFilaLavagem(dados, (r) => {
-      limparTudo();
-      mostrarStatus(`🫧 Lavagem #${r.numero} na fila. A venda é registrada ao concluir a lavagem, na página Fabricação.`, 'ok');
-    });
+    if (dados) abrirFilaLavagem(dados, (r) => adicionar(r));
+    else adicionar(null);
   });
 
   $('sucesso-fila-lavagem').addEventListener('click', () => {
@@ -566,7 +630,7 @@
     if (!sessao) return abrirModalVendedor(null);
     if (!sessao.registra) return mostrarStatus('O seu perfil só visualiza a calculadora.', 'erro');
     if (!selecionados().length) return mostrarStatus('Adicione pelo menos um item antes de registrar.', 'erro');
-    if (selecionados().some((p) => p.servico)) return mostrarStatus('Serviço de lavagem: adicione à fila. A venda é registrada ao concluir a lavagem.', 'erro');
+    if (selecionados().some(naFila)) return mostrarStatus('Estes itens vão para a fila de fabricação: use Adicionar à fila de fabricação. A venda é registrada ao concluir.', 'erro');
     if (comParceria && !els.selectParceria.value) {
       els.selectParceria.classList.add('invalido');
       els.selectParceria.focus();
@@ -726,7 +790,7 @@
 
   async function carregarCatalogo() {
     const [resProdutos, resParcerias] = await Promise.all([
-      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, permite_parceria, servico, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, minutos_por_10mil, alvejante_por_10mil, botoes_quantidade').eq('ativo', true).order('ordem').order('nome'),
+      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, permite_parceria, servico, vai_fila, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, minutos_por_10mil, alvejante_por_10mil, botoes_quantidade').eq('ativo', true).order('ordem').order('nome'),
       db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
     ]);
     if (resProdutos.error) {

@@ -1437,7 +1437,7 @@
             : `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
           <td class="num">${formatarValor(p.preco_sem_parceria)}</td>`}
           <td class="dica">${esc(textoCraft(p.craft)) || '—'}</td>
-          <td>${etiquetaAtivo(p.ativo)}</td>
+          <td>${etiquetaAtivo(p.ativo)}${p.vai_fila || p.servico ? ' <span class="etiqueta pendente" title="Vai para a fila de fabricação: a venda é registrada ao concluir">🏭 Fila</span>' : ''}</td>
           <td class="acoes">${pode('gerenciar_produtos') ? `
             <button type="button" class="botao botao-pequeno" data-editar-produto="${esc(p.id)}">Editar</button>
             <button type="button" class="botao-perigo botao-pequeno" data-excluir-produto="${esc(p.id)}">Excluir</button>` : ''}
@@ -1457,6 +1457,7 @@
       { nome: 'categoria', rotulo: 'Categoria', valor: p.categoria, max: 30, placeholder: 'Escolha ou digite uma nova', sugestoes: categoriasConhecidas(),
         dica: 'Clique para ver as que já existem, ou digite uma nova.' },
       { nome: 'permite_parceria', rotulo: 'Permite preço de parceria (desmarcado: cobra o preço de pista mesmo escolhendo um parceiro)', tipo: 'checkbox', valor: p.permite_parceria !== false },
+      { nome: 'vai_fila', rotulo: '🏭 Vai para a fila de fabricação (não é vendido direto: entra na fila pela calculadora e a venda é registrada ao concluir; não se vende junto com os outros produtos)', tipo: 'checkbox', valor: !!(p.vai_fila || p.servico) },
       { nome: 'preco_sem_parceria', rotulo: 'Preço pista', tipo: 'number', min: 0, passo: 'any', valor: p.preco_sem_parceria, inicioLinha: true },
       { nome: 'preco_com_parceria', rotulo: 'Preço parceria', tipo: 'number', min: 0, passo: 'any', valor: p.preco_com_parceria },
       { nome: 'taxa_maquina', rotulo: 'Taxa da lavagem (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_maquina, inicioLinha: true,
@@ -1526,6 +1527,7 @@
         preco_com_parceria: com, preco_sem_parceria: sem,
         taxa_maquina: maquina, taxa_secagem: secagem, taxa_pista: taxaPista, taxa_parceria: taxaParceria, minutos_por_10mil: minutos, alvejante_por_10mil: alvejante,
         permite_parceria: val.permite_parceria,
+        vai_fila: servico || !!val.vai_fila,
         botoes_quantidade: botoes,
         craft: val.craft,
         serve_para: val.serve_para || null,
@@ -1546,6 +1548,9 @@
       $('campo-preco_com_parceria').previousElementSibling.textContent = servico ? 'Preço bruto parceria' : 'Preço parceria';
       ['taxa_maquina', 'taxa_secagem', 'minutos_por_10mil', 'alvejante_por_10mil', 'taxa_pista', 'taxa_parceria'].forEach((n) => { bloco(n).hidden = !servico; });
       if (infoServico) infoServico.hidden = !servico;
+      // Serviço (lavagem) sempre vai para a fila.
+      $('campo-vai_fila').disabled = servico;
+      if (servico) $('campo-vai_fila').checked = true;
     };
     $('campo-categoria').addEventListener('input', ajustarServico);
     ajustarServico();
