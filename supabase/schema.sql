@@ -4292,7 +4292,8 @@ end;
 $$;
 
 -- Etapas e ordem da fila (permissão gerenciar_lavagens):
---   iniciar (fila → lavando), secar (lavando → secando), concluir (lavando/secando → concluída),
+--   iniciar (fila → lavando; uma por vez: só quando nenhuma outra está em andamento), concluir (→ concluída, libera a próxima),
+--   secar (lavando → secando; a tela não oferece mais, a etapa ficou só para as lavagens antigas),
 --   voltar (desfaz a última etapa), cancelar (com motivo), reabrir (cancelada → fim da fila), subir / descer (na fila).
 create or replace function public.lavagem_acao(p_id uuid, p_acao text, p_motivo text default null)
 returns void
@@ -4311,6 +4312,9 @@ begin
 
   if p_acao = 'iniciar' then
     if l.status <> 'fila' then raise exception 'Só uma lavagem na fila pode ser iniciada.'; end if;
+    if exists (select 1 from public.lavagens where status in ('lavando', 'secando') and id <> l.id) then
+      raise exception 'Já há uma lavagem em andamento. Conclua essa para iniciar a próxima.';
+    end if;
     update public.lavagens set status = 'lavando', iniciada_em = now() where id = l.id;
   elsif p_acao = 'secar' then
     if l.status <> 'lavando' then raise exception 'Só uma lavagem em andamento vai para a secagem.'; end if;
@@ -4322,6 +4326,9 @@ begin
     if l.status = 'lavando' then update public.lavagens set status = 'fila', iniciada_em = null where id = l.id;
     elsif l.status = 'secando' then update public.lavagens set status = 'lavando', secagem_em = null where id = l.id;
     elsif l.status = 'concluida' then
+      if exists (select 1 from public.lavagens where status in ('lavando', 'secando') and id <> l.id) then
+        raise exception 'Já há uma lavagem em andamento. Conclua essa antes de desfazer esta conclusão.';
+      end if;
       update public.lavagens set status = case when secagem_em is null then 'lavando' else 'secando' end, concluida_em = null where id = l.id;
     else raise exception 'Não há etapa para desfazer.'; end if;
   elsif p_acao = 'cancelar' then

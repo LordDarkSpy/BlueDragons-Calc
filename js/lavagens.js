@@ -61,16 +61,15 @@
     if (l.status === 'fila') {
       b.push(botao('subir', l.id, '⬆️', 'botao', i === 0 ? ' disabled title="Já é a primeira"' : ' title="Subir na fila"'));
       b.push(botao('descer', l.id, '⬇️', 'botao', i === fila.length - 1 ? ' disabled title="Já é a última"' : ' title="Descer na fila"'));
-      b.push(botao('iniciar', l.id, '▶️ Iniciar lavagem', 'botao-primario'));
+      // Uma por vez: só dá para iniciar quando nenhuma está em andamento.
+      const ocupada = ativas.some((x) => x.status !== 'fila');
+      b.push(botao('iniciar', l.id, '▶️ Iniciar lavagem', 'botao-primario',
+        ocupada ? ' disabled title="Conclua a lavagem em andamento para iniciar a próxima"' : ''));
     }
-    if (l.status === 'lavando') {
-      b.push(botao('secar', l.id, '🚗 Mandar para a secagem', 'botao-primario'));
-      b.push(botao('concluir', l.id, '✅ Concluir'));
+    // "secando" é de lavagens antigas: tratada como em andamento.
+    if (['lavando', 'secando'].includes(l.status)) {
+      b.push(botao('concluir', l.id, '✅ Concluir lavagem', 'botao-primario'));
       b.push(botao('voltar', l.id, '↩️ Voltar para a fila'));
-    }
-    if (l.status === 'secando') {
-      b.push(botao('concluir', l.id, '✅ Concluir (dinheiro entregue)', 'botao-primario'));
-      b.push(botao('voltar', l.id, '↩️ Voltar para a lavagem'));
     }
     if (['fila', 'lavando', 'secando'].includes(l.status)) {
       b.push(botao('editar', l.id, '✏️ Editar'));
@@ -96,7 +95,7 @@
       tempo = `<div class="lavagem-progresso" aria-hidden="true"><span style="width:${pct.toFixed(1)}%"></span></div>`
         + (min && falta > 0
           ? `⏱ faltam ~${BD.tempoTexto(falta)} (pronta ~${hora(p.fim)}) · começou ${hora(p.inicio)}`
-          : `✅ tempo da lavagem concluído${min ? ` às ${hora(p.fim)}` : ''}: mandar para a secagem`);
+          : `✅ tempo estimado concluído${min ? ` às ${hora(p.fim)}` : ''}: conclua para liberar a próxima`);
     } else if (l.status === 'secando') {
       tempo = `🚗 na rota de secagem desde ${hora(new Date(l.secagem_em).getTime())}`;
     } else if (l.status === 'concluida') {
@@ -152,8 +151,7 @@
     $('kpi-fila').textContent = fila.length;
     $('kpi-fila-valor').textContent = fila.length ? formatarValor(soma(fila, 'valor')) : '';
     $('kpi-andamento').textContent = andamento.length;
-    const lavando = andamento.filter((l) => l.status === 'lavando').length;
-    $('kpi-andamento-detalhe').textContent = andamento.length ? `${lavando} lavando · ${andamento.length - lavando} secando` : '';
+    $('kpi-andamento-detalhe').textContent = andamento.length ? 'conclua para liberar a próxima' : 'livre para iniciar a próxima';
     const livreEm = (prev.livre - prev.agora) / 60000;
     $('kpi-tempo').textContent = livreEm > 0.01 ? BD.tempoTexto(livreEm) : 'agora';
     $('kpi-tempo-hora').textContent = livreEm > 0.01 ? `~${hora(prev.livre)}` : '';
