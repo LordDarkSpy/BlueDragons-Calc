@@ -494,7 +494,7 @@
     return [...mapa.values()].sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }
 
-  // Categoria "Serviços": o produto tem o valor bruto e os percentuais da máquina e da organização, sem preço.
+  // Categoria "Serviços": o produto tem os valores brutos, as taxas da lavagem e da secagem e a taxa cobrada do cliente.
   function categoriaServico(cat) {
     return ['servico', 'servicos'].includes(semAcento(String(cat || '').trim()));
   }
@@ -1414,7 +1414,7 @@
           <td>${esc(p.categoria)}</td>
           ${p.servico
             ? `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
-          <td class="num">${formatarValor(p.preco_sem_parceria)}<br><span class="dica">Máquina ${pct(p.taxa_maquina)} · Org. ${pct(p.taxa_organizacao)}</span></td>`
+          <td class="num">${formatarValor(p.preco_sem_parceria)}<br><span class="dica">Lavagem ${pct(p.taxa_maquina)} · Secagem ${pct(p.taxa_secagem)}<br>Cliente paga: pista ${pct(p.taxa_pista)}${p.permite_parceria === false ? '' : ` · parceria ${pct(p.taxa_parceria)}`}${p.minutos_por_10mil ? `<br>⏱ ${String(p.minutos_por_10mil).replace('.', ',')} min a cada 10 mil` : ''}</span></td>`
             : `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
           <td class="num">${formatarValor(p.preco_sem_parceria)}</td>`}
           <td class="dica">${esc(textoCraft(p.craft)) || '—'}</td>
@@ -1440,11 +1440,17 @@
       { nome: 'permite_parceria', rotulo: 'Permite preço de parceria (desmarcado: cobra o preço de pista mesmo escolhendo um parceiro)', tipo: 'checkbox', valor: p.permite_parceria !== false },
       { nome: 'preco_sem_parceria', rotulo: 'Preço pista', tipo: 'number', min: 0, passo: 'any', valor: p.preco_sem_parceria, inicioLinha: true },
       { nome: 'preco_com_parceria', rotulo: 'Preço parceria', tipo: 'number', min: 0, passo: 'any', valor: p.preco_com_parceria },
-      { nome: 'taxa_maquina', rotulo: 'Percentual da máquina (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_maquina, inicioLinha: true,
-        dica: 'Descontado do valor bruto pago.' },
-      { nome: 'taxa_organizacao', rotulo: 'Percentual da organização (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_organizacao,
-        dica: 'Descontado do que sobra depois da máquina. O restante é pago ao cliente.' },
-      { nome: 'servico_info', tipo: 'html', html: '<p id="servico-info" class="dica">🧾 <strong>Serviço:</strong> os preços acima são os valores brutos por unidade. Conta: bruto − % da máquina; do resultado, − % da organização; o restante é devolvido ao cliente. Na calculadora, o vendedor escolhe a quantidade e vê o bruto, o valor da organização e o valor do cliente (os percentuais não aparecem lá; se precisar, escreva na descrição). O valor da venda (e a base da comissão) é a parte da organização.</p>' },
+      { nome: 'taxa_maquina', rotulo: 'Taxa da lavagem (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_maquina, inicioLinha: true,
+        dica: 'Custo da 1ª etapa, sobre o valor bruto. Ex.: 10. Sobra o dinheiro molhado.' },
+      { nome: 'taxa_secagem', rotulo: 'Taxa da secagem (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_secagem ?? 0,
+        dica: 'Custo da rota de secagem, sobre o dinheiro molhado. Ex.: 5. Use 0 se não houver.' },
+      { nome: 'minutos_por_10mil', rotulo: 'Tempo (minutos a cada 10.000)', tipo: 'number', min: 0, passo: 'any', valor: p.minutos_por_10mil,
+        dica: 'Ex.: 1. A calculadora mostra o tempo estimado. Vazio: não mostra.' },
+      { nome: 'taxa_pista', rotulo: 'Taxa cobrada do cliente — pista (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_pista, inicioLinha: true,
+        dica: 'Descontada do valor bruto. Ex.: 35. O cliente recebe o restante.' },
+      { nome: 'taxa_parceria', rotulo: 'Taxa cobrada do cliente — parceria (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_parceria,
+        dica: 'Ex.: 30. Sem preço de parceria, vale a da pista.' },
+      { nome: 'servico_info', tipo: 'html', html: '<p id="servico-info" class="dica">🧾 <strong>Serviço (lavagem):</strong> os preços acima são os valores brutos por unidade (para lavar dinheiro, use 1). Conta: bruto − % da lavagem = dinheiro molhado; − % da secagem (sobre o molhado) = dinheiro limpo. O cliente recebe o bruto − a taxa cobrada (pista ou parceria) e a organização fica com o dinheiro limpo − o do cliente. Ex.: 100.000 na pista com 10% + 5% e taxa de 35% → lavagem 10.000, secagem 4.500, cliente 65.000, organização 20.500. O valor da venda (e a base da comissão) é a parte da organização.</p>' },
       { nome: 'ordem', rotulo: 'Ordem na lista', tipo: 'number', valor: p.ordem, dica: 'Menor aparece primeiro.' },
       { nome: 'mostrar_botoes', rotulo: 'Mostrar botões de quantidade na calculadora (desmarcado: o vendedor só digita a quantidade)', tipo: 'checkbox', valor: botoesAtuais.length > 0 },
       { nome: 'botoes_quantidade', rotulo: 'Botões de quantidade', valor: (botoesAtuais.length ? botoesAtuais : [1, 5, 10]).join(', '), max: 40, placeholder: '1, 5, 10', inputmode: 'numeric',
@@ -1459,7 +1465,7 @@
       const categoria = val.categoria.replace(/\s+/g, ' ').trim();
       const catIgual = categoriasConhecidas().find((x) => semAcento(x) === semAcento(categoria));
       const servico = categoriaServico(categoria);
-      let com = 0, sem = 0, maquina = null, organizacao = null;
+      let com = 0, sem = 0, maquina = null, secagem = null, taxaPista = null, taxaParceria = null, minutos = null;
       if (!val.permite_parceria) val.preco_com_parceria = '0';
       if (val.preco_sem_parceria === '' || val.preco_com_parceria === '') throw new Error(servico ? 'Preencha o preço bruto pista e o preço bruto parceria.' : 'Preencha o preço pista e o preço parceria.');
       com = Number(val.preco_com_parceria);
@@ -1467,11 +1473,21 @@
       if (!(com >= 0) || !(sem >= 0)) throw new Error('Os preços devem ser números maiores ou iguais a zero.');
       if (servico) {
         if (!(sem > 0) || (val.permite_parceria && !(com > 0))) throw new Error('Os preços brutos do serviço devem ser maiores que zero.');
-        if (val.taxa_maquina === '' || val.taxa_organizacao === '') throw new Error('Informe o percentual da máquina e o da organização.');
+        if (val.taxa_maquina === '' || val.taxa_pista === '' || (val.permite_parceria && val.taxa_parceria === '')) {
+          throw new Error('Informe a taxa da lavagem e a taxa cobrada do cliente' + (val.permite_parceria ? ' (pista e parceria).' : ' (pista).'));
+        }
         maquina = Number(val.taxa_maquina);
-        organizacao = Number(val.taxa_organizacao);
-        if (!(maquina >= 0 && maquina < 100)) throw new Error('O percentual da máquina deve ser de 0 a menos de 100.');
-        if (!(organizacao > 0 && organizacao <= 100)) throw new Error('O percentual da organização deve ser maior que 0 e até 100.');
+        secagem = val.taxa_secagem === '' ? 0 : Number(val.taxa_secagem);
+        taxaPista = Number(val.taxa_pista);
+        taxaParceria = val.permite_parceria ? Number(val.taxa_parceria) : null;
+        minutos = val.minutos_por_10mil === '' ? null : Number(val.minutos_por_10mil);
+        if (!(maquina >= 0 && maquina < 100) || !(secagem >= 0 && secagem < 100)) throw new Error('As taxas da lavagem e da secagem devem ser de 0 a menos de 100.');
+        if ([taxaPista, taxaParceria ?? taxaPista].some((t) => !(t > 0 && t <= 100))) throw new Error('A taxa cobrada do cliente deve ser maior que 0 e até 100.');
+        if (minutos != null && !(minutos > 0)) throw new Error('O tempo a cada 10.000 deve ser maior que zero (ou deixe vazio).');
+        const custo = 100 - (100 - maquina) * (100 - secagem) / 100;
+        if (Math.min(taxaPista, taxaParceria ?? taxaPista) < custo - 1e-9) {
+          throw new Error(`A taxa cobrada do cliente precisa ser de pelo menos ${pct(Math.round(custo * 100) / 100)} (o custo da lavagem + secagem).`);
+        }
       }
       let botoes = [];
       if (val.mostrar_botoes) {
@@ -1485,7 +1501,7 @@
       const dados = {
         icone: val.icone || '📦', imagem: val.imagem || null, nome: val.nome, categoria: catIgual || categoria || 'Geral',
         preco_com_parceria: com, preco_sem_parceria: sem,
-        taxa_maquina: maquina, taxa_organizacao: organizacao,
+        taxa_maquina: maquina, taxa_secagem: secagem, taxa_pista: taxaPista, taxa_parceria: taxaParceria, minutos_por_10mil: minutos,
         permite_parceria: val.permite_parceria,
         botoes_quantidade: botoes,
         craft: val.craft,
@@ -1505,7 +1521,7 @@
       // Serviço: os preços viram "Preço bruto" e os percentuais aparecem na linha de baixo.
       $('campo-preco_sem_parceria').previousElementSibling.textContent = servico ? 'Preço bruto pista' : 'Preço pista';
       $('campo-preco_com_parceria').previousElementSibling.textContent = servico ? 'Preço bruto parceria' : 'Preço parceria';
-      ['taxa_maquina', 'taxa_organizacao'].forEach((n) => { bloco(n).hidden = !servico; });
+      ['taxa_maquina', 'taxa_secagem', 'minutos_por_10mil', 'taxa_pista', 'taxa_parceria'].forEach((n) => { bloco(n).hidden = !servico; });
       if (infoServico) infoServico.hidden = !servico;
     };
     $('campo-categoria').addEventListener('input', ajustarServico);
@@ -1517,6 +1533,7 @@
       const permite = $('campo-permite_parceria').checked;
       if (!permite && !precoParceria.disabled) parceriaAnterior = precoParceria.value;
       precoParceria.disabled = !permite;
+      $('campo-taxa_parceria').disabled = !permite;
       precoParceria.value = permite ? (precoParceria.value === '0' && parceriaAnterior !== '0' ? parceriaAnterior : precoParceria.value) : '0';
     };
     $('campo-permite_parceria').addEventListener('change', ajustarParceria);

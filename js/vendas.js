@@ -70,7 +70,7 @@
   async function carregarBase() {
     const [filtros, prod, cfg] = await Promise.all([
       db.rpc('vendas_filtros'),
-      db.from('produtos').select('id, nome, icone, imagem, ativo, preco_com_parceria, preco_sem_parceria, permite_parceria, servico, taxa_maquina, taxa_organizacao'),
+      db.from('produtos').select('id, nome, icone, imagem, ativo, preco_com_parceria, preco_sem_parceria, permite_parceria, servico, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria'),
       db.from('configuracoes').select('moeda, percentual_comissao').eq('id', 1).maybeSingle(),
     ]);
     if (cfg.data && cfg.data.moeda) BD.moeda = cfg.data.moeda;
@@ -98,7 +98,8 @@
   // Serviço vendido: valor bruto, parte da organização e quanto voltou ao cliente.
   function textoServico(i) {
     if (i.valor_bruto == null) return '';
-    return `x${i.quantidade} — bruto ${formatarValor(i.valor_bruto)} · organização ${formatarValor(i.subtotal)} · cliente ${formatarValor(i.valor_cliente)}`;
+    const custos = i.valor_secagem != null ? ` · lavagem ${formatarValor(i.valor_maquina)} · secagem ${formatarValor(i.valor_secagem)}` : '';
+    return `x${i.quantidade} — bruto ${formatarValor(i.valor_bruto)}${custos} · organização ${formatarValor(i.subtotal)} · cliente ${formatarValor(i.valor_cliente)}`;
   }
 
   // ---------------------------------------------------------------- lista
@@ -110,7 +111,7 @@
     const ate = $('vendas-ate').value;
 
     let consulta = db.from('vendas')
-      .select('id, numero, criado_em, vendedor_id, vendedor_nome, parceria_id, parceria_nome, com_parceria, cliente, total, comissao, observacao, cancelada, cancelada_em, cancelada_motivo, cancelada_por, refeita_como_numero, refeita_de_numero, venda_itens(produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, valor_bruto, valor_cliente)')
+      .select('id, numero, criado_em, vendedor_id, vendedor_nome, parceria_id, parceria_nome, com_parceria, cliente, total, comissao, observacao, cancelada, cancelada_em, cancelada_motivo, cancelada_por, refeita_como_numero, refeita_de_numero, venda_itens(produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, valor_bruto, valor_maquina, valor_secagem, valor_cliente)')
       .order('criado_em', { ascending: false })
       .limit(1000);
     if (de) consulta = consulta.gte('criado_em', new Date(`${de}T00:00:00`).toISOString());
@@ -187,10 +188,14 @@
       if (!p || !p.ativo) { fora.push(i.produto_nome); return `<li>${BD.iconeProduto(produtoDoItem(i), 'chip-img')} ${esc(i.produto_nome)} x${i.quantidade} — <span class="status erro">fora da calculadora</span></li>`; }
       let sub;
       if (p.servico) {
-        // mesma quantidade, com o preço bruto (pista ou parceria) e os percentuais atuais do serviço
-        const bruto = Math.round(i.quantidade * Number(v.com_parceria && p.permite_parceria !== false ? p.preco_com_parceria : p.preco_sem_parceria) * 100) / 100;
-        const maquina = Math.round(bruto * Number(p.taxa_maquina)) / 100;
-        sub = Math.round((bruto - maquina) * Number(p.taxa_organizacao)) / 100;
+        // mesma quantidade, com o preço bruto (pista ou parceria) e os percentuais atuais do serviço:
+        // organização = bruto − lavagem − secagem − o que volta ao cliente (bruto − taxa cobrada)
+        const parceria = v.com_parceria && p.permite_parceria !== false;
+        const bruto = Math.round(i.quantidade * Number(parceria ? p.preco_com_parceria : p.preco_sem_parceria) * 100) / 100;
+        const lavagem = Math.round(bruto * Number(p.taxa_maquina || 0)) / 100;
+        const secagem = Math.round((bruto - lavagem) * Number(p.taxa_secagem || 0)) / 100;
+        const cliente = bruto - Math.round(bruto * Number((parceria ? p.taxa_parceria : p.taxa_pista) || 0)) / 100;
+        sub = Math.round((bruto - lavagem - secagem - cliente) * 100) / 100;
         comissao += Math.round(sub * percentualComissao * 100) / 100;
       } else {
         sub = i.quantidade * Number(v.com_parceria && p.permite_parceria !== false ? p.preco_com_parceria : p.preco_sem_parceria);

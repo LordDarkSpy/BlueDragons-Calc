@@ -40,7 +40,7 @@
   let comParceria = false;
   let totalAtual = 0;
   let totalSucesso = 0;
-  let totalConfirmacao = 0; // total mostrado na confirmação (com serviço: bruto − máquina)
+  let totalConfirmacao = 0; // total mostrado na confirmação (com serviço: bruto − custos = dinheiro limpo)
   const valoresServico = { total: 0, organizacao: 0, cliente: 0 }; // o que os botões "Copiar" da confirmação copiam
   let printsAtivo = false; // canal dos prints configurado no painel
   let printArquivo = null; // print colado ou escolhido na confirmação (já reduzido)
@@ -294,15 +294,31 @@
     return produtos.filter((p) => (quantidades[p.id] || 0) > 0);
   }
 
-  // Serviço: bruto − % da máquina; do que sobra, − % da organização; o restante volta ao cliente
+  // Serviço (lavagem): bruto − % da lavagem = dinheiro molhado; − % da secagem (sobre o molhado) = dinheiro limpo.
+  // O cliente recebe bruto − taxa cobrada (pista ou parceria); a organização fica com o limpo − o do cliente
   // (mesma conta e arredondamento do banco, que recalcula ao registrar).
   const arred = (v) => Math.round(v * 100) / 100;
+  function taxaCliente(produto) {
+    return Number((comParceria && produto.permite_parceria !== false ? produto.taxa_parceria : produto.taxa_pista) || 0);
+  }
   function contaServico(produto, qtd = quantidades[produto.id] || 0) {
     const bruto = arred(qtd * precoAtual(produto)); // preço bruto pista ou parceria
-    const maquina = arred(bruto * Number(produto.taxa_maquina || 0) / 100);
-    const organizacao = arred((bruto - maquina) * Number(produto.taxa_organizacao || 0) / 100);
-    return { bruto, maquina, liquido: arred(bruto - maquina), organizacao, cliente: arred(bruto - maquina - organizacao) };
+    const lavagem = arred(bruto * Number(produto.taxa_maquina || 0) / 100);
+    const secagem = arred((bruto - lavagem) * Number(produto.taxa_secagem || 0) / 100);
+    const liquido = arred(bruto - lavagem - secagem);
+    const cliente = arred(bruto - arred(bruto * taxaCliente(produto) / 100));
+    const minutos = Number(produto.minutos_por_10mil) > 0 ? bruto / 10000 * Number(produto.minutos_por_10mil) : null;
+    return { bruto, lavagem, secagem, liquido, organizacao: arred(liquido - cliente), cliente, minutos };
   }
+
+  // Tempo da lavagem: "12 min 30 s", "1 h 05 min".
+  function tempoTexto(minutos) {
+    const s = Math.ceil(minutos * 60);
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), seg = s % 60;
+    if (h) return `${h} h ${String(m).padStart(2, '0')} min`;
+    return [m && `${m} min`, seg && `${seg} s`].filter(Boolean).join(' ') || '0 min';
+  }
+  const tempoServico = (c) => (c.minutos != null ? ` · ⏱ ${tempoTexto(c.minutos)}` : '');
 
   // Valor do item na venda: no serviço, a parte da organização.
   function valorItem(produto) {
@@ -310,7 +326,8 @@
   }
 
   // Linha do item no resumo e na confirmação.
-  // Na confirmação (confirmacao = true), o serviço vale bruto − máquina, que se divide entre organização e cliente.
+  // Na confirmação (confirmacao = true), o serviço vale o dinheiro limpo (bruto − lavagem − secagem),
+  // que se divide entre organização e cliente.
   function linhaResumo(produto, icone, confirmacao = false) {
     if (!produto.servico) {
       return `<li><span>${icone} ${esc(produto.nome)} x${qtdTexto(quantidades[produto.id])}</span><span>${formatarValor(valorItem(produto))}</span></li>`;
@@ -318,10 +335,10 @@
     const c = contaServico(produto);
     if (confirmacao) {
       return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)} x${qtdTexto(quantidades[produto.id])}</span><span>${formatarValor(c.liquido)}</span>
-      <small>Bruto ${formatarValor(c.bruto)} − máquina ${formatarValor(c.maquina)} = ${formatarValor(c.liquido)} (organização ${formatarValor(c.organizacao)} + cliente ${formatarValor(c.cliente)})</small></li>`;
+      <small>Bruto ${formatarValor(c.bruto)} − lavagem ${formatarValor(c.lavagem)}${c.secagem ? ` − secagem ${formatarValor(c.secagem)}` : ''} = ${formatarValor(c.liquido)} (organização ${formatarValor(c.organizacao)} + cliente ${formatarValor(c.cliente)})${tempoServico(c)}</small></li>`;
     }
     return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)} x${qtdTexto(quantidades[produto.id])}</span><span>${formatarValor(c.organizacao)}</span>
-      <small>Bruto ${formatarValor(c.bruto)} · Organização ${formatarValor(c.organizacao)} · <strong>Devolver ao cliente ${formatarValor(c.cliente)}</strong></small></li>`;
+      <small>Bruto ${formatarValor(c.bruto)} · Lavagem ${formatarValor(c.lavagem)}${c.secagem ? ` · Secagem ${formatarValor(c.secagem)}` : ''} · Organização ${formatarValor(c.organizacao)} · <strong>Devolver ao cliente ${formatarValor(c.cliente)}</strong>${tempoServico(c)}</small></li>`;
   }
 
   // Mostra na confirmação a parte da organização e o valor do cliente (só com serviço na venda).
@@ -492,10 +509,10 @@
     $('confirmar-tipo').textContent = comParceria ? '🤝 Parceria' : '🛣️ Pista';
     $('confirmar-cliente').textContent = cliente || '— (não informado)';
     $('confirmar-itens').innerHTML = selecionados().map((p) => linhaResumo(p, BD.iconeProduto(p, 'chip-img'), true)).join('');
-    // Com serviço: valor total = bruto − máquina (organização + cliente), sem botão de copiar; copia-se cada parte.
+    // Com serviço: valor total = bruto − custos (organização + cliente), sem botão de copiar; copia-se cada parte.
     const temServico = selecionados().some((p) => p.servico);
     totalConfirmacao = selecionados().reduce((soma, p) => soma + (p.servico ? contaServico(p).liquido : valorItem(p)), 0);
-    $('confirmar-total-rotulo').textContent = temServico ? 'Valor total (bruto − máquina)' : 'Total';
+    $('confirmar-total-rotulo').textContent = temServico ? 'Valor total (bruto − custos)' : 'Total';
     $('confirmar-total-copiar').hidden = temServico;
     valorTotal($('confirmar-total'), totalConfirmacao);
     valoresServico.total = totalAtual;
@@ -553,7 +570,7 @@
     }
 
     totalSucesso = Number(data.total);
-    // com serviço, o total mostrado continua sendo bruto − máquina (o da venda é a parte da organização)
+    // com serviço, o total mostrado continua sendo bruto − custos (o da venda é a parte da organização)
     valorTotal($('confirmar-total'), $('confirmar-total-copiar').hidden ? totalConfirmacao : totalSucesso);
     els.sucessoDetalhe.textContent = `Venda #${data.numero} · ${comParceria ? 'Parceria — ' + parceriaNome : 'Pista'} · sua comissão ${formatarValor(data.comissao)}`
       + (data.pago_cliente != null ? ` · devolver ao cliente ${formatarValor(data.pago_cliente)}` : '');
@@ -663,7 +680,7 @@
 
   async function carregarCatalogo() {
     const [resProdutos, resParcerias] = await Promise.all([
-      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, permite_parceria, servico, taxa_maquina, taxa_organizacao, botoes_quantidade').eq('ativo', true).order('ordem').order('nome'),
+      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, permite_parceria, servico, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, minutos_por_10mil, botoes_quantidade').eq('ativo', true).order('ordem').order('nome'),
       db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
     ]);
     if (resProdutos.error) {
