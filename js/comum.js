@@ -288,13 +288,16 @@
     craftTotal(craft, qtd) {
       return (craft || []).map((m) => ({
         material: m.material,
-        quantidade: Math.ceil(Math.round(Number(qtd || 0) / Math.max(Number(m.a_cada) || 1, 1) * Number(m.quantidade || 0) * 1e6) / 1e6),
+        quantidade: (() => {
+          const x = Number(qtd || 0) / Math.max(Number(m.a_cada) || 1, 1) * Number(m.quantidade || 0);
+          return Number.isInteger(Number(m.quantidade)) ? Math.ceil(Math.round(x * 1e6) / 1e6) : Math.ceil(Math.round(x * 1e8) / 1e6) / 100;
+        })(),
       })).filter((m) => m.quantidade > 0);
     },
 
     // Texto do craft por unidade: "10 Fio · 1 Solvente a cada 10.000".
     craftTexto(craft) {
-      return (craft || []).map((m) => `${m.quantidade} ${m.material}${Number(m.a_cada) > 1 ? ` a cada ${Number(m.a_cada).toLocaleString('pt-BR')}` : ''}`).join(' · ');
+      return (craft || []).map((m) => `${Number(m.quantidade).toLocaleString('pt-BR')} ${m.material}${Number(m.a_cada) > 1 ? ` a cada ${Number(m.a_cada).toLocaleString('pt-BR')}` : ''}`).join(' · ');
     },
 
     dataBR(iso) {

@@ -259,7 +259,7 @@
     if (acao === 'vender') return abrirVenda(m);
     if (acao === 'cancelar') {
       cancelando = m;
-      $('cancelar-mochila-info').textContent = `#${m.numero} — ${plural(m.quantidade, 'mochila', 'mochilas')}${m.nome ? ' para ' + m.nome : ''}`;
+      $('cancelar-mochila-info').textContent = `#${m.numero} — ${plural(m.quantidade, 'unidade', 'unidades')}${m.nome ? ' para ' + m.nome : ''}`;
       $('cancelar-mochila-motivo').value = '';
       $('cancelar-mochila-erro').hidden = true;
       return BD.abrirModal($('modal-cancelar-mochila'), $('cancelar-mochila-motivo'));

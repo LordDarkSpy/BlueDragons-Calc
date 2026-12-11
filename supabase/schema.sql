@@ -466,16 +466,21 @@ drop function if exists public._alvejante(numeric, numeric);
 drop function if exists public._alvejante(numeric, numeric, numeric);
 
 -- Craft: cada material é {"material", "quantidade", "a_cada"}: gasta "quantidade" a cada "a_cada" unidades do produto
--- (padrão 1 = por unidade; ex.: 1 Solvente a cada 10.000 de Dinheiro Sujo). Total de p_qtd unidades: por material,
--- p_qtd ÷ a_cada × quantidade, arredondado para cima. Usado na venda, na fila (lavagem e impressoras) e na previsão.
+-- (padrão 1 = por unidade; ex.: 1 Solvente a cada 10.000 de Dinheiro Sujo). A quantidade pode ser decimal (ex.: 0,27
+-- Filamento por unidade = 27% de uma carga). Total de p_qtd unidades: por material, p_qtd ÷ a_cada × quantidade,
+-- arredondado para cima: inteiro se a quantidade é inteira; com 2 casas se é decimal (soma cargas parciais).
+-- Usado na venda, na fila (lavagem e impressoras) e na previsão.
 create or replace function public._craft_total(p_craft jsonb, p_qtd numeric)
 returns jsonb
 language sql immutable
 as $$
-  select coalesce(jsonb_agg(jsonb_build_object('material', x.material, 'quantidade', x.q) order by x.ord), '[]'::jsonb)
+  select coalesce(jsonb_agg(jsonb_build_object('material', x.material, 'quantidade', trim_scale(x.q)) order by x.ord), '[]'::jsonb)
   from (
     select e->>'material' as material, ord,
-           ceil(round(coalesce(p_qtd, 0) / greatest(coalesce((e->>'a_cada')::numeric, 1), 1) * (e->>'quantidade')::numeric, 6))::bigint as q
+           case when (e->>'quantidade')::numeric = trunc((e->>'quantidade')::numeric)
+                then ceil(round(coalesce(p_qtd, 0) / greatest(coalesce((e->>'a_cada')::numeric, 1), 1) * (e->>'quantidade')::numeric, 6))
+                else ceil(round(coalesce(p_qtd, 0) / greatest(coalesce((e->>'a_cada')::numeric, 1), 1) * (e->>'quantidade')::numeric * 100, 6)) / 100
+           end as q
     from jsonb_array_elements(coalesce(p_craft, '[]'::jsonb)) with ordinality t (e, ord)
   ) x
   where x.q > 0;
@@ -801,7 +806,7 @@ as $$
 declare
   e jsonb;
   v_mat text;
-  v_qtd int;
+  v_qtd numeric;
   v_padrao text;
   v_lista jsonb := '[]'::jsonb;
   v_idx int;
@@ -852,11 +857,11 @@ begin
     continue when v_mat = '';
     if length(v_mat) > 30 then raise exception 'Nome de material muito longo (máximo 30 caracteres).'; end if;
     begin
-      v_qtd := (e->>'quantidade')::int;
+      v_qtd := trim_scale(round((e->>'quantidade')::numeric, 4));
     exception when others then
       raise exception 'Quantidade inválida para o material %.', v_mat;
     end;
-    if v_qtd is null or v_qtd < 1 or v_qtd > 9999 then raise exception 'A quantidade de % deve ser de 1 a 9999.', v_mat; end if;
+    if v_qtd is null or v_qtd <= 0 or v_qtd > 9999 then raise exception 'A quantidade de % deve ser maior que 0 e até 9999 (pode ter decimais, ex.: 0,27).', v_mat; end if;
     begin
       v_cada := coalesce(nullif(e->>'a_cada', '')::int, 1);
     exception when others then
@@ -875,7 +880,7 @@ begin
     if v_idx is null then
       v_lista := v_lista || jsonb_build_array(jsonb_build_object('material', v_mat, 'quantidade', v_qtd, 'a_cada', v_cada));
     else
-      v_lista := jsonb_set(v_lista, array[v_idx::text, 'quantidade'], to_jsonb(((v_lista->v_idx->>'quantidade')::int + v_qtd)));
+      v_lista := jsonb_set(v_lista, array[v_idx::text, 'quantidade'], to_jsonb(trim_scale((v_lista->v_idx->>'quantidade')::numeric + v_qtd)));
     end if;
   end loop;
   if jsonb_array_length(v_lista) > 15 then raise exception 'Use no máximo 15 materiais no craft.'; end if;
@@ -2450,7 +2455,7 @@ as $$
     select i.produto_nome, m.material, m.quantidade
     from public.venda_itens i join v on v.id = i.venda_id
     cross join lateral (
-      select e->>'material' as material, (e->>'quantidade')::bigint as quantidade from jsonb_array_elements(i.craft) e
+      select e->>'material' as material, (e->>'quantidade')::numeric as quantidade from jsonb_array_elements(i.craft) e
       union all select 'Placa', i.craft_placa where i.craft_placa > 0
       union all select coalesce(i.material_nome, 'Material'), i.craft_material where i.craft_material > 0
     ) m
@@ -2594,6 +2599,15 @@ returns text
 language sql immutable
 as $$ select replace(to_char(round(coalesce(p_valor, 0)), 'FM999G999G999G999G990'), ',', '.'); $$;
 
+-- Quantidade de material: inteira com ponto no milhar, ou com até 2 casas decimais (vírgula) quando fracionária.
+create or replace function public._qtd(p_valor numeric)
+returns text
+language sql immutable
+as $$
+  select case when round(coalesce(p_valor, 0), 2) = trunc(coalesce(p_valor, 0)) then public._num(p_valor)
+              else translate(to_char(round(p_valor, 2), 'FM999G999G999G990D99'), ',.', '.,') end;
+$$;
+
 -- Uma linha de tabela: textos à esquerda e números à direita, com largura fixa.
 create or replace function public._col(p_texto text, p_largura int, p_direita boolean default false)
 returns text
@@ -2703,7 +2717,7 @@ begin
     end if;
 
     -- CRAFT: 25 + 12 = 37
-    select string_agg(public._col(e->>'nome', 25) || public._col(public._num((e->>'quantidade')::numeric), 12, true), E'\n' order by ord)
+    select string_agg(public._col(e->>'nome', 25) || public._col(public._qtd((e->>'quantidade')::numeric), 12, true), E'\n' order by ord)
       into v_linhas
       from jsonb_array_elements(coalesce(r->'craft', '[]')) with ordinality t (e, ord) where ord <= 15;
     if v_linhas is not null then
@@ -2743,7 +2757,7 @@ begin
       v_prev := v_prev || public._col('PRODUTO', 20) || public._col('QTD', 5, true) || public._col('TOTAL', 12, true) || E'\n'
         || repeat('-', 37) || E'\n' || v_linhas || E'\n\n';
     end if;
-    select string_agg(public._col(e->>'nome', 25) || public._col(public._num((e->>'quantidade')::numeric), 12, true), E'\n' order by ord)
+    select string_agg(public._col(e->>'nome', 25) || public._col(public._qtd((e->>'quantidade')::numeric), 12, true), E'\n' order by ord)
       into v_linhas
       from jsonb_array_elements(coalesce(r->'previsao'->'craft', '[]')) with ordinality t (e, ord) where ord <= 15;
     if v_linhas is not null then
@@ -2840,7 +2854,7 @@ begin
 
   select coalesce(jsonb_agg(jsonb_build_object(
            'nome', p.nome, 'icone', p.icone, 'imagem', p.imagem, 'quantidade', p.q, 'total', p.q * p.preco_sem_parceria,
-           'craft', coalesce((select jsonb_agg(jsonb_build_object('nome', m->>'material', 'quantidade', (m->>'quantidade')::bigint))
+           'craft', coalesce((select jsonb_agg(jsonb_build_object('nome', m->>'material', 'quantidade', (m->>'quantidade')::numeric))
                               from jsonb_array_elements(public._craft_total(p.craft, p.q)) m), '[]'::jsonb))
          order by p.q * p.preco_sem_parceria desc), '[]'::jsonb)
     into v_prod
@@ -2866,7 +2880,7 @@ begin
       jsonb_build_object('nome', 'Pista (sem parceria)', 'quantidade', 11, 'total', v_total - round(v_total * 0.62))),
     'por_produto', v_prod,
     'craft', coalesce((select jsonb_agg(jsonb_build_object('nome', nome, 'quantidade', q) order by nome)
-                       from (select m->>'nome' as nome, sum((m->>'quantidade')::int) as q
+                       from (select m->>'nome' as nome, sum((m->>'quantidade')::numeric) as q
                              from jsonb_array_elements(v_prod) e, jsonb_array_elements(e->'craft') m group by 1) s), '[]'::jsonb));
 
   perform net.http_post(url := v_url, body := public._corpo_relatorio(r, true));
@@ -4403,7 +4417,7 @@ begin
         jsonb_build_object('name', '🏦 Depositar no painel', 'value', '**' || public._formatar_valor(l.valor_organizacao) || '**', 'inline', true),
         jsonb_build_object('name', '⏱ Tempo', 'value', v_tempo, 'inline', true))
         || case when jsonb_array_length(coalesce(l.materiais, '[]')) > 0
-             then jsonb_build_array(jsonb_build_object('name', '🧰 Materiais', 'value', left((select string_agg('**' || public._num((m->>'quantidade')::numeric) || '** ' || (m->>'material'), ' · ')
+             then jsonb_build_array(jsonb_build_object('name', '🧰 Materiais', 'value', left((select string_agg('**' || public._qtd((m->>'quantidade')::numeric) || '** ' || (m->>'material'), ' · ')
                                                                                       from jsonb_array_elements(l.materiais) m), 1024), 'inline', true))
              when l.alvejante > 0 then jsonb_build_array(jsonb_build_object('name', '🧴 ' || coalesce(l.alvejante_nome, 'Alvejante'), 'value', '**' || l.alvejante || '**', 'inline', true))
              else '[]'::jsonb end

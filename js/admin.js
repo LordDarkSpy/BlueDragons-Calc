@@ -513,7 +513,7 @@
     const linha = document.createElement('div');
     linha.className = 'linha-craft';
     linha.innerHTML = `<input type="text" class="craft-material" list="lista-materiais" maxlength="30" placeholder="Material (ex.: Ferro)" value="${esc((m && m.material) || '')}" autocomplete="off" aria-label="Material">
-      <input type="number" class="craft-quantidade" min="1" max="9999" step="1" value="${esc(String((m && m.quantidade) || 1))}" aria-label="Quantidade do material">
+      <input type="number" class="craft-quantidade" min="0.0001" max="9999" step="any" value="${esc(String((m && m.quantidade) || 1))}" aria-label="Quantidade do material">
       <span class="craft-texto">a cada</span>
       <input type="number" class="craft-a-cada" min="1" max="1000000000" step="1" value="${esc(String((m && m.a_cada) || 1))}" aria-label="A cada quantas unidades do produto">
       <span class="craft-texto">und.</span>
@@ -528,14 +528,14 @@
     caixa.querySelectorAll('.linha-craft').forEach((l) => {
       let material = l.querySelector('.craft-material').value.replace(/\s+/g, ' ').trim();
       if (!material) return;
-      const qtd = Number(l.querySelector('.craft-quantidade').value);
-      if (!Number.isInteger(qtd) || qtd < 1 || qtd > 9999) throw new Error(`A quantidade de "${material}" deve ser um número inteiro de 1 a 9999.`);
+      const qtd = Math.round(Number(String(l.querySelector('.craft-quantidade').value).replace(',', '.')) * 1e4) / 1e4;
+      if (!(qtd > 0 && qtd <= 9999)) throw new Error(`A quantidade de "${material}" deve ser maior que 0 e até 9999 (pode ter decimais, ex.: 0,27).`);
       const aCada = Number(String(l.querySelector('.craft-a-cada').value || '1').replace(/\./g, ''));
       if (!Number.isInteger(aCada) || aCada < 1 || aCada > 1e9) throw new Error(`O "a cada" de "${material}" deve ser um número inteiro de unidades (1 = por unidade).`);
       const igual = conhecidos.find((x) => semAcento(x) === semAcento(material));
       if (igual) material = igual; // mantém a mesma escrita
       const ja = lista.find((x) => semAcento(x.material) === semAcento(material) && (x.a_cada || 1) === aCada);
-      if (ja) ja.quantidade += qtd; else lista.push({ material, quantidade: qtd, a_cada: aCada });
+      if (ja) ja.quantidade = Math.round((ja.quantidade + qtd) * 1e4) / 1e4; else lista.push({ material, quantidade: qtd, a_cada: aCada });
     });
     return lista;
   }
@@ -1517,7 +1517,7 @@
       { nome: 'taxa_parceria', rotulo: 'Taxa do cliente — parceria (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_parceria, dica: 'Ex.: 30.' },
 
       { tipo: 'secao', nome: 's4', rotulo: '🔧 Craft (materiais usados)',
-        dica: 'Quanto de cada material é gasto a cada quantas unidades do produto. Ex.: 10 Fio a cada 1 (por mochila); 1 Solvente a cada 10.000 (de Dinheiro Sujo). Arredonda para cima e soma no craft do relatório e da previsão.' },
+        dica: 'Quanto de cada material é gasto a cada quantas unidades do produto. Ex.: 10 Fio a cada 1 (por unidade); 0,27 Filamento a cada 1 (27% de uma carga); 1 Alvejante a cada 10.000 (de Dinheiro Sujo). Quantidade inteira arredonda para cima em unidades; decimal soma as frações (2 casas). Entra no craft do relatório e da previsão.' },
       { nome: 'craft', rotulo: '', tipo: 'craft', valor: p.craft, sugestoes: materiaisConhecidos() },
 
       { tipo: 'secao', nome: 's5', rotulo: '🧮 Na calculadora' },
