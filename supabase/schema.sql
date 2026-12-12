@@ -1492,8 +1492,9 @@ begin
   select count(*), sum(valor_bruto), sum(coalesce(valor_maquina, 0) + coalesce(valor_secagem, 0)), sum(valor_cliente), sum(subtotal)
     into v_serv, v_lavado, v_custo, v_cliente, v_org
     from public.venda_itens where venda_id = v.id and valor_bruto is not null;
-  -- Duas informações por linha, com uma coluna vazia no meio para afastar uma da outra e uma linha entre os grupos.
+  -- Duas informações por linha, com uma coluna vazia no meio para afastar uma da outra e uma linha no topo e entre os grupos.
   v_campos := jsonb_build_array(
+    jsonb_build_object('name', repeat('─', 30), 'value', chr(8203), 'inline', false),
     jsonb_build_object('name', '👤 Vendedor', 'value', v.vendedor_nome, 'inline', true),
     jsonb_build_object('name', chr(8203), 'value', chr(8203), 'inline', true),
     jsonb_build_object('name', case when v.com_parceria then '🤝 Parceria' else '🛣️ Pista' end,
