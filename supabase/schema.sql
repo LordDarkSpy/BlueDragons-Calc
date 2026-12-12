@@ -1466,6 +1466,11 @@ declare
   v_itens text;
   v_campos jsonb;
   v_corpo jsonb;
+  v_serv int;
+  v_lavado numeric;
+  v_custo numeric;
+  v_cliente numeric;
+  v_org numeric;
 begin
   select * into c from public.configuracoes where id = 1;
   if not c.notificar_vendas or coalesce(c.webhook_vendas, '') = '' then
@@ -1476,11 +1481,7 @@ begin
   select discord_id into v_discord from public.vendedores where id = v.vendedor_id;
 
   select string_agg(coalesce('<:' || e.nome || ':' || e.emoji_id || '> ', i.icone || ' ', '')
-                    || case when i.valor_bruto is not null
-                         then '**' || i.produto_nome || '** · ' || public._formatar_valor(i.valor_bruto) || ' lavados'
-                              || E'\n　🏦 Org **' || public._formatar_valor(i.subtotal) || '**'
-                              || '  ·  💵 Cliente **' || public._formatar_valor(i.valor_cliente) || '**'
-                              || '  ·  💸 Custo ' || public._formatar_valor(coalesce(i.valor_maquina, 0) + coalesce(i.valor_secagem, 0))
+                    || case when i.valor_bruto is not null then '**' || i.produto_nome || '**'
                          else '**' || i.quantidade || '× ' || i.produto_nome || '** · ' || public._formatar_valor(i.subtotal) end,
                     E'\n' order by i.id)
     into v_itens
@@ -1488,13 +1489,25 @@ begin
     where i.venda_id = v.id;
 
 
+  -- Cada informação num campo: título em cima, valor embaixo (3 por linha).
+  select count(*), sum(valor_bruto), sum(coalesce(valor_maquina, 0) + coalesce(valor_secagem, 0)), sum(valor_cliente), sum(subtotal)
+    into v_serv, v_lavado, v_custo, v_cliente, v_org
+    from public.venda_itens where venda_id = v.id and valor_bruto is not null;
   v_campos := jsonb_build_array(
     jsonb_build_object('name', '👤 Vendedor', 'value', v.vendedor_nome, 'inline', true),
     jsonb_build_object('name', case when v.com_parceria then '🤝 Parceria' else '🛣️ Pista' end,
       'value', coalesce(nullif(v.cliente, ''), nullif(v.parceria_nome, ''), '—'), 'inline', true),
-    jsonb_build_object('name', '💰 Total', 'value', '**' || public._formatar_valor(v.total) || '**'
-      || case when coalesce(v.comissao, 0) > 0 then E'\ncomissão ' || public._formatar_valor(v.comissao) else '' end, 'inline', true)
-  );
+    jsonb_build_object('name', '🤑 Comissão', 'value', public._formatar_valor(v.comissao), 'inline', true));
+  if v_serv > 0 then
+    v_campos := v_campos || jsonb_build_array(
+      jsonb_build_object('name', '🫧 Valor lavado', 'value', public._formatar_valor(v_lavado), 'inline', true),
+      jsonb_build_object('name', '💸 Custo', 'value', public._formatar_valor(v_custo), 'inline', true),
+      jsonb_build_object('name', '💵 Cliente', 'value', '**' || public._formatar_valor(v_cliente) || '**', 'inline', true),
+      jsonb_build_object('name', '🏦 Org (painel)', 'value', '**' || public._formatar_valor(v_org) || '**', 'inline', true));
+  end if;
+  if v_serv = 0 or v.total <> v_org then
+    v_campos := v_campos || jsonb_build_object('name', '💰 Total', 'value', '**' || public._formatar_valor(v.total) || '**', 'inline', true);
+  end if;
   if coalesce(v.observacao, '') <> '' then
     v_campos := v_campos || jsonb_build_object('name', '📝 Observação', 'value', left(v.observacao, 1024));
   end if;
@@ -2657,12 +2670,10 @@ begin
 
   -- Lavagem: só o que é da organização, do cliente e o custo.
   if coalesce((l->>'quantidade')::int, 0) > 0 then
-    v_campos := v_campos || public._campo_tabela('🫧 Lavagem de dinheiro',
-         public._col('Organização', 22) || public._col(public._num((l->>'painel')::numeric), 15, true) || E'\n'
-      || public._col('Cliente', 22) || public._col(public._num((l->>'cliente')::numeric), 15, true) || E'\n'
-      || public._col('Custo', 22) || public._col(public._num((l->>'custos')::numeric), 15, true) || E'\n'
-      || repeat('─', 37) || E'\n'
-      || public._col('Valor lavado', 22) || public._col(public._num((l->>'bruto')::numeric), 15, true));
+    v_campos := v_campos || jsonb_build_array(
+      jsonb_build_object('name', '🏦 Lavagem · Org', 'value', '**' || public._formatar_valor((l->>'painel')::numeric) || '**', 'inline', true),
+      jsonb_build_object('name', '💵 Lavagem · Cliente', 'value', public._formatar_valor((l->>'cliente')::numeric), 'inline', true),
+      jsonb_build_object('name', '💸 Lavagem · Custo', 'value', public._formatar_valor((l->>'custos')::numeric), 'inline', true));
   end if;
 
   if jsonb_array_length(coalesce(r->'por_vendedor', '[]')) > 0 then
