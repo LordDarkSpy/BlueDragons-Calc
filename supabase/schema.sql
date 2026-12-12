@@ -1507,6 +1507,7 @@ begin
       'color', case when v.com_parceria then 3447003 else 2001125 end,
       'description', left(coalesce(v_itens, '—'), 4000),
       'fields', v_campos,
+      'thumbnail', jsonb_build_object('url', public._url_imagem('img/logo.png')),
       'footer', jsonb_build_object('text', 'Calculadora ' || c.nome_organizacao, 'icon_url', public._url_imagem('img/logo.png')),
       'timestamp', to_char(v.criado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
     )))
