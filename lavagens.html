@@ -203,6 +203,18 @@
     </div>
     <ul id="venda-mochila-itens" class="resumo-lista"></ul>
     <div class="resumo-total"><span>Total</span><strong id="venda-mochila-total">R$ 0</strong></div>
+    <div id="fab-print-area" class="print-area" hidden>
+      <span class="rotulo">📸 Print da venda <span class="opcional">(opcional — publicado no canal do Discord)</span></span>
+      <div id="fab-print-colar" class="print-colar" tabindex="0" role="button" aria-label="Colar ou escolher o print da venda">
+        Cole o print aqui (<kbd>Ctrl</kbd>+<kbd>V</kbd>) ou <u>clique para escolher um arquivo</u>
+      </div>
+      <input id="fab-print-arquivo" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+      <div id="fab-print-previa" class="print-previa" hidden>
+        <img id="fab-print-img" alt="Print da venda">
+        <button type="button" id="fab-print-remover" class="botao-perigo botao-pequeno">Remover print</button>
+      </div>
+    </div>
+    <p id="fab-print-status" class="dica" hidden></p>
     <p id="venda-mochila-erro" class="status erro" hidden></p>
     <div id="venda-mochila-botoes">
       <button id="venda-mochila-ok" type="button" class="botao-primario botao-bloco">✅ Registrar venda</button>
@@ -265,7 +277,7 @@
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=13"></script>
 <script src="js/lavagem-form.js?v=8"></script>
-<script src="js/mochilas.js?v=5"></script>
+<script src="js/mochilas.js?v=6"></script>
 <script src="js/lavagens.js?v=11"></script>
 </body>
 </html>

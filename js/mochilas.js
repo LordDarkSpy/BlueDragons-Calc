@@ -370,8 +370,29 @@
   // ---------------------------------------------------------------- venda do pedido concluído
   // Confirmação como a da calculadora: tipo, cliente, o produto × quantidade e o total estimado pelos preços atuais
   // (o banco refaz a conta ao registrar). Na parceria sem parceiro gravado, escolhe-se aqui.
+  // Print opcional da venda, como na lavagem: colado (Ctrl+V) ou escolhido, enviado ao canal dos prints depois de registrar.
   let vendendo = null;
+  let printsAtivo = false;
+  let vendaPrint = null;
   const modalVenda = $('modal-venda-mochila');
+  function definirVendaPrint(arquivo) {
+    vendaPrint = arquivo;
+    const img = $('fab-print-img');
+    if (img.src) URL.revokeObjectURL(img.src);
+    img.removeAttribute('src');
+    if (arquivo) img.src = URL.createObjectURL(arquivo);
+    $('fab-print-previa').hidden = !arquivo;
+    $('fab-print-colar').hidden = !!arquivo;
+  }
+  async function receberVendaPrint(arquivo) {
+    try {
+      definirVendaPrint(await BD.prepararPrint(arquivo));
+      $('fab-print-status').hidden = true;
+    } catch (erro) {
+      $('fab-print-status').textContent = '⚠️ ' + BD.mensagemErro(erro);
+      $('fab-print-status').hidden = false;
+    }
+  }
   function precoDe(m) {
     const p = produtos.find((x) => x.id === m.produto_id);
     if (!p) return null;
@@ -395,6 +416,9 @@
     $('venda-mochila-botoes').hidden = false;
     $('venda-mochila-sucesso').hidden = true;
     $('venda-mochila-icone').hidden = true;
+    definirVendaPrint(null);
+    $('fab-print-status').hidden = true;
+    $('fab-print-area').hidden = !printsAtivo;
     modalVenda.classList.remove('registrada');
     BD.abrirModal(modalVenda, precisaParceria ? $('venda-mochila-parceria') : $('venda-mochila-ok'));
   }
@@ -419,9 +443,23 @@
     $('venda-mochila-botoes').hidden = true;
     $('venda-mochila-sucesso').hidden = false;
     $('venda-mochila-fechar').focus();
+    $('fab-print-area').hidden = true;
+    const print = vendaPrint;
+    if (print) BD.enviarPrint(data.id, print, $('fab-print-status'));
     carregar();
   });
-  const fecharVenda = () => { BD.fecharModal(modalVenda); vendendo = null; };
+  const fecharVenda = () => { BD.fecharModal(modalVenda); vendendo = null; definirVendaPrint(null); };
+  document.addEventListener('paste', (e) => {
+    if (modalVenda.hidden || $('fab-print-area').hidden) return;
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith('image/'));
+    if (!item) return;
+    e.preventDefault();
+    receberVendaPrint(item.getAsFile());
+  });
+  $('fab-print-colar').addEventListener('click', () => $('fab-print-arquivo').click());
+  $('fab-print-colar').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('fab-print-arquivo').click(); } });
+  $('fab-print-arquivo').addEventListener('change', (e) => { if (e.target.files[0]) receberVendaPrint(e.target.files[0]); e.target.value = ''; });
+  $('fab-print-remover').addEventListener('click', () => definirVendaPrint(null));
   $('venda-mochila-depois').addEventListener('click', () => {
     const m = vendendo;
     fecharVenda();
@@ -445,6 +483,7 @@
 
   // Chamado pela página depois do login (lavagens.js).
   BD.iniciarMochilas = async function (p) {
+    db.rpc('prints_ativo').then(({ data }) => { printsAtivo = !!data; });
     perfil = p;
     $('mochilas-novo').hidden = !pode('agendar_mochila') || !pode('ver_calculadora');
     mostrarSetor(BD.lerSalvo('fabricacao-setor') === 'mochilas' ? 'mochilas' : 'lavagem');
