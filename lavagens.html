@@ -192,7 +192,7 @@
   <div class="modal modal-largo cartao" role="dialog" aria-modal="true" aria-labelledby="venda-mochila-titulo">
     <div id="venda-mochila-icone" class="sucesso-icone" aria-hidden="true" hidden>✓</div>
     <h2 id="venda-mochila-titulo">Registrar venda</h2>
-    <p class="modal-texto">Fabricação concluída. Confira os dados e registre a venda (preços atuais do cadastro).</p>
+    <p id="venda-mochila-texto" class="modal-texto">Fabricação concluída. Confira os dados e registre a venda.</p>
     <dl class="confirmar-dados">
       <div><dt>Tipo</dt><dd id="venda-mochila-tipo">—</dd></div>
       <div><dt>Cliente</dt><dd id="venda-mochila-cliente">—</dd></div>
@@ -202,7 +202,11 @@
       <select id="venda-mochila-parceria"></select>
     </div>
     <ul id="venda-mochila-itens" class="resumo-lista"></ul>
-    <div class="resumo-total"><span>Total</span><strong id="venda-mochila-total">R$ 0</strong></div>
+    <div class="resumo-total" hidden><span>Total</span><strong id="venda-mochila-total">R$ 0</strong></div>
+    <div class="confirmar-servico">
+      <div class="resumo-copiar"><span>🏦 Depositar no painel <small class="dica">(organização; a comissão é paga no fechamento da semana)</small></span><strong id="venda-mochila-org">R$ 0</strong>
+        <button type="button" class="botao botao-pequeno" id="venda-mochila-copiar">📋 Copiar</button></div>
+    </div>
     <div id="fab-print-area" class="print-area" hidden>
       <span class="rotulo">📸 Print da venda <span class="opcional">(opcional — publicado no canal do Discord)</span></span>
       <div id="fab-print-colar" class="print-colar" tabindex="0" role="button" aria-label="Colar ou escolher o print da venda">
@@ -277,7 +281,7 @@
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=13"></script>
 <script src="js/lavagem-form.js?v=9"></script>
-<script src="js/mochilas.js?v=6"></script>
+<script src="js/mochilas.js?v=7"></script>
 <script src="js/lavagens.js?v=12"></script>
 </body>
 </html>

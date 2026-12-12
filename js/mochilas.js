@@ -403,13 +403,15 @@
     const preco = precoDe(m);
     const precisaParceria = m.com_parceria && !m.parceria_id;
     $('venda-mochila-titulo').textContent = `Registrar venda — fabricação #${m.numero}`;
+    $('venda-mochila-texto').textContent = 'Fabricação concluída. Confira os dados e registre a venda.';
     $('venda-mochila-tipo').textContent = m.com_parceria ? '🤝 Parceria' : '🛣️ Pista';
     $('venda-mochila-cliente').textContent = m.com_parceria ? (m.parceria_nome || '— (escolha abaixo)') : (m.nome || '— (não informado)');
     $('venda-mochila-parceria-bloco').hidden = !precisaParceria;
     $('venda-mochila-parceria').innerHTML = '<option value="">Selecione o parceiro…</option>'
       + parcerias.map((p) => `<option value="${esc(p.id)}">${esc(p.nome)}</option>`).join('');
-    $('venda-mochila-itens').innerHTML = `<li><span>${esc(m.produto_nome || 'Produto')} x${num(m.quantidade)}</span><span>${preco != null ? BD.formatarValor(preco * m.quantidade) : '—'}</span></li>`;
-    $('venda-mochila-total').textContent = preco != null ? BD.formatarValor(preco * m.quantidade) : '—';
+    const prod = produtos.find((x) => x.id === m.produto_id);
+    $('venda-mochila-itens').innerHTML = `<li><span>${prod ? BD.iconeProduto(prod, 'chip-img') : '🖨️'} ${esc(m.produto_nome || 'Produto')} x${num(m.quantidade)}</span><span>${preco != null ? BD.formatarValor(preco * m.quantidade) : '—'}</span></li>`;
+    mostrarVendaTotal(preco != null ? preco * m.quantidade : null);
     $('venda-mochila-erro').hidden = true;
     $('venda-mochila-ok').disabled = false;
     $('venda-mochila-ok').textContent = '✅ Registrar venda';
@@ -438,7 +440,8 @@
     modalVenda.classList.add('registrada');
     $('venda-mochila-icone').hidden = false;
     $('venda-mochila-titulo').textContent = 'Venda registrada!';
-    $('venda-mochila-total').textContent = BD.formatarValor(data.total);
+    $('venda-mochila-texto').textContent = 'Venda salva e enviada para o Discord.';
+    mostrarVendaTotal(data.total);
     $('venda-mochila-detalhe').textContent = `Venda #${data.numero} · fabricação #${m.numero} · sua comissão ${BD.formatarValor(data.comissao)}`;
     $('venda-mochila-botoes').hidden = true;
     $('venda-mochila-sucesso').hidden = false;
@@ -447,6 +450,19 @@
     const print = vendaPrint;
     if (print) BD.enviarPrint(data.id, print, $('fab-print-status'));
     carregar();
+  });
+  // Valor a depositar no painel (o total da venda), com copiar, como na lavagem.
+  let vendaTotal = null;
+  function mostrarVendaTotal(valor) {
+    vendaTotal = valor == null ? null : Math.round(Number(valor));
+    $('venda-mochila-total').textContent = vendaTotal == null ? '—' : BD.formatarValor(vendaTotal);
+    $('venda-mochila-org').textContent = vendaTotal == null ? '—' : BD.formatarValor(vendaTotal);
+    $('venda-mochila-copiar').textContent = '📋 Copiar';
+    $('venda-mochila-copiar').disabled = vendaTotal == null;
+  }
+  $('venda-mochila-copiar').addEventListener('click', () => {
+    if (vendaTotal == null) return;
+    BD.copiar(String(vendaTotal)).then(() => { $('venda-mochila-copiar').textContent = '✅ Copiado!'; });
   });
   const fecharVenda = () => { BD.fecharModal(modalVenda); vendendo = null; definirVendaPrint(null); };
   document.addEventListener('paste', (e) => {
@@ -474,7 +490,7 @@
 
   async function carregarCatalogo() {
     const [pr, pa] = await Promise.all([
-      db.from('produtos').select('id, nome, permite_parceria, preco_sem_parceria, preco_com_parceria'),
+      db.from('produtos').select('id, nome, icone, imagem, permite_parceria, preco_sem_parceria, preco_com_parceria'),
       db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
     ]);
     produtos = pr.data || [];
