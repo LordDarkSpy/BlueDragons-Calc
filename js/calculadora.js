@@ -329,27 +329,25 @@
     return produto.servico ? contaServico(produto).organizacao : precoAtual(produto) * (quantidades[produto.id] || 0);
   }
 
-  // Linha do item no resumo e na confirmação. O serviço mostra a conta em linhas, na ordem:
-  // bruto − lavagem − secagem − cliente = depositar no painel (e o tempo estimado).
-  const pctTexto = (v) => String(Number(v || 0)).replace('.', ',') + '%';
-  function contaServicoHtml(produto, c) {
+  // Linha do item no resumo e na confirmação. O serviço mostra a conta simplificada: valor lavado, custo
+  // (lavagem + secagem), cliente e painel; na confirmação, cliente e painel ficam só nos quadros de copiar.
+  function contaServicoHtml(produto, c, curto = false) {
     const linha = (rotulo, valor, classe = '') => `<li${classe ? ` class="${classe}"` : ''}><span>${rotulo}</span><span>${valor}</span></li>`;
     return `<ul class="servico-conta">
-      ${linha('Valor bruto', formatarValor(c.bruto))}
-      ${linha(`− Lavagem (${pctTexto(produto.taxa_maquina)})`, formatarValor(c.lavagem), 'conta-custo')}
-      ${c.secagem ? linha(`− Secagem (${pctTexto(produto.taxa_secagem)} do molhado)`, formatarValor(c.secagem), 'conta-custo') : ''}
-      ${linha(`− 💵 Cliente (${pctTexto(100 - taxaCliente(produto))})`, formatarValor(c.cliente), 'conta-cliente')}
-      ${linha('= 🏦 Depositar no painel', formatarValor(c.organizacao), 'conta-painel')}
+      ${linha('🫧 Valor lavado', formatarValor(c.bruto))}
+      ${linha('💸 Custo', formatarValor(c.lavagem + c.secagem), 'conta-custo')}
+      ${curto ? '' : linha('💵 Cliente', formatarValor(c.cliente), 'conta-cliente')}
+      ${curto ? '' : linha('🏦 Painel', formatarValor(c.organizacao), 'conta-painel')}
       ${BD.craftTotal(produto.craft, quantidades[produto.id] || 0).map((m) => linha(`🧰 ${BD.esc(m.material)}`, `${m.quantidade.toLocaleString('pt-BR')} und.`, 'conta-tempo')).join('')}
       ${c.minutos != null ? linha('⏱ Tempo estimado', BD.tempoComMaquinas(c.minutos, c.bruto), 'conta-tempo') : ''}
     </ul>`;
   }
-  function linhaResumo(produto, icone) {
+  function linhaResumo(produto, icone, curto = false) {
     if (!produto.servico) {
       return `<li><span>${icone} ${esc(produto.nome)} x${qtdTexto(quantidades[produto.id])}</span><span>${formatarValor(valorItem(produto))}</span></li>`;
     }
     const c = contaServico(produto);
-    return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)}</span><span>${qtdTexto(quantidades[produto.id])} und.</span>${contaServicoHtml(produto, c)}</li>`;
+    return `<li class="resumo-servico"><span>${icone} ${esc(produto.nome)}</span><span>${qtdTexto(quantidades[produto.id])} und.</span>${contaServicoHtml(produto, c, curto)}</li>`;
   }
 
   // Mostra na confirmação a parte da organização e o valor do cliente (só com serviço na venda).
@@ -639,11 +637,13 @@
     const cliente = comParceria ? els.selectParceria.selectedOptions[0].textContent : els.cliente.value.trim();
     $('confirmar-tipo').textContent = comParceria ? '🤝 Parceria' : '🛣️ Pista';
     $('confirmar-cliente').textContent = cliente || '— (não informado)';
-    $('confirmar-itens').innerHTML = selecionados().map((p) => linhaResumo(p, BD.iconeProduto(p, 'chip-img'))).join('');
+    $('confirmar-itens').innerHTML = selecionados().map((p) => linhaResumo(p, BD.iconeProduto(p, 'chip-img'), true)).join('');
     // Com serviço: valor total = bruto − custos (organização + cliente), sem botão de copiar; copia-se cada parte.
     const temServico = selecionados().some((p) => p.servico);
     totalConfirmacao = selecionados().reduce((soma, p) => soma + (p.servico ? contaServico(p).liquido : valorItem(p)), 0);
-    $('confirmar-total-rotulo').textContent = temServico ? 'Valor total (bruto − custos)' : 'Total';
+    // Só serviço: o total some (painel e cliente já aparecem nos quadros de copiar).
+    $('confirmar-total-rotulo').textContent = 'Total';
+    $('confirmar-total').closest('.resumo-total').hidden = selecionados().every((p) => p.servico);
     $('confirmar-total-copiar').hidden = temServico;
     valorTotal($('confirmar-total'), totalConfirmacao);
     valoresServico.total = totalAtual;

@@ -140,7 +140,7 @@
           ${(l.materiais || []).length
             ? `<li><span>🧰 Materiais</span><strong>${l.materiais.map((m) => `${Number(m.quantidade).toLocaleString('pt-BR')} ${esc(m.material)}`).join(' · ')}</strong></li>`
             : Number(l.alvejante) > 0 ? `<li><span>🧴 ${esc(l.alvejante_nome || 'Alvejante')}</span><strong>${Number(l.alvejante).toLocaleString('pt-BR')} und.</strong></li>` : ''}
-          <li><span>Lavagem ${pct(l.taxa_lavagem)}${Number(l.valor_secagem) ? ` · secagem ${pct(l.taxa_secagem)}` : ''}</span><span>− ${formatarValor(Number(l.valor_lavagem) + Number(l.valor_secagem || 0))}</span></li>
+          <li><span>💸 Custo</span><span>− ${formatarValor(Number(l.valor_lavagem) + Number(l.valor_secagem || 0))}</span></li>
           <li class="lavagem-painel"><span>🏦 Depositar no painel (organização)</span><strong>${formatarValor(l.valor_organizacao)}</strong>
             <button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(Number(l.valor_organizacao)))}">📋</button></li>
           <li class="lavagem-devolver"><span>💵 Devolver ao cliente (taxa ${pct(l.taxa_cliente)})</span>
@@ -376,7 +376,7 @@
       + parcerias.map((p) => `<option value="${esc(p.id)}">${esc(p.nome)}</option>`).join('');
     $('venda-lavagem-parceria').classList.remove('invalido');
     $('venda-lavagem-itens').innerHTML = `<li class="resumo-servico"><span>${servico ? BD.iconeProduto(servico, 'chip-img') : '🫧'} ${esc(l.produto_nome)}${qtd ? ` x${qtd.toLocaleString('pt-BR')}` : ''}</span><span>${formatarValor(limpo)}</span>
-      <small>Bruto ${formatarValor(l.valor)} − lavagem ${formatarValor(l.valor_lavagem)}${Number(l.valor_secagem) ? ` − secagem ${formatarValor(l.valor_secagem)}` : ''} = ${formatarValor(limpo)} (painel ${formatarValor(l.valor_organizacao)} + cliente ${formatarValor(l.valor_cliente)})</small></li>`;
+      <small>🫧 Valor lavado ${formatarValor(l.valor)} · 💸 custo ${formatarValor(Number(l.valor_lavagem || 0) + Number(l.valor_secagem || 0))}</small></li>`;
     $('venda-lavagem-total').textContent = formatarValor(limpo);
     mostrarVendaValores(l.valor_organizacao, l.valor_cliente);
     definirVendaPrint(null);

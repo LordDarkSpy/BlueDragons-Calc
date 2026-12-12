@@ -139,8 +139,7 @@
     if (!s || !valor) { lista.innerHTML = ''; return; }
     const c = BD.contaLavagem(s, valor, comParceria());
     lista.innerHTML = `
-      <li><span>Lavagem (${BD.esc(String(Number(s.taxa_maquina || 0)).replace('.', ','))}%)</span><span>− ${formatarValor(c.lavagem)}</span></li>
-      ${c.secagem ? `<li><span>Secagem (${BD.esc(String(Number(s.taxa_secagem || 0)).replace('.', ','))}% do molhado)</span><span>− ${formatarValor(c.secagem)}</span></li>` : ''}
+      <li><span>💸 Custo</span><span>− ${formatarValor(c.lavagem + c.secagem)}</span></li>
       <li><span>🏦 Depositar no painel (organização)</span><strong>${formatarValor(c.organizacao)}</strong></li>
       <li class="lavagem-previa-cliente"><span>💵 Devolver ao cliente (taxa ${BD.esc(String(c.taxa).replace('.', ','))}%)</span><strong>${formatarValor(c.cliente)}</strong></li>
       ${BD.materiaisLavagem(s, valor, comParceria()).map((m) => `<li><span>🧰 ${BD.esc(m.material)}</span><span>${m.quantidade.toLocaleString('pt-BR')} und.</span></li>`).join('')}
