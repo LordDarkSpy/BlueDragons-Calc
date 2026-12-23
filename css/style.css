@@ -1319,5 +1319,8 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 .lavagem-previa .lavagem-previa-pagar { align-items: center; gap: 10px; }
 .lavagem-previa .lavagem-previa-pagar strong { margin-left: auto; }
 .participante-responsavel { border-color: var(--amarelo); padding-right: 10px; }
+.participante-trocar { cursor: pointer; font: inherit; color: inherit; }
+.participante-trocar small { opacity: 0.7; margin-left: 4px; }
+.participante-trocar:hover { background: rgba(241, 196, 15, 0.12); }
 .acao-divisao { margin: 6px 0 0; font-weight: 600; color: var(--verde); }
 .acao-divisao:empty { display: none; }

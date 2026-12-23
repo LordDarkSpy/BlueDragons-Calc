@@ -257,12 +257,14 @@
     const fonte = $(`${o.prefixo}s-fonte`); // opcional
     const sel = { lista: [] };
     let visiveis = [];
+    let editando = false; // com "padrao": a busca só aparece depois de clicar no chip padrão
 
     function desenhar() {
-      caixa.innerHTML = (o.fixo ? o.fixo() : '') + sel.lista.map((x, i) => `<span class="participante-chip" title="${esc(x.id ? 'Membro do Discord' : 'Nome digitado')}">
+      const padrao = o.padrao && !sel.lista.length && !editando ? o.padrao() : '';
+      caixa.innerHTML = (o.fixo ? o.fixo() : '') + padrao + sel.lista.map((x, i) => `<span class="participante-chip" title="${esc(x.id ? 'Membro do Discord' : 'Nome digitado')}">
         ${x.id ? '' : '✍️ '}${esc(x.nome)}<button type="button" data-tirar="${i}" aria-label="Tirar ${esc(x.nome)}">✕</button></span>`).join('');
       // Um só (P1): escolhido, o campo de busca some até tirar.
-      busca.closest('.participantes-busca').hidden = !!(o.unico && sel.lista.length);
+      busca.closest('.participantes-busca').hidden = !!(o.unico && sel.lista.length) || !!padrao;
       if (o.aoMudar) o.aoMudar(sel);
     }
     function filtrar() {
@@ -288,6 +290,7 @@
         novo = { id: visiveis[op].id, nome: visiveis[op].nome };
       }
       if (novo) sel.lista = o.unico ? [novo] : sel.lista.concat(novo);
+      if (novo) editando = false;
       busca.value = '';
       desenhar();
       filtrar();
@@ -295,6 +298,12 @@
     }
 
     caixa.addEventListener('click', (e) => {
+      if (e.target.closest('[data-editar]')) {
+        editando = true;
+        desenhar();
+        busca.focus();
+        return;
+      }
       const b = e.target.closest('[data-tirar]');
       if (!b) return;
       sel.lista.splice(Number(b.dataset.tirar), 1);
@@ -318,7 +327,11 @@
       }, 350);
     });
     busca.addEventListener('focus', filtrar);
-    busca.addEventListener('blur', () => setTimeout(filtrar, 150));
+    busca.addEventListener('blur', () => setTimeout(() => {
+      // saiu sem escolher: volta ao chip padrão
+      if (o.padrao && editando && !busca.value.trim() && document.activeElement !== busca) { editando = false; desenhar(); }
+      filtrar();
+    }, 150));
     busca.addEventListener('keydown', (e) => {
       const itens = ul.querySelectorAll('li');
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -349,7 +362,7 @@
     if ($(`${o.prefixo}s-atualizar`)) $(`${o.prefixo}s-atualizar`).addEventListener('click', carregarMembros);
 
     sel.atualizar = () => { if (fonte) fonte.textContent = membrosInfo; filtrar(); };
-    sel.limpar = () => { sel.lista = []; busca.value = ''; desenhar(); };
+    sel.limpar = () => { sel.lista = []; busca.value = ''; editando = false; desenhar(); };
     sel.desenhar = desenhar;
     seletores.push(sel);
     desenhar();
@@ -376,7 +389,11 @@
     },
   });
   const desenharParticipantes = () => seletorParticipantes.desenhar();
-  seletorResponsavel = criarSeletor({ prefixo: 'acao-responsavel', unico: true, aoMudar: desenharParticipantes });
+  // Padrão: você. Clicando no seu nome aparece a busca para escolher outro responsável; ✕ volta para você.
+  seletorResponsavel = criarSeletor({
+    prefixo: 'acao-responsavel', unico: true, aoMudar: desenharParticipantes,
+    padrao: () => `<button type="button" class="participante-chip participante-responsavel participante-trocar" data-editar title="Clique para escolher outro responsável">👑 ${esc((perfil && (perfil.nome || perfil.apelido)) || 'Você')} <small>✏️ trocar</small></button>`,
+  });
 
   // P1 da meta: um só; o bônus da entrada vai para ele.
   const seletorP1 = criarSeletor({
