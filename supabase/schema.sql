@@ -281,6 +281,43 @@ create table if not exists public.acoes (
   cancelada_por text
 );
 create index if not exists acoes_data_idx on public.acoes (criado_em);
+-- Participantes: [{id (Discord, opcional), nome}]. O bônus da ação é dividido igualmente entre eles e o responsável
+-- (quem registrou), que sempre entra na divisão.
+alter table public.acoes add column if not exists participantes jsonb not null default '[]'::jsonb;
+
+-- Pagamento semanal por pessoa: "chave" = id do cadastro (vendedores.id) ou, para participante de ação sem cadastro,
+-- 'd:<id do Discord>' (ou 'n:<nome>' para nome digitado). Quem se cadastra depois passa a receber pelo cadastro.
+alter table public.pagamentos alter column vendedor_id drop not null;
+alter table public.pagamentos add column if not exists discord_id text;
+alter table public.pagamentos add column if not exists chave text;
+update public.pagamentos p set chave = p.vendedor_id::text,
+  discord_id = coalesce(p.discord_id, (select v.discord_id from public.vendedores v where v.id = p.vendedor_id))
+where p.chave is null;
+create index if not exists pagamentos_chave_idx on public.pagamentos (semana_inicio, chave);
+
+-- Partes do bônus de uma ação: o responsável + os participantes, sem repetir (pelo cadastro, pelo id do Discord ou
+-- pelo nome), cada um com bônus ÷ quantidade.
+create or replace function public._acao_partes(p_vendedor_id uuid, p_vendedor_nome text, p_participantes jsonb, p_bonus numeric)
+returns table (chave text, vendedor_id uuid, discord_id text, nome text, parte numeric, responsavel boolean)
+language sql stable
+set search_path = public
+as $$
+  with r as (
+    select vd.id as vid, vd.discord_id as did, coalesce(vd.nome_discord, vd.nome, p_vendedor_nome) as nome, 0::bigint as ord
+    from (select 1) x left join public.vendedores vd on vd.id = p_vendedor_id
+    union all
+    select vd.id, coalesce(vd.discord_id, nullif(e->>'id', '')), coalesce(nullif(e->>'nome', ''), vd.nome_discord, vd.nome), o
+    from jsonb_array_elements(case when jsonb_typeof(p_participantes) = 'array' then p_participantes else '[]'::jsonb end)
+         with ordinality t(e, o)
+    left join public.vendedores vd on nullif(e->>'id', '') is not null and vd.discord_id = e->>'id'
+  ),
+  k as (
+    select distinct on (y.chave) y.* from (
+      select coalesce(r.vid::text, 'd:' || r.did, 'n:' || lower(r.nome)) as chave, r.* from r where coalesce(r.nome, '') <> ''
+    ) y order by y.chave, y.ord
+  )
+  select k.chave, k.vid, k.did, k.nome, round(coalesce(p_bonus, 0) / (select count(*) from k), 2), k.ord = 0 from k order by k.ord;
+$$;
 
 create table if not exists public.metas_p1 (
   id uuid primary key default gen_random_uuid(),
@@ -1823,7 +1860,9 @@ begin
    where vendedor_id = v_vendedor.id and not cancelada and criado_em >= v_inicio;
   -- bônus das ações e metas de P1 registradas na semana
   v_res := v_res || jsonb_build_object('bonus',
-    coalesce((select sum(bonus) from public.acoes where vendedor_id = v_vendedor.id and not cancelada and criado_em >= v_inicio), 0)
+    coalesce((select sum(p.parte) from public.acoes a
+              cross join lateral public._acao_partes(a.vendedor_id, a.vendedor_nome, a.participantes, a.bonus) p
+              where not a.cancelada and a.criado_em >= v_inicio and p.vendedor_id = v_vendedor.id), 0)
     + coalesce((select sum(bonus) from public.metas_p1 where vendedor_id = v_vendedor.id and not cancelada and criado_em >= v_inicio), 0));
   return v_res;
 end;
@@ -2577,6 +2616,10 @@ as $$
     select x.* from public.metas_p1 x, periodo
     where not x.cancelada and x.criado_em >= periodo.ini and x.criado_em < periodo.fim
   ),
+  -- partes do bônus de cada ação (dividido igualmente entre o responsável e os participantes)
+  ap as (
+    select p.* from a cross join lateral public._acao_partes(a.vendedor_id, a.vendedor_nome, a.participantes, a.bonus) p
+  ),
   -- materiais usados em cada item vendido
   ic as (
     select i.produto_nome, m.material, m.quantidade
@@ -2602,7 +2645,7 @@ as $$
     'metas_p1', (select jsonb_build_object('quantidade', count(*), 'valor', coalesce(sum(valor), 0), 'bonus', coalesce(sum(bonus), 0)) from mp),
     'percentual_bonus_acao', (select percentual_bonus_acao from public.configuracoes where id = 1),
     'percentual_bonus_p1', (select percentual_bonus_p1 from public.configuracoes where id = 1),
-    'a_pagar', (select coalesce(sum(comissao), 0) from v) + (select coalesce(sum(bonus), 0) from a) + (select coalesce(sum(bonus), 0) from mp),
+    'a_pagar', (select coalesce(sum(comissao), 0) from v) + (select coalesce(sum(parte), 0) from ap) + (select coalesce(sum(bonus), 0) from mp),
     -- Serviço de lavagem: vendas registradas ao concluir a lavagem (itens com valor bruto).
     'lavagens', (
       select jsonb_build_object('quantidade', count(*), 'bruto', coalesce(sum(i.valor_bruto), 0),
@@ -2613,30 +2656,35 @@ as $$
       from public.venda_itens i join v on v.id = i.venda_id where i.valor_bruto is not null),
     -- Previsão da semana seguinte (vendas esperadas e materiais de craft), pelo histórico.
     'previsao', public._previsao(p_fim),
-    -- Pagamento de cada um na semana: comissão das vendas + bônus das ações e das metas de P1 que registrou.
+    -- Pagamento de cada um na semana: comissão das vendas + a parte do bônus das ações em que participou (ou foi o
+    -- responsável) + o bônus das metas de P1 que registrou. Participante sem cadastro entra pelo id do Discord.
     'por_vendedor', coalesce((
       select jsonb_agg(x order by x.total desc, x.a_pagar desc) from (
         select s.*, s.comissao + s.bonus_acoes + s.bonus_p1 as a_pagar,
                coalesce(pg.pago, 0) as pago, greatest(s.comissao + s.bonus_acoes + s.bonus_p1 - coalesce(pg.pago, 0), 0) as pendente,
                pg.pago_em, pg.pago_por
         from (
-          select g.vendedor_id, coalesce(max(vd.nome_discord), max(vd.nome), max(g.nome)) as nome,
-                 max(vd.avatar) as avatar, max(vd.id_pagamento) as id_pagamento, max(vd.discord_id) as discord_id,
+          select g.chave, (array_agg(g.vendedor_id) filter (where g.vendedor_id is not null))[1] as vendedor_id,
+                 coalesce(max(vd.nome_discord), max(vd.nome), max(g.nome)) as nome,
+                 max(vd.avatar) as avatar, max(vd.id_pagamento) as id_pagamento, coalesce(max(vd.discord_id), max(g.discord_id)) as discord_id,
+                 bool_and(g.vendedor_id is null) as sem_cadastro,
                  sum(g.vendas) as quantidade, sum(g.total) as total, sum(g.comissao) as comissao,
                  sum(g.acoes) as acoes, sum(g.bonus_acoes) as bonus_acoes, sum(g.metas) as metas_p1, sum(g.bonus_p1) as bonus_p1
           from (
-            select v.vendedor_id, v.vendedor_nome as nome, 1 as vendas, v.total, v.comissao,
+            select v.vendedor_id::text as chave, v.vendedor_id, null::text as discord_id, v.vendedor_nome as nome, 1 as vendas, v.total, v.comissao,
                    0 as acoes, 0::numeric as bonus_acoes, 0 as metas, 0::numeric as bonus_p1 from v
-            union all select a.vendedor_id, a.vendedor_nome, 0, 0, 0, 1, a.bonus, 0, 0 from a
-            union all select mp.vendedor_id, mp.vendedor_nome, 0, 0, 0, 0, 0, 1, mp.bonus from mp
+            union all select ap.chave, ap.vendedor_id, ap.discord_id, ap.nome, 0, 0, 0, 1, ap.parte, 0, 0 from ap
+            union all select mp.vendedor_id::text, mp.vendedor_id, null, mp.vendedor_nome, 0, 0, 0, 0, 0, 1, mp.bonus from mp
           ) g left join public.vendedores vd on vd.id = g.vendedor_id
-          group by g.vendedor_id
+          group by g.chave
         ) s
         left join lateral (
           select sum(p.valor) as pago, max(p.pago_em) as pago_em,
                  (array_agg(p.pago_por_nome order by p.pago_em desc))[1] as pago_por
           from public.pagamentos p
-          where p.vendedor_id = s.vendedor_id and p.semana_inicio = public._inicio_semana(p_inicio)
+          where p.semana_inicio = public._inicio_semana(p_inicio)
+            and (p.chave = s.chave or (s.vendedor_id is not null and p.vendedor_id = s.vendedor_id)
+                 or (s.discord_id is not null and p.discord_id = s.discord_id))
         ) pg on true
       ) x), '[]'::jsonb),
     'por_parceria', coalesce((
@@ -3059,7 +3107,9 @@ $$;
 
 -- Registra o pagamento semanal de um usuário (comissão das vendas + bônus das ações e metas de P1) e avisa no Discord.
 -- O valor é calculado aqui (o que ainda falta pagar), nunca vem do navegador.
-create or replace function public.registrar_pagamento(p_vendedor_id uuid, p_semana_inicio date, p_observacao text default null)
+drop function if exists public.registrar_pagamento(uuid, date, text);
+-- p_chave: a chave da linha do relatório (id do cadastro, ou 'd:<id do Discord>' de participante de ação sem cadastro).
+create or replace function public.registrar_pagamento(p_chave text, p_semana_inicio date, p_observacao text default null)
 returns jsonb
 language plpgsql volatile security definer
 set search_path = public
@@ -3068,6 +3118,7 @@ declare
   c public.configuracoes;
   vd public.vendedores;
   eu public.vendedores;
+  r jsonb;
   v_ini date := public._inicio_semana(p_semana_inicio);
   v_comissao numeric;
   v_vendas numeric;
@@ -3077,6 +3128,7 @@ declare
   v_valor numeric;
   v_obs text := nullif(btrim(coalesce(p_observacao, '')), '');
   v_nome text;
+  v_discord text;
   v_quem text;
   v_url text;
   v_id uuid;
@@ -3088,56 +3140,52 @@ begin
   if v_ini is null then
     raise exception 'Semana inválida.';
   end if;
+  if coalesce(p_chave, '') = '' then
+    raise exception 'Informe quem recebe.';
+  end if;
   if length(v_obs) > 300 then
     raise exception 'A observação pode ter no máximo 300 caracteres.';
   end if;
-  select * into vd from public.vendedores where id = p_vendedor_id;
-  if vd.id is null then
-    raise exception 'Vendedor não encontrado.';
-  end if;
 
   -- Evita pagamento em dobro com dois cliques (ou dois admins) ao mesmo tempo.
-  perform pg_advisory_xact_lock(hashtext('pagamento:' || p_vendedor_id::text || ':' || v_ini::text));
+  perform pg_advisory_xact_lock(hashtext('pagamento:' || p_chave || ':' || v_ini::text));
 
-  select coalesce(sum(ve.comissao), 0) into v_vendas
-  from public.vendas ve
-  where ve.vendedor_id = p_vendedor_id and not ve.cancelada
-    and ve.criado_em >= (v_ini::timestamp at time zone 'America/Sao_Paulo')
-    and ve.criado_em < ((v_ini + 7)::timestamp at time zone 'America/Sao_Paulo');
-  select coalesce(sum(x.bonus), 0) into v_bonus_acoes from public.acoes x
-  where x.vendedor_id = p_vendedor_id and not x.cancelada
-    and x.criado_em >= (v_ini::timestamp at time zone 'America/Sao_Paulo')
-    and x.criado_em < ((v_ini + 7)::timestamp at time zone 'America/Sao_Paulo');
-  select coalesce(sum(x.bonus), 0) into v_bonus_p1 from public.metas_p1 x
-  where x.vendedor_id = p_vendedor_id and not x.cancelada
-    and x.criado_em >= (v_ini::timestamp at time zone 'America/Sao_Paulo')
-    and x.criado_em < ((v_ini + 7)::timestamp at time zone 'America/Sao_Paulo');
-  v_comissao := v_vendas + v_bonus_acoes + v_bonus_p1;
-  select coalesce(sum(valor), 0) into v_pago
-  from public.pagamentos where vendedor_id = p_vendedor_id and semana_inicio = v_ini;
-
-  v_valor := v_comissao - v_pago;
+  -- A linha da pessoa no relatório da semana (comissão + bônus, já descontado o que foi pago).
+  select e into r from jsonb_array_elements(public._relatorio(v_ini, v_ini + 6)->'por_vendedor') e where e->>'chave' = p_chave;
+  if r is null then
+    raise exception 'Não há valor a pagar para esta pessoa nesta semana.';
+  end if;
+  v_vendas := (r->>'comissao')::numeric;
+  v_bonus_acoes := (r->>'bonus_acoes')::numeric;
+  v_bonus_p1 := (r->>'bonus_p1')::numeric;
+  v_comissao := (r->>'a_pagar')::numeric;
+  v_pago := (r->>'pago')::numeric;
+  v_valor := (r->>'pendente')::numeric;
   if v_valor <= 0 then
-    raise exception 'Não há valor pendente para este vendedor nesta semana.';
+    raise exception 'Não há valor pendente para esta pessoa nesta semana.';
   end if;
 
+  if r->>'vendedor_id' is not null then select * into vd from public.vendedores where id = (r->>'vendedor_id')::uuid; end if;
   eu := public._vendedor_atual();
-  v_nome := coalesce(vd.nome_discord, vd.nome);
+  v_nome := coalesce(vd.nome_discord, vd.nome, r->>'nome');
+  v_discord := coalesce(nullif(vd.discord_id, ''), nullif(r->>'discord_id', ''));
   v_quem := coalesce(eu.nome_discord, eu.nome, 'Administrador');
 
-  insert into public.pagamentos (vendedor_id, vendedor_nome, semana_inicio, valor, observacao, pago_por_discord, pago_por_nome)
-  values (vd.id, v_nome, v_ini, v_valor, v_obs, public._discord_id(), v_quem)
+  insert into public.pagamentos (vendedor_id, vendedor_nome, discord_id, chave, semana_inicio, valor, observacao, pago_por_discord, pago_por_nome)
+  values (vd.id, v_nome, v_discord, p_chave, v_ini, v_valor, v_obs, public._discord_id(), v_quem)
   returning id into v_id;
 
-  -- Notificação (🔔) só para quem recebeu.
-  insert into public.novidades (tipo, titulo, descricao, publicada, autor_uid, autor, para_vendedor)
-  values ('pagamento', 'Pagamento recebido: ' || public._formatar_valor(v_valor),
-    concat_ws(' · ', 'Pagamento da semana ' || to_char(v_ini, 'DD/MM') || ' a ' || to_char(v_ini + 6, 'DD/MM/YYYY'),
-      case when v_bonus_acoes + v_bonus_p1 > 0 then 'comissão ' || public._formatar_valor(v_vendas)
-        || case when v_bonus_acoes > 0 then ' + bônus de ações ' || public._formatar_valor(v_bonus_acoes) else '' end
-        || case when v_bonus_p1 > 0 then ' + bônus de P1 ' || public._formatar_valor(v_bonus_p1) else '' end end,
-      'Pago por ' || v_quem, v_obs),
-    true, auth.uid(), v_quem, vd.id);
+  -- Notificação (🔔) só para quem recebeu (quem tem cadastro).
+  if vd.id is not null then
+    insert into public.novidades (tipo, titulo, descricao, publicada, autor_uid, autor, para_vendedor)
+    values ('pagamento', 'Pagamento recebido: ' || public._formatar_valor(v_valor),
+      concat_ws(' · ', 'Pagamento da semana ' || to_char(v_ini, 'DD/MM') || ' a ' || to_char(v_ini + 6, 'DD/MM/YYYY'),
+        case when v_bonus_acoes + v_bonus_p1 > 0 then 'comissão ' || public._formatar_valor(v_vendas)
+          || case when v_bonus_acoes > 0 then ' + bônus de ações ' || public._formatar_valor(v_bonus_acoes) else '' end
+          || case when v_bonus_p1 > 0 then ' + bônus de P1 ' || public._formatar_valor(v_bonus_p1) else '' end end,
+        'Pago por ' || v_quem, v_obs),
+      true, auth.uid(), v_quem, vd.id);
+  end if;
 
   -- Aviso no Discord (falha no envio não desfaz o pagamento).
   begin
@@ -3145,8 +3193,8 @@ begin
     v_url := coalesce(nullif(c.webhook_pagamentos, ''), nullif(c.webhook_relatorios, ''), nullif(c.webhook_vendas, ''));
     if v_url is not null then
       v_campos := jsonb_build_array(
-        jsonb_build_object('name', '👤 Vendedor', 'value',
-          case when coalesce(vd.discord_id, '') <> '' then '<@' || vd.discord_id || '>' || E'\n' || v_nome else v_nome end, 'inline', true),
+        jsonb_build_object('name', '👤 Recebe', 'value',
+          case when v_discord is not null then '<@' || v_discord || '>' || E'\n' || v_nome else v_nome end, 'inline', true),
         jsonb_build_object('name', '🗓️ Semana', 'value', to_char(v_ini, 'DD/MM') || ' a ' || to_char(v_ini + 6, 'DD/MM/YYYY'), 'inline', true),
         jsonb_build_object('name', '💰 Valor pago', 'value', '**' || public._formatar_valor(v_valor) || '**', 'inline', true),
         jsonb_build_object('name', '🆔 ID para pagamento', 'value', coalesce('`' || nullif(vd.id_pagamento, '') || '`', '—'), 'inline', true),
@@ -3168,10 +3216,9 @@ begin
       perform net.http_post(url := v_url, body := jsonb_build_object(
         'username', c.nome_organizacao || ' — Pagamentos',
         'avatar_url', public._url_imagem('img/logo.png'),
-        'content', case when coalesce(vd.discord_id, '') <> ''
-          then '💸 <@' || vd.discord_id || '>, seu pagamento da semana foi feito!' end,
+        'content', case when v_discord is not null then '💸 <@' || v_discord || '>, seu pagamento da semana foi feito!' end,
         'allowed_mentions', jsonb_build_object('parse', '[]'::jsonb, 'users',
-          case when coalesce(vd.discord_id, '') <> '' then jsonb_build_array(vd.discord_id) else '[]'::jsonb end),
+          case when v_discord is not null then jsonb_build_array(v_discord) else '[]'::jsonb end),
         'embeds', jsonb_build_array(jsonb_build_object(
           'title', '💸 Pagamento registrado',
           'color', 3066993,
@@ -4166,7 +4213,7 @@ grant execute on function public.revogar_acessos_codigo(uuid) to authenticated;
 grant execute on function public.resgatar_codigo_acesso(text) to authenticated;
 grant execute on function public.relatorio_periodo(date, date) to authenticated;
 grant execute on function public.enviar_relatorio_discord(date) to authenticated;
-grant execute on function public.registrar_pagamento(uuid, date, text) to authenticated;
+grant execute on function public.registrar_pagamento(text, date, text) to authenticated;
 grant execute on function public.encerrar_parceria(uuid, text) to authenticated;
 grant execute on function public.cancelar_venda(uuid, text) to authenticated;
 grant execute on function public.reativar_venda(uuid) to authenticated;
@@ -5785,12 +5832,14 @@ begin
     v_campos := jsonb_build_array(
       jsonb_build_object('name', 'Resultado', 'value', case when a.vitoria then '🏆 **Vitória**' else '💀 **Derrota**' end, 'inline', true),
       jsonb_build_object('name', '💰 Dinheiro ganho', 'value', '**' || public._formatar_valor(a.valor) || '**', 'inline', true),
-      jsonb_build_object('name', '🎁 Bônus (' || v_pct || ')', 'value', public._formatar_valor(a.bonus), 'inline', true),
-      jsonb_build_object('name', '👤 Registrado por', 'value', coalesce('<@' || nullif(v_discord, '') || '>' || E'\n', '') || a.vendedor_nome, 'inline', true));
-    if jsonb_array_length(a.participantes) > 0 then
-      v_campos := v_campos || jsonb_build_object('name', '👥 Participantes (' || jsonb_array_length(a.participantes) || ')',
-        'value', left((select string_agg(coalesce('<@' || (e->>'id') || '>', e->>'nome'), ', ') from jsonb_array_elements(a.participantes) e), 1024));
-    end if;
+      jsonb_build_object('name', '🎁 Bônus (' || v_pct || ')', 'value', public._formatar_valor(a.bonus)
+        || (select case when count(*) > 1 then E'\n÷ ' || count(*) || ' = **' || public._formatar_valor(min(parte)) || '** cada' else '' end
+            from public._acao_partes(a.vendedor_id, a.vendedor_nome, a.participantes, a.bonus)), 'inline', true),
+      jsonb_build_object('name', '👑 Responsável', 'value', coalesce('<@' || nullif(v_discord, '') || '>' || E'\n', '') || a.vendedor_nome, 'inline', true));
+    v_campos := v_campos || (
+      select jsonb_build_object('name', '👥 Participantes (' || count(*) || ')',
+        'value', left(string_agg(coalesce('<@' || pt.discord_id || '>', pt.nome) || case when pt.responsavel then ' 👑' else '' end, ', '), 1024))
+      from public._acao_partes(a.vendedor_id, a.vendedor_nome, a.participantes, a.bonus) pt);
     if a.observacao is not null then
       v_campos := v_campos || jsonb_build_object('name', '📝 Observação', 'value', left(a.observacao, 1024));
     end if;
@@ -5851,13 +5900,18 @@ begin
   if length(v_nome) < 2 then raise exception 'Informe o nome da ação.'; end if;
   if p_vitoria is null then raise exception 'Informe se a ação foi vitória ou derrota.'; end if;
   if v_valor < 0 or v_valor > 99999999999999 then raise exception 'Dinheiro ganho inválido.'; end if;
-  if jsonb_array_length(v_part) > 100 then raise exception 'Informe no máximo 100 participantes.'; end if;
+  -- O responsável (quem registra) sempre entra na divisão do bônus: vai primeiro na lista.
+  v_part := public._participantes_limpos(jsonb_build_array(jsonb_build_object(
+    'id', v_vendedor.discord_id, 'nome', coalesce(v_vendedor.nome_discord, v_vendedor.nome))) || v_part);
+  if jsonb_array_length(v_part) > 101 then raise exception 'Informe no máximo 100 participantes.'; end if;
   insert into public.acoes (nome, vitoria, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, participantes)
   values (v_nome, p_vitoria, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct, 2),
           v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome), v_part)
   returning * into a;
   perform public._notificar_registro('acao', a.id);
-  return jsonb_build_object('id', a.id, 'numero', a.numero, 'bonus', a.bonus, 'percentual', a.percentual);
+  return jsonb_build_object('id', a.id, 'numero', a.numero, 'bonus', a.bonus, 'percentual', a.percentual,
+    'participantes', jsonb_array_length(a.participantes),
+    'parte', round(a.bonus / greatest(jsonb_array_length(a.participantes), 1), 2));
 end;
 $$;
 
@@ -5923,7 +5977,20 @@ begin
 
   v_ini := public._inicio_semana((v_criado at time zone 'America/Sao_Paulo')::date);
   perform pg_advisory_xact_lock(hashtext('pagamento:' || coalesce(v_vendedor::text, '') || ':' || v_ini::text));
-  select * into pg from public.pagamentos where vendedor_id = v_vendedor and semana_inicio = v_ini order by pago_em desc limit 1;
+  if p_tipo = 'acao' then
+    -- Ação: o bônus foi dividido; bloqueia se qualquer um que recebeu parte já foi pago na semana.
+    select pg2.* into pg
+    from public.acoes a
+    cross join lateral public._acao_partes(a.vendedor_id, a.vendedor_nome, a.participantes, a.bonus) pt
+    join public.pagamentos pg2 on pg2.semana_inicio = v_ini
+      and (pg2.chave = pt.chave or (pt.vendedor_id is not null and pg2.vendedor_id = pt.vendedor_id)
+           or (pt.discord_id is not null and pg2.discord_id = pt.discord_id))
+    where a.id = p_id
+    order by pg2.pago_em desc limit 1;
+    if pg.id is not null then v_nome := pg.vendedor_nome; end if;
+  else
+    select * into pg from public.pagamentos where vendedor_id = v_vendedor and semana_inicio = v_ini order by pago_em desc limit 1;
+  end if;
   if pg.id is not null then
     raise exception 'Não é possível cancelar o registro #%: o pagamento de % da semana de % a % já foi feito em % por %. O valor pago já inclui este bônus.',
       v_numero, v_nome, to_char(v_ini, 'DD/MM'), to_char(v_ini + 6, 'DD/MM/YYYY'),

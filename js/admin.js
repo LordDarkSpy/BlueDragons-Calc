@@ -368,7 +368,7 @@
         const s = situacaoPagamento(x);
         const bonus = (v, n, rot) => (Number(v) > 0 ? `${formatarValor(v)}<br><span class="dica">${n} ${rot}</span>` : '—');
         return `<tr>
-          <td><strong>${esc(x.nome)}</strong></td>
+          <td><strong>${esc(x.nome)}</strong>${x.sem_cadastro ? '<br><span class="dica">sem cadastro no site (participante de ação)</span>' : ''}</td>
           <td class="num">${x.quantidade}</td>
           <td class="num">${formatarValor(x.total)}</td>
           <td class="num">${formatarValor(x.comissao)}</td>
@@ -376,7 +376,7 @@
           <td class="num">${bonus(x.bonus_p1, x.metas_p1, 'entrada(s)')}</td>
           <td class="num"><strong>${formatarValor(aPagar(x))}</strong></td>
           <td>${s.html}</td>
-          <td class="acao">${s.pendente > 0 && x.vendedor_id && pode('registrar_pagamento') ? `<button type="button" class="botao-sucesso botao-pequeno" data-pagar="${i}">💸 Pagar</button>` : ''}</td>
+          <td class="acao">${s.pendente > 0 && x.chave && pode('registrar_pagamento') ? `<button type="button" class="botao-sucesso botao-pequeno" data-pagar="${i}">💸 Pagar</button>` : ''}</td>
         </tr>`;
       }).join('')}
       </tbody>
@@ -394,7 +394,7 @@
     if (!botao || !relatorioAtual) return;
     const x = relatorioAtual.por_vendedor[Number(botao.dataset.pagar)];
     if (!x) return;
-    pagamentoAtual = { vendedor_id: x.vendedor_id, semana: relatorioAtual.inicio, valor: Number(x.pendente) };
+    pagamentoAtual = { chave: x.chave, semana: relatorioAtual.inicio, valor: Number(x.pendente) };
     $('pagamento-vendedor').textContent = x.nome;
     $('pagamento-semana').textContent = `Semana de ${BD.dataBR(relatorioAtual.inicio)} a ${BD.dataBR(relatorioAtual.fim)}`;
     $('pagamento-valor').textContent = formatarValor(x.pendente);
@@ -438,7 +438,7 @@
     botao.disabled = true;
     $('pagamento-erro').hidden = true;
     const { data, error } = await db.rpc('registrar_pagamento', {
-      p_vendedor_id: pagamentoAtual.vendedor_id,
+      p_chave: pagamentoAtual.chave,
       p_semana_inicio: pagamentoAtual.semana,
       p_observacao: $('pagamento-observacao').value.trim() || null,
     });

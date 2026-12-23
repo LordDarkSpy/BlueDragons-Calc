@@ -31,6 +31,7 @@
     const n = Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t.replace(/\./g, ''));
     return Number.isFinite(n) ? n : NaN;
   }
+  $('acao-valor').addEventListener('input', () => desenharParticipantes());
   ['acao-valor', 'p1-valor'].forEach((id) => $(id).addEventListener('blur', (e) => {
     const n = lerValor(e.target.value);
     if (n > 0) e.target.value = n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
@@ -85,9 +86,9 @@
     $('registros-app').hidden = false;
     const { data } = await db.rpc('registros_config');
     if (data) cfg = data;
-    $('acao-regra').textContent = `Registre cada ação feita. Bônus de ${pctTexto(cfg.percentual_acao)} sobre o dinheiro ganho, para quem registra, no pagamento da semana.`;
+    $('acao-regra').textContent = `Registre cada ação feita. Quem registra é o responsável pela ação. Bônus de ${pctTexto(cfg.percentual_acao)} sobre o dinheiro ganho, dividido igualmente entre o responsável e os participantes, no pagamento da semana.`;
     $('p1-regra').textContent = `Registre cada entrada da meta de P1. Bônus de ${pctTexto(cfg.percentual_p1)} sobre o dinheiro sujo, para quem registra, no pagamento da semana.`;
-    if (abas.includes('acao')) carregarMembros(false);
+    if (abas.includes('acao')) { carregarMembros(false); desenharParticipantes(); }
     const pedida = location.hash.replace('#', '');
     mostrarAba(abas.includes(pedida) ? pedida : abas[0]);
     BD.novidades(perfil);
@@ -131,19 +132,22 @@
     const linhas = tipo === 'acao'
       ? `<strong>${esc(r.nome)}</strong> ${r.vitoria ? '<span class="etiqueta ativo">🏆 Vitória</span>' : '<span class="etiqueta inativo">💀 Derrota</span>'}`
       : `<strong>Entrada de P1</strong>`;
-    const part = r.participantes || [];
+    // O responsável (quem registrou) entra na divisão; nos registros novos ele já é o primeiro da lista.
+    const part = (r.participantes || []).slice();
+    if (tipo === 'acao' && !part.some((x) => semAcento(x.nome) === semAcento(r.vendedor_nome))) part.unshift({ nome: r.vendedor_nome });
+    const parte = part.length ? Math.round(Number(r.bonus) / part.length * 100) / 100 : Number(r.bonus);
     const corpo = tipo === 'p1'
       ? `${r.itens_pegos ? `<p>📥 <strong>Pegos:</strong> ${esc(r.itens_pegos)}</p>` : ''}${r.itens_perdidos ? `<p>📤 <strong>Perdidos:</strong> ${esc(r.itens_perdidos)}</p>` : ''}`
-      : part.length ? `<p>👥 <strong>Participantes (${part.length}):</strong> ${part.map((x) => esc(x.nome)).join(', ')}</p>` : '';
+      : `<p>👥 <strong>Participantes (${part.length}):</strong> ${part.map((x, i) => esc(x.nome) + (i === 0 ? ' 👑' : '')).join(', ')}</p>`;
     return `<article class="registro-cartao${r.cancelada ? ' cancelado' : ''}">
       <header>
         <span>#${esc(r.numero)} · ${linhas}</span>
         <span>${cancelar}</span>
       </header>
       ${corpo}
-      <p>💰 ${tipo === 'acao' ? 'Ganho' : 'Dinheiro sujo'}: <strong>${formatarValor(r.valor)}</strong> · 🎁 bônus ${formatarValor(r.bonus)} (${pctTexto(r.percentual)})</p>
+      <p>💰 ${tipo === 'acao' ? 'Ganho' : 'Dinheiro sujo'}: <strong>${formatarValor(r.valor)}</strong> · 🎁 bônus ${formatarValor(r.bonus)} (${pctTexto(r.percentual)})${tipo === 'acao' && part.length > 1 ? ` ÷ ${part.length} = <strong>${formatarValor(parte)}</strong> cada` : ''}</p>
       ${r.observacao ? `<p class="dica">📝 ${esc(r.observacao)}</p>` : ''}
-      <p class="dica">👤 ${esc(r.vendedor_nome)} · ${esc(BD.dataHoraBR(r.criado_em))}${r.cancelada ? ` · ✖ cancelado${r.cancelada_por ? ' por ' + esc(r.cancelada_por) : ''}${r.cancelada_motivo ? ': ' + esc(r.cancelada_motivo) : ''}` : ''}</p>
+      <p class="dica">${tipo === 'acao' ? '👑 Responsável' : '👤'} ${esc(r.vendedor_nome)} · ${esc(BD.dataHoraBR(r.criado_em))}${r.cancelada ? ` · ✖ cancelado${r.cancelada_por ? ' por ' + esc(r.cancelada_por) : ''}${r.cancelada_motivo ? ': ' + esc(r.cancelada_motivo) : ''}` : ''}</p>
     </article>`;
   }
 
@@ -186,7 +190,7 @@
     $('form-acao').reset();
     participantes = [];
     desenharParticipantes();
-    BD.toast(`⚔️ Ação #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}` : ''}.`, 'ok');
+    BD.toast(`⚔️ Ação #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}${Number(data.participantes) > 1 ? ` ÷ ${data.participantes} = ${formatarValor(data.parte)} cada` : ''}` : ''}.`, 'ok');
     carregar();
   });
 
@@ -228,11 +232,20 @@
   }
   $('acao-participantes-atualizar').addEventListener('click', () => carregarMembros(false));
 
+  const meuId = () => (perfil && perfil.discord_id) || null;
   function desenharParticipantes() {
-    $('acao-participantes').innerHTML = participantes.map((x, i) => `<span class="participante-chip" title="${esc(x.id ? 'Membro do Discord' : 'Nome digitado')}">
+    const eu = `<span class="participante-chip participante-responsavel" title="Quem registra é o responsável e sempre entra na divisão do bônus">👑 ${esc((perfil && (perfil.nome || perfil.apelido)) || 'Você')} (responsável)</span>`;
+    $('acao-participantes').innerHTML = eu + participantes.map((x, i) => `<span class="participante-chip" title="${esc(x.id ? 'Membro do Discord' : 'Nome digitado')}">
       ${x.id ? '' : '✍️ '}${esc(x.nome)}<button type="button" data-tirar="${i}" aria-label="Tirar ${esc(x.nome)}">✕</button></span>`).join('');
-    $('acao-participantes-qtd').hidden = !participantes.length;
-    $('acao-participantes-qtd').textContent = participantes.length;
+    const total = participantes.length + 1;
+    $('acao-participantes-qtd').hidden = false;
+    $('acao-participantes-qtd').textContent = total;
+    // Prévia da divisão do bônus.
+    const valor = lerValor($('acao-valor').value);
+    const bonus = Math.round((valor > 0 ? valor : 0) * Number(cfg.percentual_acao || 0) * 100) / 100;
+    $('acao-divisao').textContent = bonus > 0
+      ? `🎁 Bônus ${formatarValor(bonus)} ÷ ${total} = ${formatarValor(Math.round(bonus / total * 100) / 100)} para cada`
+      : '';
   }
   $('acao-participantes').addEventListener('click', (e) => {
     const b = e.target.closest('[data-tirar]');
@@ -248,6 +261,7 @@
     const ul = $('acao-participante-opcoes');
     const q = semAcento(busca.value.trim());
     const ja = new Set(participantes.map((x) => x.id || semAcento(x.nome)));
+    if (meuId()) ja.add(meuId());
     visiveis = q && document.activeElement === busca
       ? membros.filter((m) => !ja.has(m.id) && (semAcento(m.nome).includes(q) || semAcento(m.usuario).includes(q))).slice(0, 30)
       : [];

@@ -1318,3 +1318,6 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 .opcao-pago input:disabled + span { opacity: 0.55; cursor: not-allowed; }
 .lavagem-previa .lavagem-previa-pagar { align-items: center; gap: 10px; }
 .lavagem-previa .lavagem-previa-pagar strong { margin-left: auto; }
+.participante-responsavel { border-color: var(--amarelo); padding-right: 10px; }
+.acao-divisao { margin: 6px 0 0; font-weight: 600; color: var(--verde); }
+.acao-divisao:empty { display: none; }
