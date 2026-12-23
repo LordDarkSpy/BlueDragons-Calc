@@ -84,11 +84,12 @@
     $('usuario-registros').hidden = false;
     $('registros-login').hidden = true;
     $('registros-app').hidden = false;
+    seletores.forEach((x) => x.desenhar()); // o seu nome nos chips padrão (responsável e P1)
     const { data } = await db.rpc('registros_config');
     if (data) cfg = data;
     $('acao-regra').textContent = `Registre cada ação feita. O responsável é quem registra, a não ser que você indique outro. Bônus de ${pctTexto(cfg.percentual_acao)} sobre o dinheiro ganho, dividido igualmente entre o responsável e os participantes, no pagamento da semana.`
       + (Number(cfg.meta_acao) > 0 ? ` Meta semanal de ${formatarValor(cfg.meta_acao)} por pessoa: cada um só recebe a sua parte se a soma das ações de que participou na semana atingir a meta.` : '');
-    $('p1-regra').textContent = `Registre cada entrada da meta de P1, com o P1 que a fez. Bônus de ${pctTexto(cfg.percentual_p1)} sobre o dinheiro sujo, para o P1 informado, no pagamento da semana.`
+    $('p1-regra').textContent = `Registre cada entrada da meta de P1. O P1 é você, a não ser que indique outro. Bônus de ${pctTexto(cfg.percentual_p1)} sobre o dinheiro sujo, para o P1 informado, no pagamento da semana.`
       + (Number(cfg.meta_p1) > 0 ? ` Meta semanal de ${formatarValor(cfg.meta_p1)}: o P1 só recebe se a soma das entradas dele na semana atingir a meta.` : '');
     carregarMembros();
     desenharParticipantes();
@@ -205,7 +206,7 @@
     const pegos = $('p1-pegos').value.trim();
     const perdidos = $('p1-perdidos').value.trim();
     const valor = lerValor($('p1-valor').value);
-    const p1 = seletorP1.lista[0];
+    const p1 = p1Escolhido();
     if (!p1) return erro('p1-erro', 'Informe o P1 (o membro que fez a entrada).');
     if (!(valor > 0)) return erro('p1-erro', 'Informe o dinheiro sujo ganho.');
     erro('p1-erro', '');
@@ -395,14 +396,18 @@
     padrao: () => `<button type="button" class="participante-chip participante-responsavel participante-trocar" data-editar title="Clique para escolher outro responsável">👑 ${esc((perfil && (perfil.nome || perfil.apelido)) || 'Você')} <small>✏️ trocar</small></button>`,
   });
 
-  // P1 da meta: um só; o bônus da entrada vai para ele.
+  // P1 da meta: um só; o bônus da entrada vai para ele. Padrão: você. Clicando no seu nome aparece a busca para
+  // escolher outro P1; ✕ volta para você.
+  const eu = () => perfil ? { id: meuId(), nome: perfil.nome || perfil.apelido || 'Você' } : null;
+  const p1Escolhido = () => seletorP1.lista[0] || eu();
   const seletorP1 = criarSeletor({
     prefixo: 'p1-membro',
     unico: true,
+    padrao: () => `<button type="button" class="participante-chip participante-responsavel participante-trocar" data-editar title="Clique para escolher outro P1">🎯 ${esc((perfil && (perfil.nome || perfil.apelido)) || 'Você')} <small>✏️ trocar</small></button>`,
     aoMudar: (sel) => {
       const valor = lerValor($('p1-valor').value);
       const bonus = Math.round(Math.round(valor > 0 ? valor : 0) * Number(cfg.percentual_p1 || 0));
-      const p1 = sel.lista[0];
+      const p1 = sel.lista[0] || eu();
       $('p1-divisao').textContent = bonus > 0 && p1 ? `🎁 Bônus ${formatarValor(bonus)} para ${p1.nome}${metaTexto(cfg.meta_p1)}` : '';
     },
   });
