@@ -146,8 +146,7 @@
           <select id="lavagem-parceria"></select>
         </div>
         </div>
-        <label class="checkbox"><input id="lavagem-pago" type="checkbox"> 💵 <strong>Pagar o cliente antecipado</strong>
-          <span class="dica">(o cliente recebe agora, com dinheiro da organização; ao concluir, deposita-se no painel a parte da organização + a do cliente, de uma vez)</span></label>
+        <label class="opcao-pago"><input id="lavagem-pago" type="checkbox"><span><span class="opcao-pago-marca" aria-hidden="true"></span>💵 Pagar o cliente antecipado</span></label>
         <label class="rotulo" for="lavagem-observacao">Observação <span class="opcional">(opcional)</span></label>
         <textarea id="lavagem-observacao" maxlength="300" rows="2" placeholder="Ex.: horário combinado, local de entrega…"></textarea>
         <ul id="lavagem-previa" class="resumo-lista lavagem-previa"></ul>
@@ -167,6 +166,12 @@
     }));
     ['lavagem-servico', 'lavagem-valor'].forEach((id) => $(id).addEventListener('input', atualizarPrevia));
     $('lavagem-pago').addEventListener('change', atualizarPrevia);
+    // Copiar o valor a pagar ao cliente (pagamento antecipado).
+    $('lavagem-previa').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-copiar-previa]');
+      if (!b) return;
+      BD.copiar(b.dataset.copiarPrevia).then(() => { b.textContent = '✅ Copiado'; }, () => BD.toast('Não foi possível copiar.', 'erro'));
+    });
     $('lavagem-valor').addEventListener('blur', () => {
       const n = lerValor($('lavagem-valor').value);
       if (n) $('lavagem-valor').value = valorCampo(n);
@@ -197,7 +202,8 @@
     const pago = campo('lavagem-pago').checked;
     lista.innerHTML = `
       <li><span>💸 Custo</span><span>− ${formatarValor(c.lavagem + c.secagem)}</span></li>
-      ${pago ? `<li class="lavagem-previa-cliente"><span>💵 Pagar ao cliente agora (taxa ${BD.esc(String(c.taxa).replace('.', ','))}%)</span><strong>${formatarValor(c.cliente)}</strong></li>
+      ${pago ? `<li class="lavagem-previa-cliente lavagem-previa-pagar"><span>💵 Pagar ao cliente agora (taxa ${BD.esc(String(c.taxa).replace('.', ','))}%)</span><strong>${formatarValor(c.cliente)}</strong>
+        <button type="button" class="botao botao-pequeno" data-copiar-previa="${Math.round(c.cliente)}">📋 Copiar</button></li>
       <li><span>🏦 Depositar no painel ao concluir (organização + cliente)</span><strong>${formatarValor(c.organizacao + c.cliente)}</strong></li>`
     : `${c.organizacao > 0 ? `<li><span>🏦 Depositar no painel (organização)</span><strong>${formatarValor(c.organizacao)}</strong></li>` : '<li><span>🏦 Painel</span><span>nada a depositar (membro)</span></li>'}
       <li class="lavagem-previa-cliente"><span>💵 Devolver ao cliente (taxa ${BD.esc(String(c.taxa).replace('.', ','))}%)</span><strong>${formatarValor(c.cliente)}</strong></li>`}

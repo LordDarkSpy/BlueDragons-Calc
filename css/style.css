@@ -1297,3 +1297,24 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 .participantes-opcoes li { padding: 6px 12px; cursor: pointer; }
 .participantes-opcoes li[aria-selected="true"], .participantes-opcoes li:hover { background: rgba(30, 136, 255, 0.15); }
 .participantes-opcoes li small { opacity: 0.7; margin-left: 6px; }
+
+/* Agendamento da lavagem: opção de pagar o cliente antecipado (botão de alternar) */
+.opcao-pago { display: block; margin-top: 14px; cursor: pointer; }
+.opcao-pago input { position: absolute; opacity: 0; pointer-events: none; }
+.opcao-pago > span {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  padding: 10px 14px; border: 2px solid var(--borda); border-radius: 8px;
+  font-weight: 600; color: var(--texto-suave); transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.opcao-pago:hover > span { border-color: var(--azul); color: var(--texto); }
+.opcao-pago-marca {
+  width: 20px; height: 20px; flex: none; border: 2px solid var(--borda); border-radius: 6px;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1;
+}
+.opcao-pago input:checked + span { border-color: var(--verde); background: rgba(46, 204, 113, 0.12); color: var(--texto); box-shadow: 0 0 14px rgba(46, 204, 113, 0.25); }
+.opcao-pago input:checked + span .opcao-pago-marca { background: var(--verde); border-color: var(--verde); color: #04140a; }
+.opcao-pago input:checked + span .opcao-pago-marca::after { content: '✓'; font-weight: 800; }
+.opcao-pago input:focus-visible + span { outline: 2px solid var(--ciano); }
+.opcao-pago input:disabled + span { opacity: 0.55; cursor: not-allowed; }
+.lavagem-previa .lavagem-previa-pagar { align-items: center; gap: 10px; }
+.lavagem-previa .lavagem-previa-pagar strong { margin-left: auto; }
