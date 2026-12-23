@@ -196,10 +196,10 @@
         const secagem = Math.round((bruto - lavagem) * Number(p.taxa_secagem || 0)) / 100;
         const cliente = bruto - Math.round(bruto * Number((parceria ? p.taxa_parceria : p.taxa_pista) || 0)) / 100;
         sub = Math.round((bruto - lavagem - secagem - cliente) * 100) / 100;
-        comissao += Math.round(sub * percentualComissao * 100) / 100;
+        comissao += v.membro ? 0 : Math.round(sub * percentualComissao); // sem centavos; membro não tem comissão
       } else {
         sub = i.quantidade * Number(v.com_parceria && p.permite_parceria !== false ? p.preco_com_parceria : p.preco_sem_parceria);
-        comissao += Math.round(i.quantidade * Number(p.permite_parceria !== false ? p.preco_com_parceria : p.preco_sem_parceria) * percentualComissao * 100) / 100;
+        comissao += Math.round(sub * percentualComissao); // sobre o valor vendido, sem centavos
       }
       total += sub;
       const mudou = Math.abs(sub - Number(i.subtotal)) > 0.004;

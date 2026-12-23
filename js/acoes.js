@@ -135,7 +135,7 @@
     // O responsável (quem registrou) entra na divisão; nos registros novos ele já é o primeiro da lista.
     const part = (r.participantes || []).slice();
     if (tipo === 'acao' && !part.some((x) => semAcento(x.nome) === semAcento(r.vendedor_nome))) part.unshift({ nome: r.vendedor_nome });
-    const parte = part.length ? Math.round(Number(r.bonus) / part.length * 100) / 100 : Number(r.bonus);
+    const parte = part.length ? Math.round(Number(r.bonus) / part.length) : Number(r.bonus);
     const corpo = tipo === 'p1'
       ? `${r.itens_pegos ? `<p>📥 <strong>Pegos:</strong> ${esc(r.itens_pegos)}</p>` : ''}${r.itens_perdidos ? `<p>📤 <strong>Perdidos:</strong> ${esc(r.itens_perdidos)}</p>` : ''}`
       : `<p>👥 <strong>Participantes (${part.length}):</strong> ${part.map((x, i) => esc(x.nome) + (i === 0 ? ' 👑' : '')).join(', ')}</p>`;
@@ -242,9 +242,9 @@
     $('acao-participantes-qtd').textContent = total;
     // Prévia da divisão do bônus.
     const valor = lerValor($('acao-valor').value);
-    const bonus = Math.round((valor > 0 ? valor : 0) * Number(cfg.percentual_acao || 0) * 100) / 100;
+    const bonus = Math.round(Math.round(valor > 0 ? valor : 0) * Number(cfg.percentual_acao || 0));
     $('acao-divisao').textContent = bonus > 0
-      ? `🎁 Bônus ${formatarValor(bonus)} ÷ ${total} = ${formatarValor(Math.round(bonus / total * 100) / 100)} para cada`
+      ? `🎁 Bônus ${formatarValor(bonus)} ÷ ${total} = ${formatarValor(Math.round(bonus / total))} para cada`
       : '';
   }
   $('acao-participantes').addEventListener('click', (e) => {

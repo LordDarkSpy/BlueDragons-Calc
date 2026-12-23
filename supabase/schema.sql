@@ -316,7 +316,7 @@ as $$
       select coalesce(r.vid::text, 'd:' || r.did, 'n:' || lower(r.nome)) as chave, r.* from r where coalesce(r.nome, '') <> ''
     ) y order by y.chave, y.ord
   )
-  select k.chave, k.vid, k.did, k.nome, round(coalesce(p_bonus, 0) / (select count(*) from k), 2), k.ord = 0 from k order by k.ord;
+  select k.chave, k.vid, k.did, k.nome, round(coalesce(p_bonus, 0) / (select count(*) from k)), k.ord = 0 from k order by k.ord;
 $$;
 
 create table if not exists public.metas_p1 (
@@ -336,6 +336,10 @@ create table if not exists public.metas_p1 (
   cancelada_motivo text,
   cancelada_por text
 );
+
+-- Comissões, bônus e valores em reais inteiros, sem centavos (registros antigos com centavos são arredondados).
+update public.acoes set valor = round(valor), bonus = round(bonus) where valor <> round(valor) or bonus <> round(bonus);
+update public.metas_p1 set valor = round(valor), bonus = round(bonus) where valor <> round(valor) or bonus <> round(bonus);
 create index if not exists metas_p1_data_idx on public.metas_p1 (criado_em);
 
 -- Usuários: ID usado para receber o pagamento das comissões e última vez que viu as novidades.
@@ -1258,6 +1262,18 @@ returns date
 language sql immutable
 as $$ select date_trunc('week', p_data)::date; $$;
 
+-- Comissões sem centavos: arredonda as das vendas de semanas ainda não pagas (as pagas ficam como foram pagas).
+update public.venda_itens i set comissao = round(i.comissao)
+from public.vendas v
+where v.id = i.venda_id and i.comissao <> round(i.comissao)
+  and not exists (select 1 from public.pagamentos p where p.vendedor_id = v.vendedor_id
+                  and p.semana_inicio = public._inicio_semana((v.criado_em at time zone 'America/Sao_Paulo')::date));
+update public.vendas v set comissao = x.soma
+from (select venda_id, sum(comissao) soma from public.venda_itens group by venda_id) x
+where x.venda_id = v.id and v.comissao <> round(v.comissao) and x.soma = round(x.soma)
+  and not exists (select 1 from public.pagamentos p where p.vendedor_id = v.vendedor_id
+                  and p.semana_inicio = public._inicio_semana((v.criado_em at time zone 'America/Sao_Paulo')::date));
+
 -- Semana a marcar como "já enviada" para um dia/horário: a atual se o horário desta semana já passou.
 create or replace function public._semana_do_relatorio(p_dia int, p_hora time)
 returns date
@@ -1745,7 +1761,7 @@ begin
          coalesce(sum(x.comissao), 0)
     into v_linhas, v_total, v_comissao
   from (
-    select y.*, round(y.subtotal * case when v_membro then 0 else v_pct end, 2) as comissao
+    select y.*, round(y.subtotal * case when v_membro then 0 else v_pct end) as comissao
     from (
     select q.produto_id, p.nome, p.icone, q.quantidade,
            case when p.servico then round(s.valor_organizacao / q.quantidade, 2)
@@ -2314,7 +2330,7 @@ begin
   -- comissão: percentual sobre o valor vendido (como no registrar_venda); venda para membro não tem comissão.
   -- Serviço: o percentual da lavagem é o da venda original (o das máquinas que lavaram).
   select v_id, p.id, p.nome, p.icone, i.quantidade, x.preco, case when p.servico then s.valor_organizacao else i.quantidade * x.preco end,
-         round(case when p.servico then s.valor_organizacao else i.quantidade * x.preco end * case when v.membro then 0 else v_pct end, 2),
+         round(case when p.servico then s.valor_organizacao else i.quantidade * x.preco end * case when v.membro then 0 else v_pct end),
          public._craft_total(p.craft, i.quantidade),
          case when p.servico then i.quantidade * (case when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end,
          case when p.servico then coalesce(i.taxa_maquina, p.taxa_maquina) end, p.taxa_secagem,
@@ -5030,7 +5046,7 @@ declare
   v_venda public.vendas;
   v_taxa numeric;
   v_preco numeric;
-  v_valor numeric := round(coalesce(p_valor, 0), 2);
+  v_valor numeric := round(coalesce(p_valor, 0)); -- dinheiro sem centavos
   v_nome text := left(regexp_replace(btrim(coalesce(p_nome, '')), '\s+', ' ', 'g'), 60);
   v_contato text := nullif(left(regexp_replace(btrim(coalesce(p_contato, '')), '\s+', ' ', 'g'), 60), ''); -- opcional
   v_id_cliente text := left(regexp_replace(btrim(coalesce(p_id_cliente, '')), '\s+', ' ', 'g'), 30);
@@ -5890,7 +5906,7 @@ as $$
 declare
   v_vendedor public.vendedores;
   v_nome text := left(regexp_replace(btrim(coalesce(p_nome, '')), '\s+', ' ', 'g'), 60);
-  v_valor numeric := round(coalesce(p_valor, 0), 2);
+  v_valor numeric := round(coalesce(p_valor, 0)); -- sem centavos
   v_pct numeric := coalesce((select percentual_bonus_acao from public.configuracoes where id = 1), 0);
   v_part jsonb := public._participantes_limpos(p_participantes);
   a public.acoes;
@@ -5905,13 +5921,13 @@ begin
     'id', v_vendedor.discord_id, 'nome', coalesce(v_vendedor.nome_discord, v_vendedor.nome))) || v_part);
   if jsonb_array_length(v_part) > 101 then raise exception 'Informe no máximo 100 participantes.'; end if;
   insert into public.acoes (nome, vitoria, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, participantes)
-  values (v_nome, p_vitoria, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct, 2),
+  values (v_nome, p_vitoria, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct),
           v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome), v_part)
   returning * into a;
   perform public._notificar_registro('acao', a.id);
   return jsonb_build_object('id', a.id, 'numero', a.numero, 'bonus', a.bonus, 'percentual', a.percentual,
     'participantes', jsonb_array_length(a.participantes),
-    'parte', round(a.bonus / greatest(jsonb_array_length(a.participantes), 1), 2));
+    'parte', round(a.bonus / greatest(jsonb_array_length(a.participantes), 1)));
 end;
 $$;
 
@@ -5925,7 +5941,7 @@ declare
   v_vendedor public.vendedores;
   v_pegos text := nullif(left(btrim(coalesce(p_itens_pegos, '')), 500), '');
   v_perdidos text := nullif(left(btrim(coalesce(p_itens_perdidos, '')), 500), '');
-  v_valor numeric := round(coalesce(p_valor, 0), 2);
+  v_valor numeric := round(coalesce(p_valor, 0)); -- sem centavos
   v_pct numeric := coalesce((select percentual_bonus_p1 from public.configuracoes where id = 1), 0);
   m public.metas_p1;
 begin
@@ -5936,7 +5952,7 @@ begin
     raise exception 'Informe os itens pegos, os itens perdidos ou o dinheiro sujo ganho.';
   end if;
   insert into public.metas_p1 (itens_pegos, itens_perdidos, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome)
-  values (v_pegos, v_perdidos, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct, 2),
+  values (v_pegos, v_perdidos, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct),
           v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
   returning * into m;
   perform public._notificar_registro('p1', m.id);
