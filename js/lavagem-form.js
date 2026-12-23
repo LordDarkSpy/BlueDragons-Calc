@@ -4,42 +4,88 @@
   const arred = (v) => Math.round(v * 100) / 100;
   const inteiro = (v) => Math.round(Math.round(v * 1e6) / 1e6); // reais inteiros, sem centavos
 
-  // Mesma conta do banco (_calculo_servico): bruto − lavagem = molhado; − secagem = limpo;
-  // cliente = bruto − taxa cobrada; organização = limpo − cliente.
-  BD.contaLavagem = function (produto, valor, comParceria) {
-    const bruto = arred(Number(valor) || 0);
-    const taxa = Number((comParceria && produto.permite_parceria !== false ? produto.taxa_parceria : produto.taxa_pista) || 0);
-    // Valores finais em reais inteiros (mesma conta do banco, _calculo_servico).
-    const lavagem = inteiro(bruto * Number(produto.taxa_maquina || 0) / 100);
-    const secagem = inteiro((bruto - lavagem) * Number(produto.taxa_secagem || 0) / 100);
-    const cliente = inteiro(bruto - bruto * taxa / 100);
-    const minutos = Number(produto.minutos_por_10mil) > 0 ? bruto / 10000 * Number(produto.minutos_por_10mil) : null;
-    return { bruto, taxa, lavagem, secagem, cliente, organizacao: inteiro(bruto - lavagem - secagem - cliente), minutos };
+  // Plano nas máquinas (mesma conta do banco, _plano_maquinas): a lavagem (tipo 'lavagem', total = valor) ou o pedido
+  // ('impressora', total = itens) é dividido em lotes (até a capacidade de cada máquina); cada lote vai para a máquina que
+  // o termina primeiro. maquinas: [{ id, nome, tempo, capacidade, taxa }] (tempo: min a cada 10.000 / s por rodada).
+  // Devolve { duracao (min / s), lotes, taxa (% efetivo da lavagem), maquinas: [{ id, nome, quantidade, duracao }] } ou null.
+  BD.planoMaquinas = function (tipo, total, maquinas) {
+    const lista = (maquinas || []).map((m) => ({ ...m, tempo: Number(m.tempo), cap: m.capacidade == null ? null : Number(m.capacidade), t: 0, aloc: 0 }));
+    if (!lista.length) return null;
+    let rest = Math.max(Number(total) || 0, 0);
+    let lotes = 0;
+    const tempoDe = (m, q) => (tipo === 'lavagem' ? q / 10000 * m.tempo : m.tempo);
+    // Pedidos grandes: adianta as rodadas cheias que certamente cabem.
+    const limitadas = lista.filter((m) => m.cap != null);
+    const r = limitadas.reduce((s, m) => s + m.cap / tempoDe(m, m.cap), 0);
+    const somaCap = limitadas.reduce((s, m) => s + m.cap, 0);
+    if (r > 0 && rest / somaCap > 50) {
+      limitadas.forEach((m) => {
+        const ct = tempoDe(m, m.cap);
+        const k = Math.max(Math.floor(rest / r / ct) - 1, 0);
+        m.t = k * ct; m.aloc = k * m.cap; lotes += k;
+      });
+      rest -= limitadas.reduce((s, m) => s + m.aloc, 0);
+    }
+    while (rest > 1e-9) {
+      let melhor = null, melhorFim = 0;
+      lista.forEach((m) => {
+        const fim = m.t + tempoDe(m, Math.min(m.cap ?? rest, rest));
+        if (!melhor || fim < melhorFim) { melhor = m; melhorFim = fim; }
+      });
+      const q = Math.min(melhor.cap ?? rest, rest);
+      melhor.t = melhorFim; melhor.aloc += q; rest -= q; lotes++;
+    }
+    const usadas = lista.filter((m) => m.aloc > 0);
+    const taxaOk = usadas.every((m) => m.taxa != null);
+    return {
+      duracao: usadas.reduce((s, m) => Math.max(s, m.t), 0),
+      lotes: Math.max(lotes, 1),
+      taxa: tipo === 'lavagem' && taxaOk && Number(total) > 0 ? usadas.reduce((s, m) => s + m.aloc * Number(m.taxa) / 100, 0) / Number(total) * 100 : null,
+      maquinas: usadas.map((m) => ({ id: m.id, nome: m.nome, quantidade: m.aloc, duracao: m.t })),
+    };
   };
 
-  // Máquinas de lavagem (gestão): { maquinas, maximo } — maximo nulo = sem limite por máquina. Lido uma vez.
+  // Máquinas de lavagem ativas (Gestão), com os valores de cada uma. Lidas uma vez.
   let configLavagem = null;
   BD.configLavagem = async function () {
     if (!configLavagem) {
       const { data } = await BD.db.rpc('lavagem_config');
-      configLavagem = { maquinas: Math.max(1, Number(data && data.maquinas) || 1), maximo: data && Number(data.maximo) > 0 ? Number(data.maximo) : null };
+      const lista = (data && data.lista) || [];
+      configLavagem = { maquinas: lista.length, lista };
     }
     return configLavagem;
   };
-  BD.configLavagemAtual = () => configLavagem || { maquinas: 1, maximo: null };
-  // Lotes: valor ÷ máximo por máquina (mesma conta do banco, _lavagem_lotes).
-  BD.lotesLavagem = (valor, cfg = BD.configLavagemAtual()) => (cfg.maximo ? Math.max(1, Math.ceil(Number(valor || 0) / cfg.maximo)) : 1);
-  // Duração: o tempo total em lotes iguais, rodando em `maquinas` ao mesmo tempo (_lavagem_duracao).
-  BD.duracaoLavagem = function (minutos, lotes, maquinas) {
-    const l = Math.max(1, Number(lotes) || 1);
-    const m = Math.max(1, Math.min(Number(maquinas) || 1, l));
-    return (Number(minutos) || 0) / l * Math.ceil(l / m);
+  BD.configLavagemAtual = () => configLavagem || { maquinas: 0, lista: [] };
+  // Plano da lavagem com as máquinas dadas (padrão: todas, como se estivessem livres).
+  BD.planoLavagem = (valor, lista = BD.configLavagemAtual().lista) => BD.planoMaquinas('lavagem', valor, lista);
+
+  // Taxa cobrada do cliente: membro (só lavagem), parceria ou pista.
+  BD.taxaClienteServico = (produto, tipo) => Number((tipo === 'membro' ? produto.taxa_membro
+    : tipo === 'parceria' && produto.permite_parceria !== false ? produto.taxa_parceria : produto.taxa_pista) || 0);
+
+  // Mesma conta do banco (_calculo_servico): bruto − lavagem = molhado; − secagem = limpo;
+  // cliente = bruto − taxa cobrada; organização = limpo − cliente. O percentual da lavagem é o das máquinas (plano com
+  // todas; sem máquinas, o do cadastro). tipo: 'pista', 'parceria' ou 'membro' (true/false = parceria/pista).
+  BD.contaLavagem = function (produto, valor, tipo, plano) {
+    if (tipo === true) tipo = 'parceria';
+    if (!tipo) tipo = 'pista';
+    const bruto = arred(Number(valor) || 0);
+    const taxa = BD.taxaClienteServico(produto, tipo);
+    const p = plano === undefined ? BD.planoLavagem(bruto) : plano;
+    const taxaLavagem = p && p.taxa != null ? p.taxa : Number(produto.taxa_maquina || 0);
+    // Valores finais em reais inteiros (mesma conta do banco, _calculo_servico).
+    const lavagem = inteiro(bruto * taxaLavagem / 100);
+    const secagem = inteiro((bruto - lavagem) * Number(produto.taxa_secagem || 0) / 100);
+    const cliente = inteiro(bruto - bruto * taxa / 100);
+    const minutos = p ? p.duracao : Number(produto.minutos_por_10mil) > 0 ? bruto / 10000 * Number(produto.minutos_por_10mil) : null;
+    return { bruto, taxa, lavagem, secagem, cliente, organizacao: inteiro(bruto - lavagem - secagem - cliente), minutos, plano: p };
   };
 
   // Materiais de uma lavagem: o craft do serviço × as unidades do valor (valor ÷ preço bruto, como na venda).
-  BD.materiaisLavagem = (produto, valor, comParceria) => {
+  BD.materiaisLavagem = (produto, valor, tipo) => {
     if (!produto || !(Number(valor) > 0)) return [];
-    const preco = Number(comParceria && produto.permite_parceria !== false ? produto.preco_com_parceria : produto.preco_sem_parceria) || 1;
+    const parceria = tipo === true || tipo === 'parceria';
+    const preco = Number(parceria && produto.permite_parceria !== false ? produto.preco_com_parceria : produto.preco_sem_parceria) || 1;
     return BD.craftTotal(produto.craft, Math.round(Number(valor) / preco));
   };
 
@@ -88,10 +134,11 @@
         </div>
         <p id="lavagem-tipo-fixo" class="lavagem-tipo-fixo" hidden></p>
         <div id="lavagem-tipo-bloco">
-        <span class="rotulo">Parceiro? <span class="obrigatorio">*</span></span>
-        <div class="seletor-parceria" role="radiogroup" aria-label="Cliente parceiro ou não">
-          <label><input type="radio" name="lavagem-tipo" value="sem" checked><span>Não (pista)</span></label>
-          <label><input type="radio" name="lavagem-tipo" value="com"><span>Sim (parceria)</span></label>
+        <span class="rotulo">Tipo <span class="obrigatorio">*</span></span>
+        <div class="seletor-parceria" role="radiogroup" aria-label="Pista, parceria ou membro">
+          <label><input type="radio" name="lavagem-tipo" value="sem" checked><span>Pista</span></label>
+          <label><input type="radio" name="lavagem-tipo" value="com"><span>Parceria</span></label>
+          <label><input type="radio" name="lavagem-tipo" value="membro"><span>Membro</span></label>
         </div>
         <div id="lavagem-parceria-bloco" hidden>
           <label class="rotulo" for="lavagem-parceria">Parceria <span class="opcional">(opcional)</span></label>
@@ -130,6 +177,8 @@
 
   const campo = (id) => modal.querySelector('#' + id);
   const comParceria = () => modal.querySelector('input[name="lavagem-tipo"]:checked').value === 'com';
+  const ehMembro = () => modal.querySelector('input[name="lavagem-tipo"]:checked').value === 'membro';
+  const tipoAtual = () => (comParceria() ? 'parceria' : ehMembro() ? 'membro' : 'pista');
   const servicoAtual = () => opcoes.servicos.find((s) => s.id === campo('lavagem-servico').value);
 
   function atualizarPrevia() {
@@ -137,22 +186,25 @@
     const valor = lerValor(campo('lavagem-valor').value);
     const lista = campo('lavagem-previa');
     if (!s || !valor) { lista.innerHTML = ''; return; }
-    const c = BD.contaLavagem(s, valor, comParceria());
+    // Editando uma lavagem em andamento: a conta é a das máquinas que ela ocupa.
+    const l = opcoes.lavagem;
+    const ocupadas = l && l.maquinas_ids && l.maquinas_ids.length ? BD.configLavagemAtual().lista.filter((m) => l.maquinas_ids.includes(m.id)) : null;
+    const c = BD.contaLavagem(s, valor, tipoAtual(), ocupadas && ocupadas.length ? BD.planoLavagem(valor, ocupadas) : undefined);
     lista.innerHTML = `
       <li><span>💸 Custo</span><span>− ${formatarValor(c.lavagem + c.secagem)}</span></li>
       <li><span>🏦 Depositar no painel (organização)</span><strong>${formatarValor(c.organizacao)}</strong></li>
       <li class="lavagem-previa-cliente"><span>💵 Devolver ao cliente (taxa ${BD.esc(String(c.taxa).replace('.', ','))}%)</span><strong>${formatarValor(c.cliente)}</strong></li>
-      ${BD.materiaisLavagem(s, valor, comParceria()).map((m) => `<li><span>🧰 ${BD.esc(m.material)}</span><span>${m.quantidade.toLocaleString('pt-BR')} und.</span></li>`).join('')}
-      ${c.minutos != null ? `<li><span>⏱ Tempo da lavagem</span><span>${tempoComMaquinas(c.minutos, valor)}</span></li>` : ''}`;
+      ${BD.materiaisLavagem(s, valor, tipoAtual()).map((m) => `<li><span>🧰 ${BD.esc(m.material)}</span><span>${m.quantidade.toLocaleString('pt-BR')} und.</span></li>`).join('')}
+      ${c.minutos != null ? `<li><span>⏱ Tempo da lavagem</span><span>${tempoComMaquinas(c.minutos, valor, c.plano)}</span></li>` : ''}`;
   }
 
-  // Tempo com as máquinas: uma por lote, até o total; mostra os lotes quando passa do máximo de uma máquina.
-  function tempoComMaquinas(minutos, valor) {
-    const cfg = BD.configLavagemAtual();
-    const lotes = BD.lotesLavagem(valor, cfg);
-    const maq = Math.min(lotes, cfg.maquinas);
-    return BD.tempoTexto(BD.duracaoLavagem(minutos, lotes, maq))
-      + (lotes > 1 ? ` · ${lotes} lotes de até ${formatarValor(cfg.maximo)} em ${maq} máquina${maq > 1 ? 's' : ''}` : '');
+  // Tempo com as máquinas (plano com todas, como se estivessem livres): mostra os lotes e as máquinas usadas.
+  function tempoComMaquinas(minutos, valor, plano) {
+    const p = plano === undefined ? BD.planoLavagem(valor) : plano;
+    if (!p) return BD.tempoTexto(minutos);
+    const maq = p.maquinas.length;
+    return BD.tempoTexto(p.duracao)
+      + (p.lotes > 1 || maq > 1 ? ` · ${p.lotes} lote${p.lotes > 1 ? 's' : ''} em ${maq} máquina${maq > 1 ? 's' : ''}` : '');
   }
   BD.tempoComMaquinas = tempoComMaquinas;
 
@@ -178,7 +230,7 @@
     campo('lavagem-parceria').innerHTML = '<option value="">—</option>'
       + opcoes.parcerias.map((p) => `<option value="${esc(p.id)}">${esc(p.nome)}</option>`).join('');
     campo('lavagem-parceria').value = opcoes.parcerias.some((p) => p.id === ini.parceria_id) ? ini.parceria_id : '';
-    modal.querySelector(`input[name="lavagem-tipo"][value="${ini.com_parceria ? 'com' : 'sem'}"]`).checked = true;
+    modal.querySelector(`input[name="lavagem-tipo"][value="${ini.com_parceria ? 'com' : ini.membro ? 'membro' : 'sem'}"]`).checked = true;
     campo('lavagem-parceria-bloco').hidden = !ini.com_parceria || !opcoes.parcerias.length;
     // Vindo da calculadora: pista ou parceria (e o parceiro) já foram escolhidos lá e não mudam aqui.
     const travado = !!o.travarTipo;
@@ -187,7 +239,8 @@
     const parceiroNome = ini.com_parceria && campo('lavagem-parceria').value ? campo('lavagem-parceria').selectedOptions[0].textContent : '';
     campo('lavagem-tipo-fixo').innerHTML = ini.com_parceria
       ? `🤝 <strong>Parceria</strong>${parceiroNome ? ` — ${esc(parceiroNome)}` : ''} <span class="dica">(da calculadora)</span>`
-      : '🛣️ <strong>Pista</strong> <span class="dica">(da calculadora)</span>';
+      : ini.membro ? '🐉 <strong>Membro</strong> <span class="dica">(da calculadora; sem comissão)</span>'
+        : '🛣️ <strong>Pista</strong> <span class="dica">(da calculadora)</span>';
     campo('lavagem-nome').value = ini.nome || '';
     campo('lavagem-id').value = ini.id_cliente || '';
     campo('lavagem-contato').value = ini.contato || '';
@@ -233,6 +286,7 @@
       p_parceria_id: com ? (campo('lavagem-parceria').value || null) : null,
       p_observacao: campo('lavagem-observacao').value.trim() || null,
       p_venda_id: l ? null : (ini.venda_id || null),
+      p_membro: ehMembro(),
     });
     botao.disabled = false;
     if (error) return mostrarErro(BD.mensagemErro(error));

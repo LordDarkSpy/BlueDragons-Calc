@@ -45,6 +45,11 @@
       { id: 'agendar_mochila', nome: '🖨️ Adicionar à fila de craft (impressoras 3D)', requer: 'ver_lavagens' },
       { id: 'gerenciar_mochilas', nome: '🖨️ Gerenciar a fila de craft (ordem, iniciar, concluir, editar e cancelar)', requer: 'ver_lavagens' },
     ] },
+    { grupo: 'Ações e P1', dica: 'Cada aba da página ⚔️ Ações e P1 só aparece para quem tem a permissão dela (ex.: ligue o perfil ao cargo do Discord).', itens: [
+      { id: 'registrar_acao', nome: '⚔️ Ações: ver e registrar (Elites de ação)' },
+      { id: 'registrar_p1', nome: '🎯 Metas de P1: ver e registrar' },
+      { id: 'gerenciar_registros', nome: '✖ Cancelar ações / entradas de P1 (nas abas que vê)' },
+    ] },
   ];
   // Cada permissão com "requer" só pode ser marcada quando a outra estiver marcada (ex.: Gestão precisa do Painel).
   const PERMISSAO_INFO = Object.fromEntries(PERMISSOES.flatMap((g) => g.itens).map((i) => [i.id, i]));
@@ -270,6 +275,15 @@
     const pct = Math.round(Number(r.percentual_comissao || 0) * 1000) / 10;
     $('kpi-comissao').textContent = formatarValor(r.comissao);
     $('kpi-pct').textContent = `${pct}% por vendedor`;
+    // Ações e metas de P1: o bônus vai para quem registrou, junto com a comissão.
+    const ac = r.acoes || {};
+    const p1 = r.metas_p1 || {};
+    const pctTexto = (x) => `${Math.round(Number(x || 0) * 1000) / 10}%`;
+    $('kpi-acoes').textContent = formatarValor(ac.valor);
+    $('kpi-acoes-detalhe').textContent = `${Number(ac.quantidade) || 0} ação(ões) · ${Number(ac.vitorias) || 0} vitória(s) · bônus ${formatarValor(ac.bonus)} (${pctTexto(r.percentual_bonus_acao)})`;
+    $('kpi-p1').textContent = formatarValor(p1.valor);
+    $('kpi-p1-detalhe').textContent = `${Number(p1.quantidade) || 0} entrada(s) · bônus ${formatarValor(p1.bonus)} (${pctTexto(r.percentual_bonus_p1)})`;
+    $('kpi-a-pagar').textContent = formatarValor(r.a_pagar ?? r.comissao);
 
     renderizarPagamentos(r);
     $('rel-parcerias').innerHTML = tabelaRanking(r.por_parceria);
@@ -319,11 +333,14 @@
     return new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   }
 
+  // Valor da semana de cada um: comissão das vendas + bônus das ações e das metas de P1.
+  const aPagar = (x) => Number(x.a_pagar ?? x.comissao) || 0;
+
   function situacaoPagamento(x) {
-    const comissao = Number(x.comissao) || 0;
+    const comissao = aPagar(x);
     const pago = Number(x.pago) || 0;
     const pendente = Number(x.pendente) || 0;
-    if (comissao <= 0) return { html: '<span class="etiqueta sem-valor">Sem comissão</span>', pendente: 0 };
+    if (comissao <= 0) return { html: '<span class="etiqueta sem-valor">Sem valor a pagar</span>', pendente: 0 };
     const info = x.pago_em ? `<span class="pagamento-info">${esc(dataHoraBR(x.pago_em))}${x.pago_por ? ' · ' + esc(x.pago_por) : ''}</span>` : '';
     if (pendente <= 0) return { html: `<span class="etiqueta pago">✅ Pago</span>${info}`, pendente: 0 };
     if (pago > 0) {
@@ -336,30 +353,35 @@
     const lista = r.por_vendedor || [];
     if (!lista.length) {
       $('rel-pagos').textContent = '';
-      $('rel-vendedores').innerHTML = '<p class="vazio">Sem vendas no período.</p>';
+      $('rel-vendedores').innerHTML = '<p class="vazio">Sem vendas, ações ou metas de P1 no período.</p>';
       return;
     }
-    const pagos = lista.filter((x) => Number(x.comissao) > 0 && Number(x.pendente) <= 0).length;
-    const comComissao = lista.filter((x) => Number(x.comissao) > 0).length;
+    const pagos = lista.filter((x) => aPagar(x) > 0 && Number(x.pendente) <= 0).length;
+    const comComissao = lista.filter((x) => aPagar(x) > 0).length;
     const totalPendente = lista.reduce((s, x) => s + (Number(x.pendente) || 0), 0);
     $('rel-pagos').textContent = `${pagos} de ${comComissao} pago${comComissao === 1 ? '' : 's'}`
       + (totalPendente > 0 ? ` · falta pagar ${formatarValor(totalPendente)}` : '');
 
     $('rel-vendedores').innerHTML = `<table class="tabela-pagamentos">
-      <thead><tr><th>Vendedor</th><th class="num">Vendas</th><th class="num">Total vendido</th><th class="num">Pagamento</th><th>Situação</th><th class="acao"></th></tr></thead>
+      <thead><tr><th>Nome</th><th class="num">Vendas</th><th class="num">Total vendido</th><th class="num">Comissão</th><th class="num">Bônus ações</th><th class="num">Bônus P1</th><th class="num">Pagamento</th><th>Situação</th><th class="acao"></th></tr></thead>
       <tbody>${lista.map((x, i) => {
         const s = situacaoPagamento(x);
+        const bonus = (v, n, rot) => (Number(v) > 0 ? `${formatarValor(v)}<br><span class="dica">${n} ${rot}</span>` : '—');
         return `<tr>
           <td><strong>${esc(x.nome)}</strong></td>
           <td class="num">${x.quantidade}</td>
           <td class="num">${formatarValor(x.total)}</td>
-          <td class="num"><strong>${formatarValor(x.comissao)}</strong></td>
+          <td class="num">${formatarValor(x.comissao)}</td>
+          <td class="num">${bonus(x.bonus_acoes, x.acoes, 'ação(ões)')}</td>
+          <td class="num">${bonus(x.bonus_p1, x.metas_p1, 'entrada(s)')}</td>
+          <td class="num"><strong>${formatarValor(aPagar(x))}</strong></td>
           <td>${s.html}</td>
           <td class="acao">${s.pendente > 0 && x.vendedor_id && pode('registrar_pagamento') ? `<button type="button" class="botao-sucesso botao-pequeno" data-pagar="${i}">💸 Pagar</button>` : ''}</td>
         </tr>`;
       }).join('')}
       </tbody>
-      <tfoot><tr><th>Total</th><th class="num">${r.quantidade}</th><th class="num">${formatarValor(r.total)}</th><th class="num">${formatarValor(r.comissao)}</th><th colspan="2"></th></tr></tfoot>
+      <tfoot><tr><th>Total</th><th class="num">${r.quantidade}</th><th class="num">${formatarValor(r.total)}</th><th class="num">${formatarValor(r.comissao)}</th>
+        <th class="num">${formatarValor(r.acoes?.bonus || 0)}</th><th class="num">${formatarValor(r.metas_p1?.bonus || 0)}</th><th class="num">${formatarValor(r.a_pagar ?? r.comissao)}</th><th colspan="2"></th></tr></tfoot>
     </table>`;
   }
 
@@ -376,8 +398,12 @@
     $('pagamento-vendedor').textContent = x.nome;
     $('pagamento-semana').textContent = `Semana de ${BD.dataBR(relatorioAtual.inicio)} a ${BD.dataBR(relatorioAtual.fim)}`;
     $('pagamento-valor').textContent = formatarValor(x.pendente);
+    const partes = [`comissão ${formatarValor(x.comissao)}`,
+      Number(x.bonus_acoes) > 0 && `bônus de ações ${formatarValor(x.bonus_acoes)}`,
+      Number(x.bonus_p1) > 0 && `bônus de P1 ${formatarValor(x.bonus_p1)}`].filter(Boolean).join(' + ');
     $('pagamento-ja-pago').textContent = Number(x.pago) > 0
-      ? `Comissão ${formatarValor(x.comissao)} · já pago ${formatarValor(x.pago)}` : `${x.quantidade} venda${x.quantidade === 1 ? '' : 's'} · ${formatarValor(x.total)} vendido`;
+      ? `Semana ${formatarValor(aPagar(x))} (${partes}) · já pago ${formatarValor(x.pago)}`
+      : `${x.quantidade} venda${x.quantidade === 1 ? '' : 's'} · ${formatarValor(x.total)} vendido · ${partes}`;
     pagamentoAtual.id_pagamento = x.id_pagamento || '';
     $('pagamento-id').textContent = x.id_pagamento || 'não cadastrado';
     $('pagamento-id').classList.toggle('sem-id', !x.id_pagamento);
@@ -450,10 +476,12 @@
     const linhas = [
       [`Relatório semanal ${BD.dataBR(r.inicio)} a ${BD.dataBR(r.fim)}`],
       ['Total vendido', r.total], ['Vendas', r.quantidade],
-      ['Com parceria', r.total_com_parceria], ['Pista', r.total_sem_parceria], ['Comissões', r.comissao], [],
-      ['Vendedor', 'Vendas', 'Total', 'Pagamento', 'Já pago', 'Situação'],
-      ...r.por_vendedor.map((x) => [x.nome, x.quantidade, x.total, x.comissao, x.pago || 0,
-        Number(x.comissao) <= 0 ? 'Sem comissão' : Number(x.pendente) <= 0 ? 'Pago' : 'Pendente']), [],
+      ['Com parceria', r.total_com_parceria], ['Pista', r.total_sem_parceria], ['Comissões', r.comissao],
+      ['Ações (ganho)', r.acoes?.valor || 0], ['Bônus de ações', r.acoes?.bonus || 0],
+      ['Metas P1 (dinheiro sujo)', r.metas_p1?.valor || 0], ['Bônus de P1', r.metas_p1?.bonus || 0], ['A pagar (comissões + bônus)', r.a_pagar ?? r.comissao], [],
+      ['Nome', 'Vendas', 'Total', 'Comissão', 'Bônus ações', 'Bônus P1', 'Pagamento', 'Já pago', 'Situação'],
+      ...r.por_vendedor.map((x) => [x.nome, x.quantidade, x.total, x.comissao, x.bonus_acoes || 0, x.bonus_p1 || 0, aPagar(x), x.pago || 0,
+        aPagar(x) <= 0 ? 'Sem valor' : Number(x.pendente) <= 0 ? 'Pago' : 'Pendente']), [],
       ['Parceria', 'Vendas', 'Total'], ...r.por_parceria.map((x) => [x.nome, x.quantidade, x.total]), [],
       ['Produto', 'Quantidade', 'Total', 'Craft usado'], ...r.por_produto.map((x) => [x.nome, x.quantidade, x.total, (x.craft || []).map((m) => `${m.quantidade} ${m.nome}`).join(' · ')]), [],
       ['Craft', 'Quantidade'], ...(r.craft || []).map((x) => [x.nome, x.quantidade]), [],
@@ -1472,7 +1500,7 @@
           <td>${esc(p.categoria)}</td>
           ${p.servico
             ? `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
-          <td class="num">${formatarValor(p.preco_sem_parceria)}<br><span class="dica">Lavagem ${pct(p.taxa_maquina)} · Secagem ${pct(p.taxa_secagem)}<br>Cliente paga: pista ${pct(p.taxa_pista)}${p.permite_parceria === false ? '' : ` · parceria ${pct(p.taxa_parceria)}`}${p.minutos_por_10mil ? `<br>⏱ ${String(p.minutos_por_10mil).replace('.', ',')} min a cada 10 mil` : ''}</span></td>`
+          <td class="num">${formatarValor(p.preco_sem_parceria)}<br><span class="dica">Lavagem ${pct(p.taxa_maquina)} · Secagem ${pct(p.taxa_secagem)}<br>Cliente paga: pista ${pct(p.taxa_pista)}${p.permite_parceria === false ? '' : ` · parceria ${pct(p.taxa_parceria)}`} · membro ${pct(p.taxa_membro ?? 15)}${p.minutos_por_10mil ? `<br>⏱ ${String(p.minutos_por_10mil).replace('.', ',')} min a cada 10 mil` : ''}</span></td>`
             : `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
           <td class="num">${formatarValor(p.preco_sem_parceria)}</td>`}
           <td class="dica">${esc(textoCraft(p.craft)) || '—'}</td>
@@ -1510,11 +1538,12 @@
 
       { tipo: 'secao', nome: 's3', id: 'secao-servico', rotulo: '🫧 Serviço de lavagem',
         dica: 'Os preços acima são os valores brutos por unidade (para lavar dinheiro, use 1). Bruto − lavagem − secagem = limpo; o cliente recebe o bruto − a taxa cobrada e o painel fica com o resto (a base da venda e da comissão).' },
-      { nome: 'taxa_maquina', rotulo: 'Lavagem (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_maquina, inicioLinha: true, dica: 'Sobre o bruto. Ex.: 10.' },
+      { nome: 'taxa_maquina', rotulo: 'Lavagem (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_maquina, inicioLinha: true, dica: 'Só sem máquinas na Gestão (lá cada máquina tem o seu %). Ex.: 10.' },
       { nome: 'taxa_secagem', rotulo: 'Secagem (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_secagem ?? 0, dica: 'Sobre o molhado. 0 se não houver.' },
-      { nome: 'minutos_por_10mil', rotulo: 'Minutos a cada 10.000', tipo: 'number', min: 0, passo: 'any', valor: p.minutos_por_10mil, dica: 'Tempo estimado. Vazio: não mostra.' },
+      { nome: 'minutos_por_10mil', rotulo: 'Minutos a cada 10.000', tipo: 'number', min: 0, passo: 'any', valor: p.minutos_por_10mil, dica: 'Só sem máquinas na Gestão (lá cada máquina tem a sua velocidade).' },
       { nome: 'taxa_pista', rotulo: 'Taxa do cliente — pista (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_pista, inicioLinha: true, dica: 'Ex.: 35.' },
       { nome: 'taxa_parceria', rotulo: 'Taxa do cliente — parceria (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_parceria, dica: 'Ex.: 30.' },
+      { nome: 'taxa_membro', rotulo: 'Taxa do membro (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_membro ?? 15, dica: 'Venda para membro: só o custo da máquina. Sem comissão. Ex.: 15.' },
 
       { tipo: 'secao', nome: 's4', rotulo: '🔧 Craft (materiais usados)',
         dica: 'Quanto de cada material é gasto a cada quantas unidades do produto. Ex.: 10 Fio a cada 1 (por unidade); 0,27 Filamento a cada 1 (27% de uma carga); 1 Alvejante a cada 10.000 (de Dinheiro Sujo). Quantidade inteira arredonda para cima em unidades; decimal soma as frações (2 casas). Entra no craft do relatório e da previsão.' },
@@ -1531,7 +1560,7 @@
       const categoria = val.categoria.replace(/\s+/g, ' ').trim();
       const catIgual = categoriasConhecidas().find((x) => semAcento(x) === semAcento(categoria));
       const servico = categoriaServico(categoria);
-      let com = 0, sem = 0, maquina = null, secagem = null, taxaPista = null, taxaParceria = null, minutos = null;
+      let com = 0, sem = 0, maquina = null, secagem = null, taxaPista = null, taxaParceria = null, minutos = null, taxaMembro = 15;
       if (!val.permite_parceria) val.preco_com_parceria = '0';
       if (val.preco_sem_parceria === '' || val.preco_com_parceria === '') throw new Error(servico ? 'Preencha o preço bruto pista e o preço bruto parceria.' : 'Preencha o preço pista e o preço parceria.');
       com = Number(val.preco_com_parceria);
@@ -1547,6 +1576,8 @@
         taxaPista = Number(val.taxa_pista);
         taxaParceria = val.permite_parceria ? Number(val.taxa_parceria) : null;
         minutos = val.minutos_por_10mil === '' ? null : Number(val.minutos_por_10mil);
+        taxaMembro = val.taxa_membro === '' ? 15 : Number(val.taxa_membro);
+        if (!(taxaMembro >= 0 && taxaMembro <= 100)) throw new Error('A taxa do membro deve ser de 0 a 100.');
         if (!(maquina >= 0 && maquina < 100) || !(secagem >= 0 && secagem < 100)) throw new Error('As taxas da lavagem e da secagem devem ser de 0 a menos de 100.');
         if ([taxaPista, taxaParceria ?? taxaPista].some((t) => !(t > 0 && t <= 100))) throw new Error('A taxa cobrada do cliente deve ser maior que 0 e até 100.');
         if (minutos != null && !(minutos > 0)) throw new Error('O tempo a cada 10.000 deve ser maior que zero (ou deixe vazio).');
@@ -1568,6 +1599,7 @@
         icone: val.icone || '📦', imagem: val.imagem || null, nome: val.nome, categoria: catIgual || categoria || 'Geral',
         preco_com_parceria: com, preco_sem_parceria: sem,
         taxa_maquina: maquina, taxa_secagem: secagem, taxa_pista: taxaPista, taxa_parceria: taxaParceria, minutos_por_10mil: minutos,
+        taxa_membro: taxaMembro,
         permite_parceria: val.permite_parceria,
         vai_fila: servico || !!val.vai_fila,
         botoes_quantidade: botoes,
@@ -1588,7 +1620,7 @@
       // Serviço: os preços viram "Preço bruto" e os percentuais aparecem na linha de baixo.
       $('campo-preco_sem_parceria').previousElementSibling.textContent = servico ? 'Preço bruto pista' : 'Preço pista';
       $('campo-preco_com_parceria').previousElementSibling.textContent = servico ? 'Preço bruto parceria' : 'Preço parceria';
-      ['taxa_maquina', 'taxa_secagem', 'minutos_por_10mil', 'taxa_pista', 'taxa_parceria'].forEach((n) => { bloco(n).hidden = !servico; });
+      ['taxa_maquina', 'taxa_secagem', 'minutos_por_10mil', 'taxa_pista', 'taxa_parceria', 'taxa_membro'].forEach((n) => { bloco(n).hidden = !servico; });
       if (infoServico) infoServico.hidden = !servico;
       // Serviço (lavagem) sempre vai para a fila.
       $('campo-vai_fila').disabled = servico;
@@ -1668,10 +1700,108 @@
     </fieldset>`;
   }
 
+  // ---------------------------------------------------------------- máquinas (cada uma com os seus upgrades)
+  let maquinasOriginais = [];
+  let novaMaquinaSeq = 0;
+  const numBR = (n) => (n == null || n === '' ? '' : Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 2 }));
+
+  function linhaMaquina(m) {
+    const lav = m.tipo === 'lavagem';
+    return `<div class="maquina-linha" data-maquina="${esc(m.id)}" data-tipo="${esc(m.tipo)}">
+      <div class="maquina-nome"><label class="rotulo">Nome</label><input class="maq-nome" type="text" maxlength="40" value="${esc(m.nome || '')}" placeholder="${lav ? 'Ex.: Máquina 1' : 'Ex.: Impressora 1'}"></div>
+      <div><label class="rotulo">⏱ ${lav ? 'Min a cada 10.000' : 'Segundos por rodada'}</label>
+        <input class="maq-tempo" type="number" min="${lav ? '0.01' : '1'}" step="${lav ? 'any' : '1'}" value="${esc(m.tempo ?? '')}"></div>
+      ${lav ? `<div><label class="rotulo">💸 Lavagem (%)</label><input class="maq-taxa" type="number" min="0" max="99.99" step="any" value="${esc(m.taxa ?? '')}"></div>` : ''}
+      <div><label class="rotulo">📦 ${lav ? 'Quantia por vez' : 'Itens por rodada'}</label>
+        <input class="maq-capacidade" type="text" inputmode="numeric" maxlength="22" value="${esc(numBR(m.capacidade))}" placeholder="${lav ? 'sem limite' : 'Ex.: 5'}"></div>
+      <label class="checkbox maquina-ativa"><input class="maq-ativo" type="checkbox" ${m.ativo !== false ? 'checked' : ''}> Ativa</label>
+      <button type="button" class="botao-perigo botao-pequeno" data-remover-maquina aria-label="Remover">✕</button>
+    </div>`;
+  }
+
+  function desenharMaquinas() {
+    ['lavagem', 'impressora'].forEach((tipo) => {
+      const lista = maquinasOriginais.filter((m) => m.tipo === tipo);
+      $(`maquinas-${tipo}`).innerHTML = lista.length ? lista.map(linhaMaquina).join('')
+        : `<p class="vazio">Nenhuma ${tipo === 'lavagem' ? 'máquina' : 'impressora'} cadastrada. Clique em "+ ${tipo === 'lavagem' ? 'Máquina' : 'Impressora'}".</p>`;
+    });
+  }
+
+  async function carregarMaquinas() {
+    const { data, error } = await db.from('maquinas').select('*').order('ordem').order('nome');
+    if (error) {
+      ['lavagem', 'impressora'].forEach((t) => erroNaTabela($(`maquinas-${t}`), error));
+      return;
+    }
+    maquinasOriginais = data || [];
+    desenharMaquinas();
+  }
+
+  document.querySelectorAll('[data-nova-maquina]').forEach((b) => b.addEventListener('click', () => {
+    const tipo = b.dataset.novaMaquina;
+    const el = $(`maquinas-${tipo}`);
+    if (el.querySelector('.vazio')) el.innerHTML = '';
+    const n = el.querySelectorAll('[data-maquina]').length + 1;
+    const anterior = [...el.querySelectorAll('[data-maquina]')].pop();
+    const base = anterior ? lerMaquina(anterior) : {};
+    el.insertAdjacentHTML('beforeend', linhaMaquina({
+      id: `nova-${++novaMaquinaSeq}`, tipo, nome: `${tipo === 'lavagem' ? 'Máquina' : 'Impressora'} ${n}`,
+      tempo: base.tempo ?? (tipo === 'lavagem' ? 1 : 5), taxa: base.taxa ?? 10, capacidade: base.capacidade ?? (tipo === 'lavagem' ? null : 5),
+    }));
+    el.lastElementChild.querySelector('.maq-nome').focus();
+  }));
+  ['lavagem', 'impressora'].forEach((tipo) => $(`maquinas-${tipo}`).addEventListener('click', (e) => {
+    const b = e.target.closest('[data-remover-maquina]');
+    if (b) b.closest('[data-maquina]').remove();
+  }));
+
+  function lerMaquina(linha) {
+    const lav = linha.dataset.tipo === 'lavagem';
+    const cap = linha.querySelector('.maq-capacidade').value.trim();
+    return {
+      id: linha.dataset.maquina,
+      tipo: linha.dataset.tipo,
+      nome: linha.querySelector('.maq-nome').value.replace(/\s+/g, ' ').trim(),
+      tempo: linha.querySelector('.maq-tempo').value === '' ? null : Number(linha.querySelector('.maq-tempo').value),
+      taxa: lav ? (linha.querySelector('.maq-taxa').value === '' ? null : Number(linha.querySelector('.maq-taxa').value)) : null,
+      capacidade: cap ? lerValorBR(cap) : null,
+      ativo: linha.querySelector('.maq-ativo').checked,
+    };
+  }
+
+  // Confere e devolve as máquinas da tela (com a ordem), ou lança o erro.
+  function lerMaquinas() {
+    return ['lavagem', 'impressora'].flatMap((tipo) => [...$(`maquinas-${tipo}`).querySelectorAll('[data-maquina]')].map((linha, i) => {
+      const m = { ...lerMaquina(linha), ordem: (i + 1) * 10 };
+      const lav = tipo === 'lavagem';
+      const quem = m.nome || (lav ? 'máquina sem nome' : 'impressora sem nome');
+      if (!m.nome) throw new Error(`Dê um nome a cada ${lav ? 'máquina de lavagem' : 'impressora'}.`);
+      if (!(m.tempo > 0)) throw new Error(`${quem}: informe ${lav ? 'os minutos a cada 10.000' : 'os segundos por rodada'} (maior que zero).`);
+      if (!lav && !Number.isInteger(m.tempo)) throw new Error(`${quem}: os segundos por rodada devem ser inteiros.`);
+      if (lav && !(m.taxa >= 0 && m.taxa < 100)) throw new Error(`${quem}: o percentual da lavagem deve ser de 0 a menos de 100.`);
+      if (lav && m.capacidade != null && !(m.capacidade > 0)) throw new Error(`${quem}: quantia por vez inválida (ex.: 500.000, ou vazio para sem limite).`);
+      if (!lav && !(Number.isInteger(m.capacidade) && m.capacidade >= 1)) throw new Error(`${quem}: informe os itens por rodada (número inteiro).`);
+      return m;
+    }));
+  }
+
+  async function salvarMaquinas(lista) {
+    const ficam = new Set(lista.map((m) => m.id));
+    for (const m of maquinasOriginais.filter((o) => !ficam.has(o.id))) falhou(await db.from('maquinas').delete().eq('id', m.id));
+    for (const m of lista) {
+      const dados = { tipo: m.tipo, nome: m.nome, tempo: m.tempo, taxa: m.taxa, capacidade: m.capacidade, ativo: m.ativo, ordem: m.ordem };
+      if (m.id.startsWith('nova-')) { falhou(await db.from('maquinas').insert(dados)); continue; }
+      const o = maquinasOriginais.find((x) => x.id === m.id);
+      const igual = o && o.nome === m.nome && Number(o.tempo) === m.tempo && (o.taxa == null ? null : Number(o.taxa)) === m.taxa
+        && (o.capacidade == null ? null : Number(o.capacidade)) === m.capacidade && o.ativo === m.ativo && o.ordem === m.ordem;
+      if (!igual) falhou(await db.from('maquinas').update(dados).eq('id', m.id));
+    }
+  }
+
   async function carregarGestao() {
     const el = $('perfis-lista');
     el.innerHTML = '<p class="carregando">Carregando…</p>';
-    await Promise.all([carregarCargos(), carregarListasBase()]);
+    await Promise.all([carregarCargos(), carregarListasBase(), carregarMaquinas()]);
     perfisOriginais = JSON.parse(JSON.stringify(cache.perfis));
     el.innerHTML = cache.perfis.length ? cache.perfis.map(cartaoPerfil).join('') : '<p class="vazio">Nenhum perfil ainda. Clique em "+ Novo perfil".</p>';
     // Quem só vê a gestão (sem ser líder) não altera nada.
@@ -1680,6 +1810,7 @@
     $('aba-gestao').querySelectorAll('input, select, textarea').forEach((i) => { if (!i.closest('#form-notificacao')) i.disabled = leitura; });
     prepararNotificacao();
     ['permissoes-salvar', 'perfil-novo', 'cfg-carregar-cargos', 'cfg-simulado'].forEach((id) => { $(id).hidden = leitura; });
+    document.querySelectorAll('[data-nova-maquina], [data-remover-maquina]').forEach((b) => { b.hidden = leitura; });
     el.querySelectorAll('[data-remover-perfil]').forEach((btn) => { btn.hidden = leitura; });
     el.querySelectorAll('[data-perfil]').forEach((card) => aplicarRequisitos(card, leitura));
   }
@@ -1773,7 +1904,9 @@
     else if ((t.match(/\./g) || []).length > 1 || /\.\d{3}$/.test(t)) t = t.replace(/\./g, '');
     return Number(t) || 0;
   }
-  $('cfg-max-maquina').addEventListener('blur', (e) => {
+  // Quantia por vez das máquinas: mostra com separador de milhar ao sair do campo.
+  $('aba-gestao').addEventListener('focusout', (e) => {
+    if (!e.target.matches('.maq-capacidade')) return;
     const n = lerValorBR(e.target.value);
     if (n) e.target.value = n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
   });
@@ -1781,19 +1914,13 @@
   $('permissoes-salvar').addEventListener('click', async () => {
     const pct = Number($('cfg-comissao').value);
     if (!(pct >= 0 && pct <= 100)) return BD.toast('A comissão deve ficar entre 0 e 100%.', 'erro');
-    // Máquinas de lavagem: quantidade (1 a 50) e máximo por máquina (vazio = sem limite).
-    const maquinas = Number($('cfg-maquinas').value);
-    if (!(Number.isInteger(maquinas) && maquinas >= 1 && maquinas <= 50)) return BD.toast('Informe de 1 a 50 máquinas de lavagem.', 'erro');
-    const maxTexto = $('cfg-max-maquina').value.trim();
-    const maxMaquina = maxTexto ? lerValorBR(maxTexto) : null;
-    if (maxTexto && !(maxMaquina > 0)) return BD.toast('Máximo por máquina inválido (ex.: 500.000).', 'erro');
-    // Impressoras 3D (mochilas): quantidade (1 a 50), mochilas por impressora por vez e segundos por rodada.
-    const impressoras = Number($('cfg-impressoras').value);
-    if (!(Number.isInteger(impressoras) && impressoras >= 1 && impressoras <= 50)) return BD.toast('Informe de 1 a 50 impressoras 3D.', 'erro');
-    const maxImpressora = Number($('cfg-max-impressora').value);
-    if (!(Number.isInteger(maxImpressora) && maxImpressora >= 1 && maxImpressora <= 10000)) return BD.toast('Máximo de itens por impressora: de 1 a 10.000.', 'erro');
-    const segundos = Number($('cfg-segundos-mochila').value);
-    if (!(Number.isInteger(segundos) && segundos >= 1 && segundos <= 86400)) return BD.toast('Tempo de fabricação: de 1 a 86.400 segundos.', 'erro');
+    // Bonificação semanal (ações e P1): de 0 a 100%.
+    const bonusAcao = Number($('cfg-bonus-acao').value || 0);
+    const bonusP1 = Number($('cfg-bonus-p1').value || 0);
+    if (!(bonusAcao >= 0 && bonusAcao <= 100) || !(bonusP1 >= 0 && bonusP1 <= 100)) return BD.toast('A bonificação deve ficar entre 0 e 100%.', 'erro');
+    // Máquinas de lavagem e impressoras: cada uma com os seus valores.
+    let maquinas;
+    try { maquinas = lerMaquinas(); } catch (erro) { return BD.toast(erro.message, 'erro'); }
     const perfis = lerPerfis();
     const semNome = perfis.find((p) => p.nome.length < 2);
     if (semNome) return BD.toast('Dê um nome (2 letras ou mais) a cada perfil.', 'erro');
@@ -1820,6 +1947,7 @@
           }
         }
       }
+      await salvarMaquinas(maquinas);
       falhou(await db.from('configuracoes').update({
         nome_organizacao: $('cfg-nome').value.trim() || 'Blue Dragons',
         moeda: $('cfg-moeda').value || 'R$ ',
@@ -1827,11 +1955,8 @@
         relatorio_automatico: $('cfg-automatico').checked,
         relatorio_dia: Number($('cfg-relatorio-dia').value),
         relatorio_hora: $('cfg-relatorio-hora').value || '09:00',
-        lavagem_maquinas: maquinas,
-        lavagem_max_maquina: maxMaquina,
-        fabricacao_impressoras: impressoras,
-        fabricacao_max_impressora: maxImpressora,
-        fabricacao_segundos: segundos,
+        percentual_bonus_acao: bonusAcao / 100,
+        percentual_bonus_p1: bonusP1 / 100,
         atualizado_em: new Date().toISOString(),
       }).eq('id', 1));
       BD.moeda = $('cfg-moeda').value || 'R$ ';
@@ -1881,11 +2006,10 @@
     $('cfg-nome').value = data.nome_organizacao;
     $('cfg-moeda').value = data.moeda;
     $('cfg-comissao').value = Math.round(Number(data.percentual_comissao) * 1000) / 10;
-    $('cfg-maquinas').value = String(data.lavagem_maquinas || 1);
-    $('cfg-max-maquina').value = data.lavagem_max_maquina ? Number(data.lavagem_max_maquina).toLocaleString('pt-BR', { maximumFractionDigits: 2 }) : '';
-    $('cfg-impressoras').value = String(data.fabricacao_impressoras || 1);
-    $('cfg-max-impressora').value = String(data.fabricacao_max_impressora || 5);
-    $('cfg-segundos-mochila').value = String(data.fabricacao_segundos || 5);
+    $('cfg-bonus-acao').value = Math.round(Number(data.percentual_bonus_acao || 0) * 1000) / 10;
+    $('cfg-bonus-p1').value = Math.round(Number(data.percentual_bonus_p1 || 0) * 1000) / 10;
+    $('cfg-webhook-acoes').value = data.webhook_acoes || '';
+    $('cfg-webhook-p1').value = data.webhook_p1 || '';
     $('cfg-servidor').value = data.discord_servidor_id || '';
     if (meuPerfil.dev) { atualizarStatusBot().then(carregarAparenciaBot); atualizarStatusForum(); }
     BD.moeda = data.moeda || BD.moeda;
@@ -1898,7 +2022,9 @@
     const pagamentos = $('cfg-webhook-pagamentos').value.trim();
     const prints = $('cfg-webhook-prints').value.trim();
     const lavagens = $('cfg-webhook-lavagens').value.trim();
-    for (const url of [vendas, relatorios, pagamentos, prints, lavagens]) {
+    const acoes = $('cfg-webhook-acoes').value.trim();
+    const p1 = $('cfg-webhook-p1').value.trim();
+    for (const url of [vendas, relatorios, pagamentos, prints, lavagens, acoes, p1]) {
       if (url && !REGEX_WEBHOOK.test(url)) return BD.toast('URL de webhook do Discord inválida.', 'erro');
     }
     const categoria = $('cfg-categoria').value.trim();
@@ -1914,6 +2040,8 @@
       webhook_pagamentos: pagamentos || null,
       webhook_prints: prints || null,
       webhook_lavagens: lavagens || null,
+      webhook_acoes: acoes || null,
+      webhook_p1: p1 || null,
       notificar_vendas: $('cfg-notificar').checked,
       site_url: site,
       discord_categoria_parceiros: categoria || null,

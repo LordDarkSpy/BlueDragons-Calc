@@ -1,0 +1,237 @@
+// Página ⚔️ Ações e P1: registro das ações dos Elites (nome, vitória ou derrota, dinheiro ganho) e das entradas da meta
+// de P1 (itens pegos, itens perdidos, dinheiro sujo). Cada aba só aparece para quem tem a permissão dela
+// (registrar_acao / registrar_p1, ex.: perfil ligado ao cargo do Discord); cancelar exige também gerenciar_registros.
+// O bônus (percentual da Gestão) vai para quem registrou, no pagamento semanal. O banco confere tudo.
+(function () {
+  const { db, esc, formatarValor } = BD;
+  const $ = (id) => document.getElementById(id);
+
+  if (!db) {
+    BD.mostrarErroConfig($('principal'));
+    return;
+  }
+
+  let perfil = null;
+  let cfg = { percentual_acao: 0, percentual_p1: 0 };
+  let aba = null;
+  const registros = { acao: [], p1: [] };
+  let cancelando = null;
+  const pode = (p) => BD.pode(perfil, p);
+  const permissaoDe = { acao: 'registrar_acao', p1: 'registrar_p1' };
+  const tabelaDe = { acao: 'acoes', p1: 'metas_p1' };
+  const pctTexto = (x) => `${(Math.round(Number(x || 0) * 1000) / 10).toLocaleString('pt-BR')}%`;
+
+  // Valor digitado (aceita 1.000.000 ou 1000000,50).
+  function lerValor(texto) {
+    const t = String(texto || '').trim().replace(/\s|R\$|\$/g, '');
+    if (!t) return 0;
+    const n = Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t.replace(/\./g, ''));
+    return Number.isFinite(n) ? n : NaN;
+  }
+  ['acao-valor', 'p1-valor'].forEach((id) => $(id).addEventListener('blur', (e) => {
+    const n = lerValor(e.target.value);
+    if (n > 0) e.target.value = n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+  }));
+
+  // ---------------------------------------------------------------- login
+
+  function mostrarLogin(texto, erro) {
+    $('registros-app').hidden = true;
+    $('registros-login').hidden = false;
+    $('registros-login-texto').textContent = texto;
+    $('registros-login-erro').hidden = !erro;
+    $('registros-login-erro').textContent = erro || '';
+  }
+
+  $('registros-entrar').addEventListener('click', async (e) => {
+    const botao = e.currentTarget;
+    const { data: { session } } = await db.auth.getSession();
+    if (session) await BD.sair();
+    botao.disabled = true;
+    botao.textContent = '⏳ Abrindo o Discord…';
+    try {
+      await BD.entrarComDiscord();
+    } catch (erro) {
+      botao.disabled = false;
+      botao.textContent = 'Entrar com Discord';
+      mostrarLogin('Entre com a sua conta do Discord.', BD.mensagemErro(erro));
+    }
+  });
+
+  async function iniciar() {
+    const erroLogin = BD.erroDoLogin();
+    try {
+      perfil = await BD.perfil();
+    } catch (erro) {
+      return mostrarLogin('Entre com a sua conta do Discord.', BD.mensagemErro(erro));
+    }
+    if (!perfil) return mostrarLogin('Entre com a sua conta do Discord.', erroLogin && 'O Discord não completou o login: ' + erroLogin);
+    BD.ajustarLinksTopo(perfil);
+    $('registros-entrar').textContent = 'Entrar com outra conta';
+    if (!perfil.cadastrado && !perfil.lider) {
+      return mostrarLogin(perfil.solicitacao && perfil.solicitacao.status === 'pendente'
+        ? 'Seu pedido de cadastro está aguardando a aprovação da liderança.'
+        : 'Sua conta do Discord ainda não tem cadastro. Peça o acesso na calculadora (página inicial).');
+    }
+    const abas = ['acao', 'p1'].filter((t) => pode(permissaoDe[t]));
+    if (!abas.length) return mostrarLogin('O seu perfil não tem acesso às ações nem às metas de P1. Peça à liderança para ajustar o seu perfil.');
+    document.querySelectorAll('[data-registro]').forEach((b) => { b.hidden = !abas.includes(b.dataset.registro); });
+    $('usuario-registros').textContent = perfil.nome || perfil.apelido || '';
+    $('usuario-registros').hidden = false;
+    $('registros-login').hidden = true;
+    $('registros-app').hidden = false;
+    const { data } = await db.rpc('registros_config');
+    if (data) cfg = data;
+    $('acao-regra').textContent = `Registre cada ação feita. Bônus de ${pctTexto(cfg.percentual_acao)} sobre o dinheiro ganho, para quem registra, no pagamento da semana.`;
+    $('p1-regra').textContent = `Registre cada entrada da meta de P1. Bônus de ${pctTexto(cfg.percentual_p1)} sobre o dinheiro sujo, para quem registra, no pagamento da semana.`;
+    const pedida = location.hash.replace('#', '');
+    mostrarAba(abas.includes(pedida) ? pedida : abas[0]);
+    BD.novidades(perfil);
+  }
+
+  function mostrarAba(tipo) {
+    aba = tipo;
+    document.querySelectorAll('[data-registro]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.registro === tipo)));
+    $('registro-acao').hidden = tipo !== 'acao';
+    $('registro-p1').hidden = tipo !== 'p1';
+    history.replaceState(null, '', '#' + tipo);
+    carregar();
+  }
+  document.querySelectorAll('[data-registro]').forEach((b) => b.addEventListener('click', () => mostrarAba(b.dataset.registro)));
+
+  // ---------------------------------------------------------------- lista
+
+  function desde() {
+    const p = document.querySelector('input[name="registros-periodo"]:checked').value;
+    if (p === 'semana') { const d = BD.inicioSemana(new Date()); d.setHours(0, 0, 0, 0); return d; }
+    const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - Number(p)); return d;
+  }
+
+  async function carregar() {
+    const tipo = aba;
+    if (!tipo) return;
+    const lista = $(`${tipo}-lista`);
+    lista.innerHTML = '<p class="carregando">Carregando…</p>';
+    let q = db.from(tabelaDe[tipo]).select('*').gte('criado_em', desde().toISOString()).order('criado_em', { ascending: false }).limit(500);
+    if (!$('registros-canceladas').checked) q = q.eq('cancelada', false);
+    const { data, error } = await q;
+    if (tipo !== aba) return;
+    if (error) { lista.innerHTML = `<p class="status erro">${esc(BD.mensagemErro(error))}</p>`; return; }
+    registros[tipo] = data || [];
+    desenhar(tipo);
+  }
+
+  function cartao(tipo, r) {
+    const cancelar = !r.cancelada && pode('gerenciar_registros')
+      ? `<button type="button" class="botao-perigo botao-pequeno" data-cancelar="${esc(r.id)}">✖ Cancelar</button>` : '';
+    const linhas = tipo === 'acao'
+      ? `<strong>${esc(r.nome)}</strong> ${r.vitoria ? '<span class="etiqueta ativo">🏆 Vitória</span>' : '<span class="etiqueta inativo">💀 Derrota</span>'}`
+      : `<strong>Entrada de P1</strong>`;
+    const corpo = tipo === 'p1'
+      ? `${r.itens_pegos ? `<p>📥 <strong>Pegos:</strong> ${esc(r.itens_pegos)}</p>` : ''}${r.itens_perdidos ? `<p>📤 <strong>Perdidos:</strong> ${esc(r.itens_perdidos)}</p>` : ''}`
+      : '';
+    return `<article class="registro-cartao${r.cancelada ? ' cancelado' : ''}">
+      <header>
+        <span>#${esc(r.numero)} · ${linhas}</span>
+        <span>${cancelar}</span>
+      </header>
+      ${corpo}
+      <p>💰 ${tipo === 'acao' ? 'Ganho' : 'Dinheiro sujo'}: <strong>${formatarValor(r.valor)}</strong> · 🎁 bônus ${formatarValor(r.bonus)} (${pctTexto(r.percentual)})</p>
+      ${r.observacao ? `<p class="dica">📝 ${esc(r.observacao)}</p>` : ''}
+      <p class="dica">👤 ${esc(r.vendedor_nome)} · ${esc(BD.dataHoraBR(r.criado_em))}${r.cancelada ? ` · ✖ cancelado${r.cancelada_por ? ' por ' + esc(r.cancelada_por) : ''}${r.cancelada_motivo ? ': ' + esc(r.cancelada_motivo) : ''}` : ''}</p>
+    </article>`;
+  }
+
+  function desenhar(tipo) {
+    const lista = registros[tipo];
+    $(`${tipo}-lista`).innerHTML = lista.length ? lista.map((r) => cartao(tipo, r)).join('') : '<p class="vazio">Nenhum registro no período.</p>';
+    const validos = lista.filter((r) => !r.cancelada);
+    const soma = (k) => validos.reduce((s, r) => s + Number(r[k] || 0), 0);
+    $(`${tipo}-resumo`).textContent = validos.length
+      ? `· ${validos.length} registro(s)${tipo === 'acao' ? ` · ${validos.filter((r) => r.vitoria).length} vitória(s)` : ''} · ${formatarValor(soma('valor'))} · bônus ${formatarValor(soma('bonus'))}`
+      : '';
+  }
+
+  document.querySelectorAll('input[name="registros-periodo"]').forEach((r) => r.addEventListener('change', carregar));
+  $('registros-canceladas').addEventListener('change', carregar);
+
+  // ---------------------------------------------------------------- registrar
+
+  function erro(id, texto) {
+    $(id).hidden = !texto;
+    $(id).textContent = texto || '';
+  }
+
+  $('form-acao').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const nome = $('acao-nome').value.trim();
+    const resultado = document.querySelector('input[name="acao-resultado"]:checked');
+    const valor = lerValor($('acao-valor').value);
+    if (nome.length < 2) return erro('acao-erro', 'Informe o nome da ação.');
+    if (!resultado) return erro('acao-erro', 'Informe se foi vitória ou derrota.');
+    if (!(valor >= 0)) return erro('acao-erro', 'Dinheiro ganho inválido.');
+    erro('acao-erro', '');
+    $('acao-salvar').disabled = true;
+    const { data, error } = await db.rpc('registrar_acao', {
+      p_nome: nome, p_vitoria: resultado.value === 'vitoria', p_valor: valor, p_observacao: $('acao-observacao').value.trim() || null,
+    });
+    $('acao-salvar').disabled = false;
+    if (error) return erro('acao-erro', BD.mensagemErro(error));
+    $('form-acao').reset();
+    BD.toast(`⚔️ Ação #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}` : ''}.`, 'ok');
+    carregar();
+  });
+
+  $('form-p1').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pegos = $('p1-pegos').value.trim();
+    const perdidos = $('p1-perdidos').value.trim();
+    const valor = lerValor($('p1-valor').value);
+    if (!(valor >= 0)) return erro('p1-erro', 'Dinheiro sujo inválido.');
+    if (!pegos && !perdidos && !valor) return erro('p1-erro', 'Informe os itens pegos, os itens perdidos ou o dinheiro sujo ganho.');
+    erro('p1-erro', '');
+    $('p1-salvar').disabled = true;
+    const { data, error } = await db.rpc('registrar_meta_p1', {
+      p_itens_pegos: pegos || null, p_itens_perdidos: perdidos || null, p_valor: valor, p_observacao: $('p1-observacao').value.trim() || null,
+    });
+    $('p1-salvar').disabled = false;
+    if (error) return erro('p1-erro', BD.mensagemErro(error));
+    $('form-p1').reset();
+    BD.toast(`🎯 Entrada de P1 #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}` : ''}.`, 'ok');
+    carregar();
+  });
+
+  // ---------------------------------------------------------------- cancelar
+
+  const modalCancelar = $('modal-cancelar-registro');
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cancelar]');
+    if (!b) return;
+    const r = registros[aba].find((x) => x.id === b.dataset.cancelar);
+    if (!r) return;
+    cancelando = { tipo: aba, r };
+    $('cancelar-registro-info').textContent = aba === 'acao'
+      ? `Ação #${r.numero} — ${r.nome} (${formatarValor(r.valor)}), de ${r.vendedor_nome}`
+      : `Entrada de P1 #${r.numero} (${formatarValor(r.valor)}), de ${r.vendedor_nome}`;
+    $('cancelar-registro-motivo').value = '';
+    erro('cancelar-registro-erro', '');
+    BD.abrirModal(modalCancelar, $('cancelar-registro-motivo'));
+  });
+  $('cancelar-registro-voltar').addEventListener('click', () => BD.fecharModal(modalCancelar));
+  $('form-cancelar-registro').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!cancelando) return;
+    const motivo = $('cancelar-registro-motivo').value.trim();
+    if (motivo.length < 3) return erro('cancelar-registro-erro', 'Informe o motivo do cancelamento.');
+    $('cancelar-registro-confirmar').disabled = true;
+    const { error } = await db.rpc('cancelar_registro', { p_tipo: cancelando.tipo, p_id: cancelando.r.id, p_motivo: motivo });
+    $('cancelar-registro-confirmar').disabled = false;
+    if (error) return erro('cancelar-registro-erro', BD.mensagemErro(error));
+    BD.fecharModal(modalCancelar);
+    BD.toast(`Registro #${cancelando.r.numero} cancelado.`, 'ok');
+    cancelando = null;
+    carregar();
+  });
+
+  iniciar();
+})();

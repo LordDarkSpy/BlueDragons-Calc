@@ -38,6 +38,7 @@
   let parcerias = [];
   let sessao = null; // { id, nome, registra } do usuário logado
   let comParceria = false;
+  let membro = false; // venda para membro (só lavagem): taxa de membro e sem comissão
   let totalAtual = 0;
   let totalSucesso = 0;
   let totalConfirmacao = 0; // total mostrado na confirmação (com serviço: bruto − custos = dinheiro limpo)
@@ -266,7 +267,8 @@
       if (/NAO_CADASTRADO|JWT/.test(error.message)) verificarLogin();
       return;
     }
-    els.minhaSemana.textContent = `Sua semana: ${data.quantidade} venda${data.quantidade === 1 ? "" : "s"} · ${formatarValor(data.total)} · comissão ${formatarValor(data.comissao)}`;
+    els.minhaSemana.textContent = `Sua semana: ${data.quantidade} venda${data.quantidade === 1 ? "" : "s"} · ${formatarValor(data.total)} · comissão ${formatarValor(data.comissao)}`
+      + (Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}` : "");
     els.minhaSemana.hidden = false;
   }
 
@@ -302,18 +304,13 @@
   // (mesma conta e arredondamento do banco, que recalcula ao registrar).
   const arred = (v) => Math.round(v * 100) / 100;
   const inteiro = (v) => Math.round(Math.round(v * 1e6) / 1e6); // reais inteiros (o 1e6 evita 0,4999… do ponto flutuante)
-  function taxaCliente(produto) {
-    return Number((comParceria && produto.permite_parceria !== false ? produto.taxa_parceria : produto.taxa_pista) || 0);
-  }
+  const tipoVenda = () => (membro ? 'membro' : comParceria ? 'parceria' : 'pista');
+  // Conta do serviço: o percentual da lavagem e o tempo vêm das máquinas da Gestão (plano com todas, como se estivessem
+  // livres); ao iniciar a lavagem, a conta é refeita com as máquinas que ela ocupa.
   function contaServico(produto, qtd = quantidades[produto.id] || 0) {
     const bruto = arred(qtd * precoAtual(produto)); // preço bruto pista ou parceria
-    // Valores finais em reais inteiros, sem centavos (mesma conta do banco, _calculo_servico).
-    const lavagem = inteiro(bruto * Number(produto.taxa_maquina || 0) / 100);
-    const secagem = inteiro((bruto - lavagem) * Number(produto.taxa_secagem || 0) / 100);
-    const liquido = arred(bruto - lavagem - secagem);
-    const cliente = inteiro(bruto - bruto * taxaCliente(produto) / 100);
-    const minutos = Number(produto.minutos_por_10mil) > 0 ? bruto / 10000 * Number(produto.minutos_por_10mil) : null;
-    return { bruto, lavagem, secagem, liquido, organizacao: inteiro(liquido - cliente), cliente, minutos };
+    const c = BD.contaLavagem(produto, bruto, tipoVenda());
+    return { ...c, liquido: arred(bruto - c.lavagem - c.secagem) };
   }
 
   // Tempo da lavagem: "12 min 30 s", "1 h 05 min".
@@ -339,7 +336,7 @@
       ${curto ? '' : linha('💵 Cliente', formatarValor(c.cliente), 'conta-cliente')}
       ${curto ? '' : linha('🏦 Painel', formatarValor(c.organizacao), 'conta-painel')}
       ${BD.craftTotal(produto.craft, quantidades[produto.id] || 0).map((m) => linha(`🧰 ${BD.esc(m.material)}`, `${m.quantidade.toLocaleString('pt-BR')} und.`, 'conta-tempo')).join('')}
-      ${c.minutos != null ? linha('⏱ Tempo estimado', BD.tempoComMaquinas(c.minutos, c.bruto), 'conta-tempo') : ''}
+      ${c.minutos != null ? linha('⏱ Tempo estimado', BD.tempoComMaquinas(c.minutos, c.bruto, c.plano), 'conta-tempo') : ''}
     </ul>`;
   }
   function linhaResumo(produto, icone, curto = false) {
@@ -367,7 +364,7 @@
   function atualizarResumo() {
     els.resumoTipo.textContent = comParceria
       ? `Parceria${els.selectParceria.value ? ' — ' + els.selectParceria.selectedOptions[0].textContent : ''}`
-      : 'Pista';
+      : membro ? 'Membro (só lavagem)' : 'Pista';
     els.resumoTipo.classList.toggle('com-parceria', comParceria);
 
     const lista = selecionados();
@@ -384,15 +381,20 @@
     // fabricação e a venda sai ao concluir. Não se vendem junto com os outros produtos.
     const temFila = lista.some(naFila);
     const misturado = temFila && lista.some((p) => !naFila(p));
+    // Membro: só lavagem (os outros produtos não têm venda para membro).
+    const membroInvalido = membro && lista.some((p) => !p.servico);
     const semPermissao = filaSemPermissao(lista);
     $('botao-fila-lavagem').hidden = !temFila || !!semPermissao;
-    $('botao-fila-lavagem').disabled = misturado;
-    $('aviso-lavagem').hidden = !temFila;
-    $('aviso-lavagem').classList.toggle('aviso-erro', misturado);
-    $('aviso-lavagem').textContent = misturado
-      ? '⚠️ Produtos que vão para a fila de fabricação não podem ser vendidos junto com os outros. Venda separadamente: tire os itens de um dos tipos.'
-      : semPermissao || 'Estes itens vão para a fila de fabricação. A venda é registrada ao concluir, na página Fabricação.';
+    $('botao-fila-lavagem').disabled = misturado || membroInvalido;
+    $('aviso-lavagem').hidden = !temFila && !membroInvalido;
+    $('aviso-lavagem').classList.toggle('aviso-erro', misturado || membroInvalido);
+    $('aviso-lavagem').textContent = membroInvalido
+      ? '⚠️ A venda para membro vale só para a lavagem. Tire os outros produtos ou escolha Pista / Parceria.'
+      : misturado
+        ? '⚠️ Produtos que vão para a fila de fabricação não podem ser vendidos junto com os outros. Venda separadamente: tire os itens de um dos tipos.'
+        : semPermissao || 'Estes itens vão para a fila de fabricação. A venda é registrada ao concluir, na página Fabricação.';
     els.registrar.hidden = (sessao && !sessao.registra) || temFila;
+    els.registrar.disabled = membroInvalido;
   }
 
   // ---------------------------------------------------------------- fila de lavagem
@@ -437,6 +439,7 @@
       produto_id: servico.id,
       valor: contaServico(servico).bruto,
       com_parceria: comParceria,
+      membro,
       parceria_id: comParceria ? els.selectParceria.value || null : null,
       nome: comParceria ? (els.selectParceria.value ? els.selectParceria.selectedOptions[0].textContent : '') : els.cliente.value.trim(),
     };
@@ -456,6 +459,7 @@
     if (lista.some((p) => !naFila(p))) {
       return mostrarStatus('Produtos que vão para a fila de fabricação não podem ser vendidos junto com os outros. Venda separadamente.', 'erro');
     }
+    if (membro && lista.some((p) => !p.servico)) return mostrarStatus('A venda para membro vale só para a lavagem.', 'erro');
     const semPermissao = filaSemPermissao(lista);
     if (semPermissao) return mostrarStatus(semPermissao, 'erro');
     // Na parceria, o parceiro é escolhido aqui na calculadora (a fila usa o mesmo).
@@ -575,7 +579,7 @@
         botao.addEventListener('click', () => definirQuantidade(produto, (quantidades[produto.id] || 0) + Number(botao.dataset.passo)));
       });
       const input = linha.querySelector('input');
-      input.addEventListener('input', () => definirQuantidade(produto, parseInt(input.value.replace(/D/g, ''), 10)));
+      input.addEventListener('input', () => definirQuantidade(produto, parseInt(input.value.replace(/\D/g, ''), 10)));
       input.addEventListener('blur', () => atualizarLinha(produto));
       input.addEventListener('focus', () => input.select());
       atualizarLinha(produto);
@@ -600,6 +604,7 @@
   els.radios.forEach((radio) => {
     radio.addEventListener('change', () => {
       comParceria = document.querySelector('input[name="parceria"]:checked').value === 'com';
+      membro = document.querySelector('input[name="parceria"]:checked').value === 'membro';
       // Na parceria, o parceiro é o cliente; na pista, o cliente é opcional.
       els.campoParceria.hidden = !comParceria;
       els.campoCliente.hidden = comParceria;
@@ -629,6 +634,7 @@
     if (!sessao.registra) return mostrarStatus('O seu perfil só visualiza a calculadora.', 'erro');
     if (!selecionados().length) return mostrarStatus('Adicione pelo menos um item antes de registrar.', 'erro');
     if (selecionados().some(naFila)) return mostrarStatus('Estes itens vão para a fila de fabricação: use Adicionar à fila de fabricação. A venda é registrada ao concluir.', 'erro');
+    if (membro) return mostrarStatus('A venda para membro vale só para a lavagem.', 'erro');
     if (comParceria && !els.selectParceria.value) {
       els.selectParceria.classList.add('invalido');
       els.selectParceria.focus();
@@ -790,7 +796,7 @@
 
   async function carregarCatalogo() {
     const [resProdutos, resParcerias] = await Promise.all([
-      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, permite_parceria, servico, vai_fila, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, minutos_por_10mil, botoes_quantidade').eq('ativo', true).order('ordem').order('nome'),
+      db.from('produtos').select('id, nome, icone, imagem, categoria, preco_com_parceria, preco_sem_parceria, craft, serve_para, ordem, permite_parceria, servico, vai_fila, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, taxa_membro, minutos_por_10mil, botoes_quantidade').eq('ativo', true).order('ordem').order('nome'),
       db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
     ]);
     if (resProdutos.error) {

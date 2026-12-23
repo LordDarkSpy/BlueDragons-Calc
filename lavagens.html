@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Fabricação — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=44">
+<link rel="stylesheet" href="css/style.css?v=45">
 </head>
 <body>
 
@@ -21,6 +21,7 @@
         <a class="botao botao-pequeno" href="./" data-link-permissao="ver_calculadora" hidden>🧮 Calculadora</a>
         <a class="botao botao-pequeno" href="ranking.html" data-link-permissao="ver_ranking" hidden>🏆 Ranking</a>
         <a class="botao botao-pequeno" href="vendas.html" data-link-permissao="ver_vendas" hidden>🧾 Vendas</a>
+        <a class="botao botao-pequeno" href="acoes.html" data-link-permissao="registrar_acao|registrar_p1" hidden>⚔️ Ações e P1</a>
         <a class="botao botao-pequeno" href="admin.html" data-link-permissao="ver_painel" hidden>⚙️ Painel</a>
       </div>
   </div>
@@ -248,10 +249,10 @@
     <ul id="venda-lavagem-itens" class="resumo-lista"></ul>
     <div class="resumo-total" hidden><span>Total</span><strong id="venda-lavagem-total">R$ 0</strong></div>
     <div class="confirmar-servico">
-      <div class="resumo-copiar"><span>🏦 Depositar no painel <small class="dica">(organização; a comissão é paga no fechamento da semana)</small></span><strong id="venda-lavagem-org">R$ 0</strong>
+      <div class="resumo-copiar"><span id="venda-lavagem-org-rotulo">🏦 Depositar no painel <small class="dica">(organização; a comissão é paga no fechamento da semana)</small></span><strong id="venda-lavagem-org">R$ 0</strong>
         <button type="button" class="botao botao-pequeno" data-copiar-venda="organizacao">📋 Copiar</button></div>
-      <div class="resumo-copiar resumo-copiar-cliente"><span>💵 Devolver ao cliente</span><strong id="venda-lavagem-devolver">R$ 0</strong>
-        <button type="button" class="botao botao-pequeno" data-copiar-venda="cliente">📋 Copiar</button></div>
+      <div class="resumo-copiar resumo-copiar-cliente"><span id="venda-lavagem-devolver-rotulo">💵 Devolver ao cliente</span><strong id="venda-lavagem-devolver">R$ 0</strong>
+        <button id="venda-lavagem-devolver-copiar" type="button" class="botao botao-pequeno" data-copiar-venda="cliente">📋 Copiar</button></div>
     </div>
     <div id="venda-print-area" class="print-area" hidden>
       <span class="rotulo">📸 Print da venda <span class="opcional">(opcional — publicado no canal do Discord)</span></span>
@@ -279,9 +280,9 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
-<script src="js/comum.js?v=13"></script>
-<script src="js/lavagem-form.js?v=9"></script>
-<script src="js/mochilas.js?v=7"></script>
-<script src="js/lavagens.js?v=12"></script>
+<script src="js/comum.js?v=14"></script>
+<script src="js/lavagem-form.js?v=10"></script>
+<script src="js/mochilas.js?v=8"></script>
+<script src="js/lavagens.js?v=13"></script>
 </body>
 </html>

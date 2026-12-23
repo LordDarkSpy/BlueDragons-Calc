@@ -28,35 +28,37 @@
   const minutosDe = (l) => (Number(l.minutos) > 0 ? Number(l.minutos) : 0);
 
   // ---------------------------------------------------------------- previsão
-  // Máquinas em paralelo (mesma conta do Discord): cada lavagem em andamento ocupa as suas até o fim;
-  // cada uma da fila, na ordem, começa quando uma máquina fica livre e ocupa uma por lote (até as livres).
-  const lotesDe = (l) => Number(l.lotes) || BD.lotesLavagem(l.valor);
+  // Cada máquina tem os seus valores (Gestão). Mesma conta do Discord: cada lavagem em andamento ocupa as suas máquinas
+  // até o fim ("minutos" já é a duração com elas); cada uma da fila, na ordem, começa quando a primeira máquina fica
+  // livre e é dividida entre as livres nesse momento (plano por máquina).
+  const lotesDe = (l) => Number(l.lotes) || 1;
   const emAndamento = (l) => l.status === 'lavando' || l.status === 'secando';
+  const maquinasCadastro = () => BD.configLavagemAtual().lista;
   function maquinasLivres() {
-    return BD.configLavagemAtual().maquinas - ativas.filter(emAndamento).reduce((s, l) => s + (Number(l.maquinas) || 1), 0);
+    const ocupadas = new Set(ativas.filter(emAndamento).flatMap((l) => l.maquinas_ids || []));
+    return maquinasCadastro().filter((m) => !ocupadas.has(m.id)).length;
   }
   function previsoes() {
     const agora = Date.now();
-    const total = BD.configLavagemAtual().maquinas;
-    const livreEm = Array(total).fill(agora);
+    const maquinas = maquinasCadastro();
+    const livreEm = Object.fromEntries(maquinas.map((m) => [m.id, agora]));
     const mapa = {};
-    const ocupar = (n, ate, desde) => {
-      for (let i = 0; i < livreEm.length && n > 0; i++) if (livreEm[i] <= desde) { livreEm[i] = ate; n--; }
-    };
     ativas.filter(emAndamento).forEach((l) => {
       const inicio = new Date(l.iniciada_em).getTime();
-      const fim = inicio + BD.duracaoLavagem(minutosDe(l), lotesDe(l), l.maquinas) * 60000;
-      mapa[l.id] = { inicio, fim, maquinas: Number(l.maquinas) || 1 };
-      ocupar(Number(l.maquinas) || 1, Math.max(agora, fim), agora);
+      const fim = inicio + minutosDe(l) * 60000;
+      mapa[l.id] = { inicio, fim, maquinas: Number(l.maquinas) || (l.maquinas_ids || []).length || 1 };
+      (l.maquinas_ids || []).forEach((id) => { if (id in livreEm) livreEm[id] = Math.max(agora, fim); });
     });
     ativas.filter((l) => l.status === 'fila').forEach((l) => {
-      const inicio = Math.min(...livreEm);
-      const maq = Math.min(lotesDe(l), livreEm.filter((t) => t <= inicio).length);
-      const fim = inicio + BD.duracaoLavagem(minutosDe(l), lotesDe(l), maq) * 60000;
-      mapa[l.id] = { inicio, fim, maquinas: maq };
-      ocupar(maq, fim, inicio);
+      if (!maquinas.length) return;
+      const inicio = Math.min(...Object.values(livreEm));
+      const plano = BD.planoLavagem(l.valor, maquinas.filter((m) => livreEm[m.id] <= inicio));
+      const fim = inicio + plano.duracao * 60000;
+      mapa[l.id] = { inicio, fim, maquinas: plano.maquinas.length, lotes: plano.lotes };
+      plano.maquinas.forEach((m) => { livreEm[m.id] = fim; });
     });
-    return { mapa, livre: Math.min(...livreEm), vazia: Math.max(...livreEm), agora };
+    const tempos = Object.values(livreEm);
+    return { mapa, livre: tempos.length ? Math.min(...tempos) : agora, vazia: tempos.length ? Math.max(...tempos) : agora, agora };
   }
 
   // ---------------------------------------------------------------- render
@@ -77,7 +79,7 @@
     if (l.status === 'fila') {
       b.push(botao('subir', l.id, '⬆️', 'botao', i === 0 ? ' disabled title="Já é a primeira"' : ' title="Subir na fila"'));
       b.push(botao('descer', l.id, '⬇️', 'botao', i === fila.length - 1 ? ' disabled title="Já é a última"' : ' title="Descer na fila"'));
-      // Uma por máquina: só dá para iniciar com máquina livre.
+      // Só dá para iniciar com máquina livre.
       const ocupada = maquinasLivres() < 1;
       b.push(botao('iniciar', l.id, '▶️ Iniciar lavagem', 'botao-primario',
         ocupada ? ' disabled title="Todas as máquinas estão ocupadas: conclua uma lavagem para iniciar a próxima"' : ''));
@@ -86,6 +88,12 @@
     if (['lavando', 'secando'].includes(l.status)) {
       b.push(botao('concluir', l.id, '✅ Concluir lavagem', 'botao-primario'));
       b.push(botao('voltar', l.id, '↩️ Voltar para a fila'));
+    }
+    // Pagamento antecipado ao cliente (sai do caixa da organização; ao concluir, deposita-se org + cliente).
+    if (l.status !== 'cancelada' && !l.venda_id) {
+      b.push(l.pago_antecipado
+        ? botao('despagar', l.id, '↩️ Desfazer pagamento', 'botao', ' title="Desmarcar o pagamento antecipado ao cliente"')
+        : botao('pagar', l.id, '💵 Pagar antecipado', 'botao', ' title="O cliente recebe agora, com dinheiro da organização"'));
     }
     if (['fila', 'lavando', 'secando'].includes(l.status)) {
       b.push(botao('editar', l.id, '✏️ Editar'));
@@ -102,7 +110,7 @@
     const min = minutosDe(l);
     const dur = p ? (p.fim - p.inicio) / 60000 : 0;
     // Lotes e máquinas (quando a lavagem passa do máximo de uma máquina ou ocupa mais de uma).
-    const lotes = lotesDe(l);
+    const lotes = (p && p.lotes) || lotesDe(l);
     const maqTexto = p && (lotes > 1 || p.maquinas > 1) ? ` · ${lotes} lote${lotes > 1 ? 's' : ''} em ${p.maquinas} máquina${p.maquinas > 1 ? 's' : ''}` : '';
     let tempo = '';
     if (l.status === 'fila' && p) {
@@ -121,9 +129,12 @@
     } else if (l.status === 'cancelada') {
       tempo = `✖ cancelada em ${BD.dataHoraBR(l.cancelada_em)}${l.cancelada_motivo ? ': ' + esc(l.cancelada_motivo) : ''}`;
     }
-    const tipo = l.com_parceria
+    const tipo = (l.com_parceria
       ? `<span class="etiqueta parceria">🤝 Parceria${l.parceria_nome ? ' — ' + esc(l.parceria_nome) : ''}</span>`
-      : '<span class="etiqueta sem-valor">🛣️ Pista</span>';
+      : l.membro ? '<span class="etiqueta parceria">🐉 Membro</span>' : '<span class="etiqueta sem-valor">🛣️ Pista</span>')
+      + (l.pago_antecipado ? `<span class="etiqueta pago" title="Pago ao cliente${l.pago_por ? ' por ' + esc(l.pago_por) : ''}${l.pago_em ? ' em ' + esc(BD.dataHoraBR(l.pago_em)) : ''}">💵 PAGO</span>` : '');
+    const pago = !!l.pago_antecipado;
+    const deposito = Number(l.valor_organizacao) + (pago ? Number(l.valor_cliente || 0) : 0);
     const pct = (v) => String(Number(v || 0)).replace('.', ',') + '%';
     return `
       <article class="lavagem-item lavagem-${esc(l.status)}">
@@ -141,11 +152,11 @@
             ? `<li><span>🧰 Materiais</span><strong>${l.materiais.map((m) => `${Number(m.quantidade).toLocaleString('pt-BR')} ${esc(m.material)}`).join(' · ')}</strong></li>`
             : Number(l.alvejante) > 0 ? `<li><span>🧴 ${esc(l.alvejante_nome || 'Alvejante')}</span><strong>${Number(l.alvejante).toLocaleString('pt-BR')} und.</strong></li>` : ''}
           <li><span>💸 Custo</span><span>− ${formatarValor(Number(l.valor_lavagem) + Number(l.valor_secagem || 0))}</span></li>
-          <li class="lavagem-painel"><span>🏦 Depositar no painel (organização)</span><strong>${formatarValor(l.valor_organizacao)}</strong>
-            <button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(Number(l.valor_organizacao)))}">📋</button></li>
-          <li class="lavagem-devolver"><span>💵 Devolver ao cliente (taxa ${pct(l.taxa_cliente)})</span>
-            <strong>${formatarValor(l.valor_cliente)}</strong>
-            <button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(Number(l.valor_cliente)))}">📋</button></li>
+          <li class="lavagem-painel"><span>🏦 Depositar no painel (${pago ? 'organização + cliente, de uma vez' : 'organização'})</span><strong>${formatarValor(deposito)}</strong>
+            <button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(deposito))}">📋</button></li>
+          <li class="lavagem-devolver"><span>💵 ${pago ? 'Cliente (taxa ' + pct(l.taxa_cliente) + ')' : `Devolver ao cliente (taxa ${pct(l.taxa_cliente)})`}</span>
+            <strong>${pago ? `✅ PAGO · ${formatarValor(l.valor_cliente)}` : formatarValor(l.valor_cliente)}</strong>
+            ${pago ? '' : `<button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(Number(l.valor_cliente)))}">📋</button>`}</li>
         </ul>
         <p class="lavagem-tempo">${tempo}</p>
         ${l.observacao ? `<p class="dica">📝 ${esc(l.observacao)}</p>` : ''}
@@ -178,7 +189,9 @@
     $('kpi-andamento').textContent = andamento.length;
     const total = BD.configLavagemAtual().maquinas;
     const livres = Math.max(0, maquinasLivres());
-    $('kpi-andamento-detalhe').textContent = `${livres} de ${total} máquina${total > 1 ? 's' : ''} livre${livres === 1 ? '' : 's'}`;
+    $('kpi-andamento-detalhe').textContent = total
+      ? `${livres} de ${total} máquina${total > 1 ? 's' : ''} livre${livres === 1 ? '' : 's'}`
+      : 'nenhuma máquina cadastrada (Gestão)';
     const livreEm = (prev.vazia - prev.agora) / 60000;
     $('kpi-tempo').textContent = livreEm > 0.01 ? BD.tempoTexto(livreEm) : 'agora';
     $('kpi-tempo-hora').textContent = livreEm > 0.01 ? `~${hora(prev.vazia)}` : '';
@@ -219,7 +232,7 @@
 
   async function carregarCatalogo() {
     const [resServ, resParc] = await Promise.all([
-      db.from('produtos').select('id, nome, icone, ativo, servico, permite_parceria, preco_sem_parceria, preco_com_parceria, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, minutos_por_10mil, craft')
+      db.from('produtos').select('id, nome, icone, ativo, servico, permite_parceria, preco_sem_parceria, preco_com_parceria, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria, taxa_membro, minutos_por_10mil, craft')
         .eq('servico', true).order('ordem').order('nome'),
       db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
     ]);
@@ -267,12 +280,16 @@
       return BD.abrirModal($('modal-cancelar-lavagem'), $('cancelar-lavagem-motivo'));
     }
     if (b.dataset.acao === 'vender') return abrirVenda(l);
+    if (b.dataset.acao === 'pagar' && !confirm(`Pagar agora ${formatarValor(l.valor_cliente)} a ${l.nome} (ID ${l.id_cliente}) com dinheiro da organização?\n\nAo concluir, deposite no painel a parte da organização + a do cliente, de uma vez.`)) return;
     const ok = await executar(b.dataset.acao, l.id);
+    if (ok && b.dataset.acao === 'pagar') BD.toast(`💵 Lavagem #${l.numero}: cliente marcado como PAGO.`, 'ok');
     if (ok && b.dataset.acao === 'concluir') {
       // Concluiu: oferece registrar a venda, como na calculadora (se ainda não tem venda).
       const atual = todas().find((x) => x.id === l.id) || l;
       if (!atual.venda_id && pode('registrar_venda')) abrirVenda(atual);
-      else BD.toast(`✅ Lavagem #${l.numero} concluída: devolver ${formatarValor(l.valor_cliente)} a ${l.nome}.`, 'ok');
+      else BD.toast(l.pago_antecipado
+        ? `✅ Lavagem #${l.numero} concluída: cliente já pago; deposite ${formatarValor(Number(l.valor_organizacao) + Number(l.valor_cliente))} no painel.`
+        : `✅ Lavagem #${l.numero} concluída: devolver ${formatarValor(l.valor_cliente)} a ${l.nome}.`, 'ok');
     }
   });
 
@@ -344,11 +361,18 @@
     }
   }
 
+  // Pago antecipado: o cliente já recebeu (com dinheiro da organização); deposita-se no painel org + cliente, de uma vez.
   function mostrarVendaValores(organizacao, cliente) {
-    vendaValores.organizacao = Math.round(Number(organizacao || 0)); // sem centavos: não dá para depositar centavos
-    vendaValores.cliente = Math.round(Number(cliente || 0));
+    const pago = !!(vendaLavagem && vendaLavagem.pago_antecipado);
+    vendaValores.cliente = Math.round(Number(cliente || 0)); // sem centavos: não dá para depositar centavos
+    vendaValores.organizacao = Math.round(Number(organizacao || 0)) + (pago ? vendaValores.cliente : 0);
     $('venda-lavagem-org').textContent = formatarValor(vendaValores.organizacao);
-    $('venda-lavagem-devolver').textContent = formatarValor(vendaValores.cliente);
+    $('venda-lavagem-org-rotulo').innerHTML = pago
+      ? '🏦 Depositar no painel <small class="dica">(organização + cliente pago antecipado, de uma vez)</small>'
+      : '🏦 Depositar no painel <small class="dica">(organização; a comissão é paga no fechamento da semana)</small>';
+    $('venda-lavagem-devolver-rotulo').textContent = pago ? '💵 Cliente (pago antecipado)' : '💵 Devolver ao cliente';
+    $('venda-lavagem-devolver').textContent = pago ? `✅ PAGO · ${formatarValor(vendaValores.cliente)}` : formatarValor(vendaValores.cliente);
+    $('venda-lavagem-devolver-copiar').hidden = pago;
     modalVenda.querySelectorAll('[data-copiar-venda]').forEach((b) => { b.textContent = '📋 Copiar'; });
   }
 
@@ -369,7 +393,7 @@
     const precisaParceria = l.com_parceria && !l.parceria_id;
     $('venda-lavagem-titulo').textContent = `Registrar venda — lavagem #${l.numero}`;
     $('venda-lavagem-texto').textContent = 'Lavagem concluída. Confira os dados e registre a venda.';
-    $('venda-lavagem-tipo').textContent = l.com_parceria ? '🤝 Parceria' : '🛣️ Pista';
+    $('venda-lavagem-tipo').textContent = l.com_parceria ? '🤝 Parceria' : l.membro ? '🐉 Membro (sem comissão)' : '🛣️ Pista';
     $('venda-lavagem-cliente').textContent = l.com_parceria ? (l.parceria_nome || '— (escolha abaixo)') : `${l.nome} · ID ${l.id_cliente}`;
     $('venda-lavagem-parceria-bloco').hidden = !precisaParceria;
     $('venda-lavagem-parceria').innerHTML = '<option value="">Selecione o parceiro…</option>'
@@ -415,7 +439,7 @@
     $('venda-lavagem-titulo').textContent = 'Venda registrada!';
     $('venda-lavagem-texto').textContent = 'Venda salva e enviada para o Discord.';
     $('venda-lavagem-detalhe').textContent = `Venda #${data.numero} · lavagem #${l.numero} · sua comissão ${formatarValor(data.comissao)}`
-      + (data.pago_cliente != null ? ` · devolver ao cliente ${formatarValor(data.pago_cliente)}` : '');
+      + (data.pago_cliente != null ? (l.pago_antecipado ? ` · cliente já pago (${formatarValor(data.pago_cliente)})` : ` · devolver ao cliente ${formatarValor(data.pago_cliente)}`) : '');
     const print = vendaPrint;
     modoVendaRegistrada(true);
     $('venda-lavagem-fechar').focus();

@@ -1258,3 +1258,26 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
   .linha-craft .craft-texto:nth-of-type(2) { display: none; }
   .linha-craft-cabecalho { display: none; }
 }
+
+/* Gestão: máquinas e impressoras, cada uma com os seus upgrades */
+.lista-maquinas { display: grid; gap: 10px; margin-top: 10px; }
+.maquina-linha {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.4fr) repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px 12px;
+  align-items: end;
+  padding: 10px 12px;
+  border: 1px solid var(--borda);
+  border-radius: 8px;
+}
+.maquina-linha .rotulo { margin-top: 0; }
+.maquina-linha .maquina-ativa { margin: 0 0 8px; white-space: nowrap; }
+.maquina-linha [data-remover-maquina] { justify-self: end; margin-bottom: 6px; }
+.cartao h2 [data-nova-maquina] { margin-left: 8px; vertical-align: middle; }
+
+/* Página Ações e P1 */
+.registro-lista { display: grid; gap: 10px; }
+.registro-cartao { border: 1px solid var(--borda); border-radius: 8px; padding: 10px 14px; }
+.registro-cartao.cancelado { opacity: 0.6; }
+.registro-cartao header { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: space-between; }
+.registro-cartao p { margin: 6px 0 0; white-space: pre-wrap; }

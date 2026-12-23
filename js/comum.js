@@ -132,10 +132,10 @@
       return !!(perfil && (perfil.lider || (perfil.permissoes || {})[permissao]));
     },
 
-    // Esconde os links do topo que o perfil não pode abrir.
+    // Esconde os links do topo que o perfil não pode abrir ("a|b" = qualquer uma das permissões).
     ajustarLinksTopo(perfil) {
       document.querySelectorAll('[data-link-permissao]').forEach((a) => {
-        a.hidden = !BD.pode(perfil, a.dataset.linkPermissao);
+        a.hidden = !a.dataset.linkPermissao.split('|').some((p) => BD.pode(perfil, p));
       });
     },
 

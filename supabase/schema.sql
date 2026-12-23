@@ -252,6 +252,55 @@ create table if not exists public.pagamentos (
 );
 create index if not exists pagamentos_semana_idx on public.pagamentos (semana_inicio, vendedor_id);
 
+-- Ações (Elites) e metas de P1 (página ⚔️ Ações e P1). Cada registro guarda o percentual de bonificação da Gestão e o
+-- bônus (percentual × dinheiro ganho), pago a quem registrou junto com a comissão, no pagamento semanal.
+-- Mudar o percentual não altera os registros antigos. Cancelar tira do relatório (com motivo).
+alter table public.configuracoes add column if not exists percentual_bonus_acao numeric(5, 4) not null default 0
+  check (percentual_bonus_acao between 0 and 1);
+alter table public.configuracoes add column if not exists percentual_bonus_p1 numeric(5, 4) not null default 0
+  check (percentual_bonus_p1 between 0 and 1);
+-- Canais do Discord (aba DEV) onde sai cada registro (vazio = não posta).
+alter table public.configuracoes add column if not exists webhook_acoes text;
+alter table public.configuracoes add column if not exists webhook_p1 text;
+
+create table if not exists public.acoes (
+  id uuid primary key default gen_random_uuid(),
+  numero bigint generated always as identity,
+  nome text not null check (length(nome) between 2 and 60),          -- nome da ação
+  vitoria boolean not null,
+  valor numeric(16, 2) not null default 0 check (valor >= 0),        -- dinheiro ganho
+  observacao text check (observacao is null or length(observacao) <= 300),
+  percentual numeric(5, 4) not null default 0,                       -- bonificação da Gestão, na hora do registro
+  bonus numeric(16, 2) not null default 0,
+  vendedor_id uuid references public.vendedores (id) on delete set null,
+  vendedor_nome text not null,
+  criado_em timestamptz not null default now(),
+  cancelada boolean not null default false,
+  cancelada_em timestamptz,
+  cancelada_motivo text,
+  cancelada_por text
+);
+create index if not exists acoes_data_idx on public.acoes (criado_em);
+
+create table if not exists public.metas_p1 (
+  id uuid primary key default gen_random_uuid(),
+  numero bigint generated always as identity,
+  itens_pegos text check (itens_pegos is null or length(itens_pegos) <= 500),
+  itens_perdidos text check (itens_perdidos is null or length(itens_perdidos) <= 500),
+  valor numeric(16, 2) not null default 0 check (valor >= 0),        -- dinheiro sujo ganho
+  observacao text check (observacao is null or length(observacao) <= 300),
+  percentual numeric(5, 4) not null default 0,
+  bonus numeric(16, 2) not null default 0,
+  vendedor_id uuid references public.vendedores (id) on delete set null,
+  vendedor_nome text not null,
+  criado_em timestamptz not null default now(),
+  cancelada boolean not null default false,
+  cancelada_em timestamptz,
+  cancelada_motivo text,
+  cancelada_por text
+);
+create index if not exists metas_p1_data_idx on public.metas_p1 (criado_em);
+
 -- Usuários: ID usado para receber o pagamento das comissões e última vez que viu as novidades.
 alter table public.vendedores add column if not exists id_pagamento text check (id_pagamento is null or length(id_pagamento) <= 40);
 alter table public.vendedores add column if not exists novidades_vistas_em timestamptz;
@@ -526,6 +575,11 @@ alter table public.pagamentos alter column valor type numeric(16, 2);
 alter table public.venda_itens add column if not exists taxa_secagem numeric(5, 2);
 alter table public.venda_itens add column if not exists valor_secagem numeric(16, 2);
 alter table public.venda_itens add column if not exists taxa_cliente numeric(5, 2);
+-- Venda para membro (só no serviço de lavagem): o membro paga só a taxa de membro do serviço (o custo da máquina,
+-- padrão 15%) e o vendedor não ganha comissão. O bruto é o preço de pista.
+alter table public.produtos add column if not exists taxa_membro numeric(5, 2) not null default 15
+  check (taxa_membro >= 0 and taxa_membro <= 100);
+alter table public.vendas add column if not exists membro boolean not null default false;
 
 -- A categoria é de serviços? ("Serviços", "Servicos", "serviço"…)
 create or replace function public._categoria_servico(p_categoria text)
@@ -648,7 +702,8 @@ as $$ select array[
   'ver_ranking', 'ver_calculadora', 'registrar_venda', 'ver_painel',
   'ver_relatorio', 'ver_vendas', 'ver_usuarios', 'ver_parcerias', 'ver_produtos', 'ver_gestao',
   'editar_parcerias', 'encerrar_parceria', 'registrar_pagamento', 'cancelar_venda', 'gerenciar_vendedores', 'gerenciar_produtos', 'enviar_notificacoes',
-  'aprovar_cadastros', 'ver_lavagens', 'agendar_lavagem', 'gerenciar_lavagens', 'agendar_mochila', 'gerenciar_mochilas'] $$;
+  'aprovar_cadastros', 'ver_lavagens', 'agendar_lavagem', 'gerenciar_lavagens', 'agendar_mochila', 'gerenciar_mochilas',
+  'registrar_acao', 'registrar_p1', 'gerenciar_registros'] $$;
 
 -- Permissões do usuário logado: o líder tem todas; os outros, as do perfil padrão, as do perfil do cadastro
 -- e as dos perfis ligados a cargos que a pessoa tem no Discord, somadas.
@@ -1038,6 +1093,19 @@ drop policy if exists pagamentos_admin on public.pagamentos;
 create policy pagamentos_admin on public.pagamentos for select to authenticated
   using (public.tem_permissao('ver_relatorio'));
 
+-- Ações e metas de P1: cada aba só para quem tem a permissão dela (ex.: perfil ligado ao cargo P1 do Discord);
+-- o relatório lê pelas funções. Gravação só pelas funções.
+alter table public.acoes enable row level security;
+alter table public.metas_p1 enable row level security;
+revoke all on public.acoes, public.metas_p1 from anon, authenticated;
+grant select on public.acoes, public.metas_p1 to authenticated;
+drop policy if exists acoes_leitura on public.acoes;
+create policy acoes_leitura on public.acoes for select to authenticated
+  using (public.tem_permissao('registrar_acao'));
+drop policy if exists metas_p1_leitura on public.metas_p1;
+create policy metas_p1_leitura on public.metas_p1 for select to authenticated
+  using (public.tem_permissao('registrar_p1'));
+
 -- Configurações: os admins leem; só o líder altera (Discord, cargos de acesso e permissões).
 grant select, update on public.configuracoes to authenticated;
 drop policy if exists configuracoes_admin on public.configuracoes;
@@ -1055,8 +1123,8 @@ as $$
 begin
   -- Pelo site (usuário logado): fora a gestão (permissões, cargos de acesso, nome, moeda, comissão e agendamento do relatório), tudo é do DEV. (Jobs do banco não têm usuário.)
   if auth.uid() is not null and not public._e_dev()
-     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'atualizado_em'])
-       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'atualizado_em']) then
+     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'atualizado_em'])
+       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'atualizado_em']) then
     raise exception 'Só o DEV pode alterar as configurações do Discord e do site.';
   end if;
   -- Gestão (líder): permissões, cargos que acessam o painel, nome da organização, moeda, comissão e agendamento do relatório.
@@ -1069,7 +1137,9 @@ begin
        or new.fabricacao_impressoras is distinct from old.fabricacao_impressoras
        or new.fabricacao_max_impressora is distinct from old.fabricacao_max_impressora
        or new.fabricacao_segundos is distinct from old.fabricacao_segundos
-       or new.fabricacao_produto_id is distinct from old.fabricacao_produto_id)
+       or new.fabricacao_produto_id is distinct from old.fabricacao_produto_id
+       or new.percentual_bonus_acao is distinct from old.percentual_bonus_acao
+       or new.percentual_bonus_p1 is distinct from old.percentual_bonus_p1)
      and not public._e_lider() then
     raise exception 'Só o líder pode alterar a gestão de acessos e permissões.';
   end if;
@@ -1077,8 +1147,10 @@ begin
   -- Troca de servidor: recomeça do zero. Apaga as vendas (ranking e relatórios saem delas), os pagamentos,
   -- as notificações (🔔), os webhooks e tudo do Discord antigo. Ficam produtos, parcerias, usuários e perfis.
   if new.discord_servidor_id is distinct from old.discord_servidor_id then
-    truncate public.venda_itens, public.vendas, public.pagamentos, public.novidades restart identity;
+    truncate public.venda_itens, public.vendas, public.pagamentos, public.novidades, public.acoes, public.metas_p1 restart identity;
     new.webhook_vendas := null;
+    new.webhook_acoes := null;
+    new.webhook_p1 := null;
     new.webhook_relatorios := null;
     new.webhook_pagamentos := null;
     new.webhook_prints := null;
@@ -1143,9 +1215,11 @@ create or replace function public._semana_do_relatorio(p_dia int, p_hora time)
 returns date
 language sql stable
 as $$
+  -- Semana do último horário de envio que já passou (o desta semana ou o da anterior): marcado como já tratado.
   select case when (public._inicio_semana((now() at time zone 'America/Sao_Paulo')::date) + (p_dia - 1)) + p_hora
                    <= (now() at time zone 'America/Sao_Paulo')
-              then public._inicio_semana((now() at time zone 'America/Sao_Paulo')::date) end;
+              then public._inicio_semana((now() at time zone 'America/Sao_Paulo')::date)
+              else public._inicio_semana((now() at time zone 'America/Sao_Paulo')::date) - 7 end;
 $$;
 update public.configuracoes set relatorio_ultima_semana = public._semana_do_relatorio(relatorio_dia, relatorio_hora)
 where id = 1 and relatorio_ultima_semana is null;
@@ -1497,7 +1571,7 @@ begin
     jsonb_build_object('name', repeat('─', 30), 'value', chr(8203), 'inline', false),
     jsonb_build_object('name', '👤 Vendedor', 'value', v.vendedor_nome, 'inline', true),
     jsonb_build_object('name', chr(8203), 'value', chr(8203), 'inline', true),
-    jsonb_build_object('name', case when v.com_parceria then '🤝 Parceria' else '🛣️ Pista' end,
+    jsonb_build_object('name', case when v.membro then '🐉 Membro' when v.com_parceria then '🤝 Parceria' else '🛣️ Pista' end,
       'value', coalesce(nullif(v.cliente, ''), nullif(v.parceria_nome, ''), '—'), 'inline', true));
   if v_serv > 0 then
     v_campos := v_campos || jsonb_build_array(
@@ -1569,6 +1643,10 @@ declare
   v_parceria public.parcerias;
   v_com boolean := p_parceria_id is not null;
   v_pct numeric := coalesce((select percentual_comissao from public.configuracoes where id = 1), 0.15);
+  -- Venda para membro (só pela venda da lavagem, registrar_venda_lavagem): taxa de membro e sem comissão.
+  v_membro boolean := coalesce(current_setting('bd.venda_membro', true), '') = 'on';
+  -- Percentual da lavagem das máquinas que lavaram (registrar_venda_lavagem); sem ele, o do cadastro do serviço.
+  v_taxa_lav numeric := nullif(current_setting('bd.taxa_lavagem', true), '')::numeric;
   v_id uuid;
   v_numero bigint;
   v_total numeric(16, 2);
@@ -1605,32 +1683,40 @@ begin
     raise exception 'Este produto vai para a fila de fabricação: use Adicionar à fila de fabricação na calculadora. A venda é registrada ao concluir.';
   end if;
 
+  if v_membro and (v_com or exists (
+    select 1 from jsonb_to_recordset(p_itens) as i (produto_id uuid, quantidade bigint)
+    join public.produtos p on p.id = i.produto_id where not p.servico and i.quantidade > 0)) then
+    raise exception 'A venda para membro vale só para a lavagem (sem parceria).';
+  end if;
+
   -- Serviço: quantidade × preço bruto (pista ou parceria); a conta (máquina, organização, cliente) é feita sobre o bruto total.
+  -- Comissão: percentual sobre o valor vendido (o subtotal: preço de pista na pista, de parceria na parceria; no serviço,
+  -- a parte da organização). Venda para membro não tem comissão.
   select coalesce(jsonb_agg(x), '[]'::jsonb),
          coalesce(sum(x.subtotal), 0),
          coalesce(sum(x.comissao), 0)
     into v_linhas, v_total, v_comissao
   from (
+    select y.*, round(y.subtotal * case when v_membro then 0 else v_pct end, 2) as comissao
+    from (
     select q.produto_id, p.nome, p.icone, q.quantidade,
            case when p.servico then round(s.valor_organizacao / q.quantidade, 2)
                 when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end as preco,
            case when p.servico then s.valor_organizacao
                 else q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end as subtotal,
-           -- comissão: sobre o preço de parceria (ou o de pista, se o produto não tem preço de parceria)
-           round(case when p.servico then s.valor_organizacao
-                      else q.quantidade * (case when p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end * v_pct, 2) as comissao,
            p.craft as craft_un,
            case when p.servico then q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end as valor_bruto,
-           p.taxa_maquina, p.taxa_secagem,
-           case when p.servico then (case when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) end as taxa_cliente,
+           case when p.servico then round(coalesce(v_taxa_lav, p.taxa_maquina), 2) end as taxa_maquina, p.taxa_secagem,
+           case when p.servico then (case when v_membro then p.taxa_membro when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) end as taxa_cliente,
            s.valor_maquina, s.valor_secagem, s.valor_cliente
     from (select i.produto_id, sum(i.quantidade)::int as quantidade
           from jsonb_to_recordset(p_itens) as i (produto_id uuid, quantidade bigint)
           where i.quantidade > 0 group by i.produto_id) q
     join public.produtos p on p.id = q.produto_id and p.ativo
     left join lateral public._calculo_servico(q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end),
-                                              p.taxa_maquina, p.taxa_secagem,
-                                              case when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) s on p.servico
+                                              coalesce(v_taxa_lav, p.taxa_maquina), p.taxa_secagem,
+                                              case when v_membro then p.taxa_membro when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) s on p.servico
+    ) y
   ) x;
 
   select count(distinct i.produto_id) into v_esperados
@@ -1644,9 +1730,9 @@ begin
     raise exception 'Algum produto da venda não está mais disponível. Recarregue a página.';
   end if;
 
-  insert into public.vendas (vendedor_id, vendedor_nome, parceria_id, parceria_nome, com_parceria, cliente, total, comissao, observacao)
+  insert into public.vendas (vendedor_id, vendedor_nome, parceria_id, parceria_nome, com_parceria, membro, cliente, total, comissao, observacao)
   -- Na parceria, o cliente é o próprio parceiro; na pista, o cliente é opcional.
-  values (v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome), v_parceria.id, v_parceria.nome, v_com,
+  values (v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome), v_parceria.id, v_parceria.nome, v_com, v_membro,
           case when v_com then v_parceria.nome else nullif(left(trim(coalesce(p_cliente, '')), 60), '') end,
           v_total, v_comissao,
           nullif(left(trim(coalesce(p_observacao, '')), 300), ''))
@@ -1723,6 +1809,10 @@ begin
     into v_res
     from public.vendas
    where vendedor_id = v_vendedor.id and not cancelada and criado_em >= v_inicio;
+  -- bônus das ações e metas de P1 registradas na semana
+  v_res := v_res || jsonb_build_object('bonus',
+    coalesce((select sum(bonus) from public.acoes where vendedor_id = v_vendedor.id and not cancelada and criado_em >= v_inicio), 0)
+    + coalesce((select sum(bonus) from public.metas_p1 where vendedor_id = v_vendedor.id and not cancelada and criado_em >= v_inicio), 0));
   return v_res;
 end;
 $$;
@@ -2162,27 +2252,28 @@ begin
     raise exception 'Não dá para refazer: % não está(ão) mais à venda na calculadora.', v_fora;
   end if;
 
-  insert into public.vendas (vendedor_id, vendedor_nome, parceria_id, parceria_nome, com_parceria, cliente, total, comissao, observacao, refeita_de_numero)
-  values (v.vendedor_id, v.vendedor_nome, v.parceria_id, coalesce(v_parceria.nome, v.parceria_nome), v.com_parceria,
+  insert into public.vendas (vendedor_id, vendedor_nome, parceria_id, parceria_nome, com_parceria, membro, cliente, total, comissao, observacao, refeita_de_numero)
+  values (v.vendedor_id, v.vendedor_nome, v.parceria_id, coalesce(v_parceria.nome, v.parceria_nome), v.com_parceria, v.membro,
           case when v.com_parceria then v_parceria.nome else v.cliente end, 0, 0,
           left(concat_ws(' · ', 'Refeita da venda #' || v.numero || ' por ' || public._nome_logado() || ' (preços atuais)', v.observacao), 300), v.numero)
   returning id, numero into v_id, v_numero;
 
   insert into public.venda_itens (venda_id, produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, comissao, craft,
                                   valor_bruto, taxa_maquina, taxa_secagem, taxa_cliente, valor_maquina, valor_secagem, valor_cliente)
+  -- comissão: percentual sobre o valor vendido (como no registrar_venda); venda para membro não tem comissão.
+  -- Serviço: o percentual da lavagem é o da venda original (o das máquinas que lavaram).
   select v_id, p.id, p.nome, p.icone, i.quantidade, x.preco, case when p.servico then s.valor_organizacao else i.quantidade * x.preco end,
-         case when p.servico then round(s.valor_organizacao * v_pct, 2)
-              else round(i.quantidade * (case when p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) * v_pct, 2) end,
+         round(case when p.servico then s.valor_organizacao else i.quantidade * x.preco end * case when v.membro then 0 else v_pct end, 2),
          public._craft_total(p.craft, i.quantidade),
          case when p.servico then i.quantidade * (case when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end,
-         p.taxa_maquina, p.taxa_secagem,
-         case when p.servico then (case when v.com_parceria and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) end,
+         case when p.servico then coalesce(i.taxa_maquina, p.taxa_maquina) end, p.taxa_secagem,
+         case when p.servico then (case when v.membro then p.taxa_membro when v.com_parceria and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) end,
          s.valor_maquina, s.valor_secagem, s.valor_cliente
   from public.venda_itens i
   join public.produtos p on p.id = i.produto_id
   left join lateral public._calculo_servico(i.quantidade * (case when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end),
-                                            p.taxa_maquina, p.taxa_secagem,
-                                            case when v.com_parceria and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) s on p.servico
+                                            coalesce(i.taxa_maquina, p.taxa_maquina), p.taxa_secagem,
+                                            case when v.membro then p.taxa_membro when v.com_parceria and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) s on p.servico
   cross join lateral (select case when p.servico then round(s.valor_organizacao / i.quantidade, 2)
                                   when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end as preco) x
   where i.venda_id = v.id
@@ -2464,6 +2555,15 @@ as $$
     select ve.* from public.vendas ve, periodo
     where not ve.cancelada and ve.criado_em >= periodo.ini and ve.criado_em < periodo.fim
   ),
+  -- ações e metas de P1 do período (o bônus é pago a quem registrou)
+  a as (
+    select x.* from public.acoes x, periodo
+    where not x.cancelada and x.criado_em >= periodo.ini and x.criado_em < periodo.fim
+  ),
+  mp as (
+    select x.* from public.metas_p1 x, periodo
+    where not x.cancelada and x.criado_em >= periodo.ini and x.criado_em < periodo.fim
+  ),
   -- materiais usados em cada item vendido
   ic as (
     select i.produto_nome, m.material, m.quantidade
@@ -2483,6 +2583,13 @@ as $$
     'total_sem_parceria', (select coalesce(sum(total), 0) from v where not com_parceria),
     'comissao', (select coalesce(sum(comissao), 0) from v),
     'percentual_comissao', (select percentual_comissao from public.configuracoes where id = 1),
+    -- Ações (Elites) e metas de P1: quantidade, dinheiro ganho e bônus; a_pagar = comissões + bônus.
+    'acoes', (select jsonb_build_object('quantidade', count(*), 'vitorias', count(*) filter (where vitoria),
+                                        'valor', coalesce(sum(valor), 0), 'bonus', coalesce(sum(bonus), 0)) from a),
+    'metas_p1', (select jsonb_build_object('quantidade', count(*), 'valor', coalesce(sum(valor), 0), 'bonus', coalesce(sum(bonus), 0)) from mp),
+    'percentual_bonus_acao', (select percentual_bonus_acao from public.configuracoes where id = 1),
+    'percentual_bonus_p1', (select percentual_bonus_p1 from public.configuracoes where id = 1),
+    'a_pagar', (select coalesce(sum(comissao), 0) from v) + (select coalesce(sum(bonus), 0) from a) + (select coalesce(sum(bonus), 0) from mp),
     -- Serviço de lavagem: vendas registradas ao concluir a lavagem (itens com valor bruto).
     'lavagens', (
       select jsonb_build_object('quantidade', count(*), 'bruto', coalesce(sum(i.valor_bruto), 0),
@@ -2493,16 +2600,24 @@ as $$
       from public.venda_itens i join v on v.id = i.venda_id where i.valor_bruto is not null),
     -- Previsão da semana seguinte (vendas esperadas e materiais de craft), pelo histórico.
     'previsao', public._previsao(p_fim),
+    -- Pagamento de cada um na semana: comissão das vendas + bônus das ações e das metas de P1 que registrou.
     'por_vendedor', coalesce((
-      select jsonb_agg(x order by x.total desc) from (
-        select s.*, coalesce(pg.pago, 0) as pago, greatest(s.comissao - coalesce(pg.pago, 0), 0) as pendente,
+      select jsonb_agg(x order by x.total desc, x.a_pagar desc) from (
+        select s.*, s.comissao + s.bonus_acoes + s.bonus_p1 as a_pagar,
+               coalesce(pg.pago, 0) as pago, greatest(s.comissao + s.bonus_acoes + s.bonus_p1 - coalesce(pg.pago, 0), 0) as pendente,
                pg.pago_em, pg.pago_por
         from (
-          select v.vendedor_id, coalesce(max(vd.nome_discord), max(vd.nome), max(v.vendedor_nome)) as nome,
+          select g.vendedor_id, coalesce(max(vd.nome_discord), max(vd.nome), max(g.nome)) as nome,
                  max(vd.avatar) as avatar, max(vd.id_pagamento) as id_pagamento, max(vd.discord_id) as discord_id,
-                 count(*) as quantidade, sum(v.total) as total, sum(v.comissao) as comissao
-          from v left join public.vendedores vd on vd.id = v.vendedor_id
-          group by v.vendedor_id
+                 sum(g.vendas) as quantidade, sum(g.total) as total, sum(g.comissao) as comissao,
+                 sum(g.acoes) as acoes, sum(g.bonus_acoes) as bonus_acoes, sum(g.metas) as metas_p1, sum(g.bonus_p1) as bonus_p1
+          from (
+            select v.vendedor_id, v.vendedor_nome as nome, 1 as vendas, v.total, v.comissao,
+                   0 as acoes, 0::numeric as bonus_acoes, 0 as metas, 0::numeric as bonus_p1 from v
+            union all select a.vendedor_id, a.vendedor_nome, 0, 0, 0, 1, a.bonus, 0, 0 from a
+            union all select mp.vendedor_id, mp.vendedor_nome, 0, 0, 0, 0, 0, 1, mp.bonus from mp
+          ) g left join public.vendedores vd on vd.id = g.vendedor_id
+          group by g.vendedor_id
         ) s
         left join lateral (
           select sum(p.valor) as pago, max(p.pago_em) as pago_em,
@@ -2685,6 +2800,21 @@ begin
       jsonb_build_object('name', '💸 Lavagem · Custo', 'value', public._formatar_valor((l->>'custos')::numeric), 'inline', true));
   end if;
 
+  -- Ações (Elites) e metas de P1: dinheiro ganho e o bônus pago a quem registrou.
+  if coalesce((r->'acoes'->>'quantidade')::int, 0) > 0 then
+    v_campos := v_campos || jsonb_build_array(
+      jsonb_build_object('name', '⚔️ Ações', 'value', '**' || (r->'acoes'->>'quantidade') || '** · 🏆 ' || (r->'acoes'->>'vitorias') || ' vitória'
+        || case when (r->'acoes'->>'vitorias')::int = 1 then '' else 's' end, 'inline', true),
+      jsonb_build_object('name', '💰 Ações · Ganho', 'value', public._formatar_valor((r->'acoes'->>'valor')::numeric), 'inline', true),
+      jsonb_build_object('name', '🎁 Ações · Bônus', 'value', public._formatar_valor((r->'acoes'->>'bonus')::numeric), 'inline', true));
+  end if;
+  if coalesce((r->'metas_p1'->>'quantidade')::int, 0) > 0 then
+    v_campos := v_campos || jsonb_build_array(
+      jsonb_build_object('name', '🎯 Metas P1', 'value', '**' || (r->'metas_p1'->>'quantidade') || '**', 'inline', true),
+      jsonb_build_object('name', '💵 P1 · Dinheiro sujo', 'value', public._formatar_valor((r->'metas_p1'->>'valor')::numeric), 'inline', true),
+      jsonb_build_object('name', '🎁 P1 · Bônus', 'value', public._formatar_valor((r->'metas_p1'->>'bonus')::numeric), 'inline', true));
+  end if;
+
   if jsonb_array_length(coalesce(r->'por_vendedor', '[]')) > 0 then
     select string_agg(public._col(e->>'nome', 18) || public._col(e->>'quantidade', 4, true)
                       || public._col(public._num((e->>'total')::numeric), 15, true), E'\n' order by ord)
@@ -2697,7 +2827,7 @@ begin
       into v_linhas
       from jsonb_array_elements(r->'por_vendedor') with ordinality t (e, ord)
       where (e->>'pendente')::numeric > 0 and ord <= 10;
-    v_campos := v_campos || public._campo_tabela('⏳ Comissões a pagar', v_linhas);
+    v_campos := v_campos || public._campo_tabela('⏳ A pagar (comissão + bônus)', v_linhas);
 
     select string_agg(public._col(e->>'nome', 22) || public._col(e->>'quantidade', 4, true)
                       || public._col(public._num((e->>'total')::numeric), 11, true), E'\n' order by ord)
@@ -2863,8 +2993,10 @@ begin
 end;
 $$;
 
--- Usado pelo agendamento (a cada 5 minutos): envia o relatório da semana anterior
--- no dia e horário escolhidos (horário de Brasília), uma vez por semana.
+-- Usado pelo agendamento (a cada minuto): envia o relatório uma vez por semana, no dia e horário escolhidos
+-- (horário de Brasília). Vale o último horário de envio que já passou (o desta semana ou, logo depois da virada,
+-- o da anterior, ex.: domingo 23:59 checado à 00:00 de segunda), com até 6 h de atraso; relatorio_ultima_semana
+-- guarda a semana desse horário. A semana do relatório: no domingo, a que está fechando; nos outros dias, a anterior.
 create or replace function public._relatorio_automatico()
 returns void
 language plpgsql volatile security definer
@@ -2874,13 +3006,21 @@ declare
   c public.configuracoes;
   v_agora timestamp := now() at time zone 'America/Sao_Paulo';
   v_semana date := public._inicio_semana((now() at time zone 'America/Sao_Paulo')::date);
+  v_ciclo date;
+  v_momento timestamp;
 begin
   select * into c from public.configuracoes where id = 1;
   if not c.relatorio_automatico then return; end if;
-  if extract(isodow from v_agora) <> c.relatorio_dia or v_agora::time < c.relatorio_hora then return; end if;
-  if c.relatorio_ultima_semana is not distinct from v_semana then return; end if;
-  update public.configuracoes set relatorio_ultima_semana = v_semana where id = 1;
-  perform public._enviar_relatorio(v_semana - 7);
+  v_ciclo := v_semana;
+  v_momento := (v_ciclo + (c.relatorio_dia - 1)) + c.relatorio_hora;
+  if v_momento > v_agora then
+    v_ciclo := v_semana - 7;
+    v_momento := (v_ciclo + (c.relatorio_dia - 1)) + c.relatorio_hora;
+  end if;
+  if v_agora - v_momento > interval '6 hours' then return; end if;
+  if c.relatorio_ultima_semana is not null and c.relatorio_ultima_semana >= v_ciclo then return; end if;
+  update public.configuracoes set relatorio_ultima_semana = v_ciclo where id = 1;
+  perform public._enviar_relatorio(case when c.relatorio_dia = 7 then v_ciclo else v_ciclo - 7 end);
 end;
 $$;
 
@@ -2904,7 +3044,7 @@ begin
 end;
 $$;
 
--- Registra o pagamento da comissão de um vendedor numa semana e avisa no Discord.
+-- Registra o pagamento semanal de um usuário (comissão das vendas + bônus das ações e metas de P1) e avisa no Discord.
 -- O valor é calculado aqui (o que ainda falta pagar), nunca vem do navegador.
 create or replace function public.registrar_pagamento(p_vendedor_id uuid, p_semana_inicio date, p_observacao text default null)
 returns jsonb
@@ -2917,6 +3057,9 @@ declare
   eu public.vendedores;
   v_ini date := public._inicio_semana(p_semana_inicio);
   v_comissao numeric;
+  v_vendas numeric;
+  v_bonus_acoes numeric;
+  v_bonus_p1 numeric;
   v_pago numeric;
   v_valor numeric;
   v_obs text := nullif(btrim(coalesce(p_observacao, '')), '');
@@ -2943,11 +3086,20 @@ begin
   -- Evita pagamento em dobro com dois cliques (ou dois admins) ao mesmo tempo.
   perform pg_advisory_xact_lock(hashtext('pagamento:' || p_vendedor_id::text || ':' || v_ini::text));
 
-  select coalesce(sum(ve.comissao), 0) into v_comissao
+  select coalesce(sum(ve.comissao), 0) into v_vendas
   from public.vendas ve
   where ve.vendedor_id = p_vendedor_id and not ve.cancelada
     and ve.criado_em >= (v_ini::timestamp at time zone 'America/Sao_Paulo')
     and ve.criado_em < ((v_ini + 7)::timestamp at time zone 'America/Sao_Paulo');
+  select coalesce(sum(x.bonus), 0) into v_bonus_acoes from public.acoes x
+  where x.vendedor_id = p_vendedor_id and not x.cancelada
+    and x.criado_em >= (v_ini::timestamp at time zone 'America/Sao_Paulo')
+    and x.criado_em < ((v_ini + 7)::timestamp at time zone 'America/Sao_Paulo');
+  select coalesce(sum(x.bonus), 0) into v_bonus_p1 from public.metas_p1 x
+  where x.vendedor_id = p_vendedor_id and not x.cancelada
+    and x.criado_em >= (v_ini::timestamp at time zone 'America/Sao_Paulo')
+    and x.criado_em < ((v_ini + 7)::timestamp at time zone 'America/Sao_Paulo');
+  v_comissao := v_vendas + v_bonus_acoes + v_bonus_p1;
   select coalesce(sum(valor), 0) into v_pago
   from public.pagamentos where vendedor_id = p_vendedor_id and semana_inicio = v_ini;
 
@@ -2967,7 +3119,10 @@ begin
   -- Notificação (🔔) só para quem recebeu.
   insert into public.novidades (tipo, titulo, descricao, publicada, autor_uid, autor, para_vendedor)
   values ('pagamento', 'Pagamento recebido: ' || public._formatar_valor(v_valor),
-    concat_ws(' · ', 'Comissão da semana ' || to_char(v_ini, 'DD/MM') || ' a ' || to_char(v_ini + 6, 'DD/MM/YYYY'),
+    concat_ws(' · ', 'Pagamento da semana ' || to_char(v_ini, 'DD/MM') || ' a ' || to_char(v_ini + 6, 'DD/MM/YYYY'),
+      case when v_bonus_acoes + v_bonus_p1 > 0 then 'comissão ' || public._formatar_valor(v_vendas)
+        || case when v_bonus_acoes > 0 then ' + bônus de ações ' || public._formatar_valor(v_bonus_acoes) else '' end
+        || case when v_bonus_p1 > 0 then ' + bônus de P1 ' || public._formatar_valor(v_bonus_p1) else '' end end,
       'Pago por ' || v_quem, v_obs),
     true, auth.uid(), v_quem, vd.id);
 
@@ -2984,6 +3139,12 @@ begin
         jsonb_build_object('name', '🆔 ID para pagamento', 'value', coalesce('`' || nullif(vd.id_pagamento, '') || '`', '—'), 'inline', true),
         jsonb_build_object('name', '✍️ Pago por', 'value', v_quem, 'inline', true)
       );
+      if v_bonus_acoes + v_bonus_p1 > 0 then
+        v_campos := v_campos || jsonb_build_object('name', '🧾 Composição', 'value',
+          '🤑 Comissão ' || public._formatar_valor(v_vendas)
+          || case when v_bonus_acoes > 0 then E'\n⚔️ Bônus de ações ' || public._formatar_valor(v_bonus_acoes) else '' end
+          || case when v_bonus_p1 > 0 then E'\n🎯 Bônus de P1 ' || public._formatar_valor(v_bonus_p1) else '' end, 'inline', true);
+      end if;
       if v_pago > 0 then
         v_campos := v_campos || jsonb_build_object('name', 'Total pago na semana', 'value',
           public._formatar_valor(v_comissao) || ' (já tinha ' || public._formatar_valor(v_pago) || ')', 'inline', true);
@@ -2995,7 +3156,7 @@ begin
         'username', c.nome_organizacao || ' — Pagamentos',
         'avatar_url', public._url_imagem('img/logo.png'),
         'content', case when coalesce(vd.discord_id, '') <> ''
-          then '💸 <@' || vd.discord_id || '>, sua comissão foi paga!' end,
+          then '💸 <@' || vd.discord_id || '>, seu pagamento da semana foi feito!' end,
         'allowed_mentions', jsonb_build_object('parse', '[]'::jsonb, 'users',
           case when coalesce(vd.discord_id, '') <> '' then jsonb_build_array(vd.discord_id) else '[]'::jsonb end),
         'embeds', jsonb_build_array(jsonb_build_object(
@@ -4037,7 +4198,7 @@ grant execute on function public.bot_aparencia_salvar(text, text, boolean) to au
 create or replace function public._expurgo_itens()
 returns text[]
 language sql immutable
-as $$ select array['vendas', 'pagamentos', 'parcerias', 'novidades', 'logs_login', 'solicitacoes', 'lavagens', 'mochilas']; $$;
+as $$ select array['vendas', 'pagamentos', 'parcerias', 'novidades', 'logs_login', 'solicitacoes', 'lavagens', 'mochilas', 'acoes', 'metas_p1']; $$;
 
 create or replace function public.expurgo_contagens()
 returns jsonb
@@ -4055,6 +4216,8 @@ begin
     'solicitacoes', (select count(*) from public.solicitacoes_cadastro),
     'lavagens', (select count(*) from public.lavagens),
     'mochilas', (select count(*) from public.mochilas),
+    'acoes', (select count(*) from public.acoes),
+    'metas_p1', (select count(*) from public.metas_p1),
     'prints', (select count(*) from storage.objects where bucket_id = 'prints'),
     'imagens_parcerias', (select count(*) from storage.objects where bucket_id = 'parcerias'));
 end;
@@ -4131,6 +4294,18 @@ begin
     v_apagados := v_apagados || jsonb_build_object('mochilas', n);
   end if;
 
+  if 'acoes' = any (v_itens) then
+    delete from public.acoes where true;
+    get diagnostics n = row_count;
+    v_apagados := v_apagados || jsonb_build_object('acoes', n);
+  end if;
+
+  if 'metas_p1' = any (v_itens) then
+    delete from public.metas_p1 where true;
+    get diagnostics n = row_count;
+    v_apagados := v_apagados || jsonb_build_object('metas_p1', n);
+  end if;
+
   return jsonb_build_object('apagados', v_apagados, 'arquivos', v_arquivos);
 end;
 $$;
@@ -4144,6 +4319,171 @@ revoke execute on function public.expurgo_contagens() from public, anon;
 revoke execute on function public.expurgar(text[], text) from public, anon;
 grant execute on function public.expurgo_contagens() to authenticated;
 grant execute on function public.expurgar(text[], text) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- Máquinas (aba Gestão): máquinas de lavar e impressoras 3D, cada uma com os seus upgrades
+-- -----------------------------------------------------------------------------
+-- Cada máquina tem os próprios valores (os upgrades mudam velocidade, percentual e quantia):
+--   lavagem:    tempo = minutos a cada 10.000 lavados; capacidade = máximo por vez (vazio = sem limite);
+--               taxa = percentual da lavagem (% do bruto que a máquina consome).
+--   impressora: tempo = segundos por rodada; capacidade = itens por rodada.
+-- Uma lavagem / um pedido é dividido em lotes (até a capacidade de cada máquina) entre as máquinas livres: cada lote vai
+-- para a máquina que o termina primeiro (as mais rápidas pegam mais). A duração é a da máquina que termina por último e,
+-- na lavagem, o custo é a soma do percentual de cada máquina sobre o que ela lavou.
+-- Migração (uma vez só): as máquinas e impressoras da gestão antiga (quantidade, máximo e tempo) viram máquinas iguais.
+do $$
+declare
+  v_novo boolean := to_regclass('public.maquinas') is null;
+  c public.configuracoes;
+  i int;
+  v_tempo numeric;
+  v_taxa numeric;
+begin
+  create table if not exists public.maquinas (
+    id uuid primary key default gen_random_uuid(),
+    tipo text not null check (tipo in ('lavagem', 'impressora')),
+    nome text not null check (length(btrim(nome)) between 1 and 40),
+    tempo numeric(10, 2) not null check (tempo > 0),
+    capacidade numeric(16, 2) check (capacidade is null or capacidade > 0),
+    taxa numeric(5, 2) check (taxa is null or (taxa >= 0 and taxa < 100)),
+    ordem int not null default 0,
+    ativo boolean not null default true,
+    criado_em timestamptz not null default now()
+  );
+  if v_novo then
+    select * into c from public.configuracoes where id = 1;
+    select minutos_por_10mil, taxa_maquina into v_tempo, v_taxa from public.produtos
+     where servico order by ativo desc, ordem, nome limit 1;
+    for i in 1..greatest(coalesce(c.lavagem_maquinas, 1), 1) loop
+      insert into public.maquinas (tipo, nome, tempo, capacidade, taxa, ordem)
+      values ('lavagem', 'Máquina ' || i, coalesce(v_tempo, 1), c.lavagem_max_maquina, coalesce(v_taxa, 10), i * 10);
+    end loop;
+    for i in 1..greatest(coalesce(c.fabricacao_impressoras, 1), 1) loop
+      insert into public.maquinas (tipo, nome, tempo, capacidade, ordem)
+      values ('impressora', 'Impressora ' || i, coalesce(c.fabricacao_segundos, 5), coalesce(c.fabricacao_max_impressora, 5), i * 10);
+    end loop;
+  end if;
+end $$;
+
+-- Leitura: qualquer usuário logado (calculadora e página Fabricação mostram tempo e custo). Gravação: só o líder.
+alter table public.maquinas enable row level security;
+revoke all on public.maquinas from anon, authenticated;
+grant select, insert, update, delete on public.maquinas to authenticated;
+drop policy if exists maquinas_leitura on public.maquinas;
+create policy maquinas_leitura on public.maquinas for select to authenticated using (true);
+drop policy if exists maquinas_lider on public.maquinas;
+create policy maquinas_lider on public.maquinas for all to authenticated
+  using (public._e_lider()) with check (public._e_lider());
+
+-- Confere os valores de cada tipo: a lavagem precisa do percentual; a impressora, de itens inteiros por rodada.
+create or replace function public._maquina_antes()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.nome := regexp_replace(btrim(coalesce(new.nome, '')), '\s+', ' ', 'g');
+  if new.tipo = 'lavagem' then
+    if new.taxa is null then raise exception 'Informe o percentual da lavagem da máquina %.', new.nome; end if;
+  else
+    new.taxa := null;
+    if new.capacidade is null or new.capacidade <> trunc(new.capacidade) then
+      raise exception 'Informe quantos itens a impressora % faz por rodada (número inteiro).', new.nome;
+    end if;
+    if new.tempo <> trunc(new.tempo) then raise exception 'O tempo da impressora % é em segundos inteiros.', new.nome; end if;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists maquina_antes on public.maquinas;
+create trigger maquina_antes before insert or update on public.maquinas
+  for each row execute function public._maquina_antes();
+
+-- Plano de uma lavagem (p_tipo 'lavagem', p_total = valor) ou pedido ('impressora', p_total = itens) nas máquinas p_ids
+-- (nulo = todas as ativas do tipo). Devolve {duracao (min na lavagem, s na impressora), lotes, taxa (% efetivo da lavagem),
+-- maquinas: [{id, nome, quantidade, duracao}]}, ou nulo sem máquinas. A mesma conta está em js/lavagem-form.js (BD.planoMaquinas).
+create or replace function public._plano_maquinas(p_tipo text, p_total numeric, p_ids uuid[] default null)
+returns jsonb
+language plpgsql stable
+set search_path = public
+as $$
+declare
+  m record;
+  n int := 0;
+  v_id uuid[] := '{}';
+  v_nome text[] := '{}';
+  v_tempo numeric[] := '{}';
+  v_cap numeric[] := '{}';
+  v_taxa numeric[] := '{}';
+  v_t numeric[] := '{}';
+  v_aloc numeric[] := '{}';
+  v_rest numeric := greatest(coalesce(p_total, 0), 0);
+  v_lotes int := 0;
+  v_taxa_ok boolean := true;
+  v_r numeric := 0;
+  v_somacap numeric := 0;
+  v_ct numeric;
+  v_k numeric;
+  v_q numeric;
+  v_fim numeric;
+  v_best int;
+  v_best_fim numeric;
+  v_custo numeric := 0;
+  v_dur numeric := 0;
+  v_lista jsonb := '[]';
+  i int;
+begin
+  for m in select * from public.maquinas
+           where tipo = p_tipo and ativo and (p_ids is null or id = any (p_ids)) order by ordem, nome, id loop
+    n := n + 1;
+    v_id[n] := m.id; v_nome[n] := m.nome; v_tempo[n] := m.tempo; v_cap[n] := m.capacidade; v_taxa[n] := m.taxa;
+    v_t[n] := 0; v_aloc[n] := 0;
+  end loop;
+  if n = 0 then return null; end if;
+
+  -- Pedidos grandes: adianta as rodadas cheias que certamente cabem (o resto vai lote a lote).
+  for i in 1..n loop
+    if v_cap[i] is not null then
+      v_ct := case when p_tipo = 'lavagem' then v_cap[i] / 10000 * v_tempo[i] else v_tempo[i] end;
+      v_r := v_r + v_cap[i] / v_ct;
+      v_somacap := v_somacap + v_cap[i];
+    end if;
+  end loop;
+  if v_r > 0 and v_rest / v_somacap > 50 then
+    for i in 1..n loop
+      if v_cap[i] is not null then
+        v_ct := case when p_tipo = 'lavagem' then v_cap[i] / 10000 * v_tempo[i] else v_tempo[i] end;
+        v_k := greatest(floor(v_rest / v_r / v_ct) - 1, 0);
+        v_t[i] := v_k * v_ct; v_aloc[i] := v_k * v_cap[i]; v_lotes := v_lotes + v_k::int;
+      end if;
+    end loop;
+    for i in 1..n loop v_rest := v_rest - v_aloc[i]; end loop;
+  end if;
+
+  -- Cada lote vai para a máquina que o termina primeiro.
+  while v_rest > 0 loop
+    v_best := null;
+    for i in 1..n loop
+      v_q := least(coalesce(v_cap[i], v_rest), v_rest);
+      v_fim := v_t[i] + case when p_tipo = 'lavagem' then v_q / 10000 * v_tempo[i] else v_tempo[i] end;
+      if v_best is null or v_fim < v_best_fim then v_best := i; v_best_fim := v_fim; end if;
+    end loop;
+    v_q := least(coalesce(v_cap[v_best], v_rest), v_rest);
+    v_t[v_best] := v_best_fim;
+    v_aloc[v_best] := v_aloc[v_best] + v_q;
+    v_rest := v_rest - v_q;
+    v_lotes := v_lotes + 1;
+  end loop;
+
+  for i in 1..n loop
+    continue when v_aloc[i] <= 0;
+    v_dur := greatest(v_dur, v_t[i]);
+    if v_taxa[i] is null then v_taxa_ok := false; else v_custo := v_custo + v_aloc[i] * v_taxa[i] / 100; end if;
+    v_lista := v_lista || jsonb_build_object('id', v_id[i], 'nome', v_nome[i], 'quantidade', v_aloc[i], 'duracao', round(v_t[i], 2));
+  end loop;
+  return jsonb_build_object('duracao', round(v_dur, 2), 'lotes', greatest(v_lotes, 1), 'maquinas', v_lista,
+    'taxa', case when p_tipo = 'lavagem' and v_taxa_ok and p_total > 0 then v_custo / p_total * 100 end);
+end;
+$$;
 
 -- -----------------------------------------------------------------------------
 -- Fila de lavagem
@@ -4203,7 +4543,8 @@ create index if not exists lavagens_status_idx on public.lavagens (status, posic
 -- Lavagens ainda sem venda com centavos (conta antiga): refaz com os valores inteiros (a mensagem do Discord é atualizada).
 do $$
 begin
-  if to_regprocedure('public._calculo_servico(numeric, numeric, numeric, numeric)') is not null then
+  if to_regprocedure('public._calculo_servico(numeric, numeric, numeric, numeric)') is not null
+     and exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'lavagens' and column_name = 'discord_ok') then
     update public.lavagens l set valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem,
       valor_organizacao = s.valor_organizacao, valor_cliente = s.valor_cliente, discord_ok = false
     from public.lavagens x cross join lateral public._calculo_servico(x.valor, x.taxa_lavagem, x.taxa_secagem, x.taxa_cliente) s
@@ -4245,26 +4586,62 @@ update public.lavagens l
  where p.id = l.produto_id and l.status in ('fila', 'lavando') and l.materiais = '[]'::jsonb
    and jsonb_array_length(coalesce(p.craft, '[]'::jsonb)) > 0;
 alter table public.lavagens add column if not exists maquinas int;
+-- Máquinas que a lavagem ocupa (ao iniciar). A partir delas, "minutos" é a duração com as máquinas (antes era o tempo
+-- numa máquina só, dividido depois pelas máquinas). Migração (uma vez só): converte os minutos das abertas e as em
+-- andamento passam a ocupar as primeiras máquinas livres.
+do $$
+declare
+  r record;
+  v_livres uuid[];
+  v_total int := greatest(coalesce((select lavagem_maquinas from public.configuracoes where id = 1), 1), 1);
+begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'lavagens' and column_name = 'maquinas_ids') then
+    alter table public.lavagens add column maquinas_ids uuid[];
+    for r in select * from public.lavagens where status in ('fila', 'lavando', 'secando') order by iniciada_em nulls last, posicao loop
+      if r.minutos is not null then
+        update public.lavagens set minutos = round(r.minutos / greatest(coalesce(r.lotes, 1), 1)
+          * ceil(greatest(coalesce(r.lotes, 1), 1)::numeric / greatest(least(coalesce(r.maquinas, least(coalesce(r.lotes, 1), v_total)), greatest(coalesce(r.lotes, 1), 1)), 1)), 2)
+        where id = r.id;
+      end if;
+      if r.status in ('lavando', 'secando') then
+        select coalesce(array_agg(id order by ordem, nome, id), '{}') into v_livres from (
+          select m.id, m.ordem, m.nome from public.maquinas m
+          where m.tipo = 'lavagem' and m.ativo
+            and not exists (select 1 from public.lavagens l where m.id = any (coalesce(l.maquinas_ids, '{}')))
+          order by m.ordem, m.nome, m.id limit greatest(coalesce(r.maquinas, 1), 1)) x;
+        update public.lavagens set maquinas_ids = v_livres, maquinas = cardinality(v_livres) where id = r.id;
+      end if;
+    end loop;
+  end if;
+end $$;
+-- Lavagem para membro: o membro paga só a taxa de membro do serviço e a venda não tem comissão.
+alter table public.lavagens add column if not exists membro boolean not null default false;
+-- Pagamento antecipado: o valor do cliente sai do caixa da organização antes de a lavagem terminar; ao concluir,
+-- deposita-se no painel a parte da organização + a do cliente, de uma vez. A fila mostra PAGO.
+alter table public.lavagens add column if not exists pago_antecipado boolean not null default false;
+alter table public.lavagens add column if not exists pago_em timestamptz;
+alter table public.lavagens add column if not exists pago_por text;
 
--- Máquinas e máximo por máquina, para as páginas (as configurações só os admins leem).
+-- Máquinas de lavagem ativas (com os valores de cada uma), para as páginas.
 create or replace function public.lavagem_config()
 returns jsonb
 language sql stable security definer
 set search_path = public
 as $$
-  select jsonb_build_object('maquinas', coalesce(c.lavagem_maquinas, 1), 'maximo', c.lavagem_max_maquina)
-  from (select 1) x left join public.configuracoes c on c.id = 1;
+  select jsonb_build_object('maquinas', count(*), 'lista', coalesce(jsonb_agg(jsonb_build_object(
+           'id', m.id, 'nome', m.nome, 'tempo', m.tempo, 'capacidade', m.capacidade, 'taxa', m.taxa) order by m.ordem, m.nome, m.id), '[]'::jsonb))
+  from public.maquinas m where m.tipo = 'lavagem' and m.ativo;
 $$;
 revoke execute on function public.lavagem_config() from public, anon;
 grant execute on function public.lavagem_config() to authenticated;
 
--- Lotes de uma lavagem: valor ÷ máximo por máquina (sem máximo, 1).
+-- Lotes de uma lavagem pelo plano com todas as máquinas (sem máquinas, 1).
 create or replace function public._lavagem_lotes(p_valor numeric)
 returns int
 language sql stable
 set search_path = public
 as $$
-  select greatest(1, coalesce(ceil(p_valor / nullif((select lavagem_max_maquina from public.configuracoes where id = 1), 0))::int, 1));
+  select greatest(1, coalesce((public._plano_maquinas('lavagem', p_valor)->>'lotes')::int, 1));
 $$;
 
 -- Duração (min) de uma lavagem: o tempo total (numa máquina) dividido em lotes iguais, rodando em p_maquinas ao mesmo tempo.
@@ -4276,15 +4653,45 @@ as $$
          * ceil(greatest(coalesce(p_lotes, 1), 1)::numeric / greatest(least(coalesce(p_maquinas, 1), greatest(coalesce(p_lotes, 1), 1)), 1));
 $$;
 
--- Máquinas livres agora (cada lavagem em andamento ocupa as suas).
+-- Máquinas livres agora (cada lavagem em andamento ocupa as suas), na ordem do cadastro.
+drop function if exists public._lavagem_maquinas_livres(uuid);
 create or replace function public._lavagem_maquinas_livres(p_exceto uuid default null)
-returns int
+returns uuid[]
 language sql stable
 set search_path = public
 as $$
-  select coalesce((select lavagem_maquinas from public.configuracoes where id = 1), 1)
-       - coalesce((select sum(coalesce(maquinas, 1)) from public.lavagens
-                   where status in ('lavando', 'secando') and id is distinct from p_exceto), 0)::int;
+  select coalesce(array_agg(m.id order by m.ordem, m.nome, m.id), '{}')
+  from public.maquinas m
+  where m.tipo = 'lavagem' and m.ativo
+    and not exists (select 1 from public.lavagens l where l.status in ('lavando', 'secando')
+                    and l.id is distinct from p_exceto and m.id = any (coalesce(l.maquinas_ids, '{}')));
+$$;
+
+-- Lavagem na fila (ou voltando para ela): estimativa com todas as máquinas (tempo, lotes e percentual da lavagem) e a
+-- conta refeita. Ao iniciar, a conta é refeita com as máquinas livres que ela ocupa.
+create or replace function public._lavagem_aplicar_plano(p_id uuid, p_ids uuid[] default null)
+returns jsonb
+language plpgsql volatile
+set search_path = public
+as $$
+declare
+  l public.lavagens;
+  v_plano jsonb;
+  v_taxa numeric;
+  s record;
+begin
+  select * into l from public.lavagens where id = p_id;
+  v_plano := public._plano_maquinas('lavagem', l.valor, p_ids);
+  if v_plano is null then return null; end if;
+  v_taxa := coalesce((v_plano->>'taxa')::numeric, l.taxa_lavagem);
+  select * into s from public._calculo_servico(l.valor, v_taxa, l.taxa_secagem, l.taxa_cliente);
+  update public.lavagens set
+    minutos = (v_plano->>'duracao')::numeric, lotes = (v_plano->>'lotes')::int,
+    taxa_lavagem = round(v_taxa, 2), valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem,
+    valor_organizacao = s.valor_organizacao, valor_cliente = s.valor_cliente
+  where id = p_id;
+  return v_plano;
+end;
 $$;
 
 set check_function_bodies = off;
@@ -4316,7 +4723,8 @@ reset check_function_bodies;
 
 -- Mensagem de uma lavagem. p_posicao: lugar na fila; p_inicio / p_fim: previsão (nulos quando não dá para prever).
 -- Layout: cliente e situação no topo; a conta alinhada num bloco; depositar no painel e devolver ao cliente em destaque.
-create or replace function public._lavagem_discord_corpo(l public.lavagens, p_posicao int, p_inicio timestamptz, p_fim timestamptz)
+drop function if exists public._lavagem_discord_corpo(public.lavagens, int, timestamptz, timestamptz);
+create or replace function public._lavagem_discord_corpo(l public.lavagens, p_posicao int, p_inicio timestamptz, p_fim timestamptz, p_maquinas int default null)
 returns jsonb
 language plpgsql stable
 set search_path = public
@@ -4338,11 +4746,12 @@ begin
                            when 'concluida' then '✅ Concluída' else '✖ Cancelada' end;
   v_cor := case l.status when 'fila' then 15774258 when 'lavando' then 3137791 when 'secando' then 3137791
                          when 'concluida' then 3066993 else 16735086 end;
-  -- Duração com as máquinas (as que ocupa, se já começou; senão uma por lote, até o total) e os lotes.
+  -- Duração com as máquinas (as que ocupa, se já começou; na fila, a da previsão com as que estarão livres) e os lotes.
   v_lotes := coalesce(l.lotes, public._lavagem_lotes(l.valor));
   v_maq := case when l.status in ('lavando', 'secando') then coalesce(l.maquinas, 1)
-                else least(v_lotes, coalesce((select lavagem_maquinas from public.configuracoes where id = 1), 1)) end;
-  v_dur := public._lavagem_duracao(l.minutos, v_lotes, v_maq);
+                else coalesce(p_maquinas, jsonb_array_length(public._plano_maquinas('lavagem', l.valor)->'maquinas'), 1) end;
+  v_dur := case when l.status = 'fila' and p_inicio is not null and p_fim is not null
+                then extract(epoch from p_fim - p_inicio) / 60 else l.minutos end;
   v_tempo := case when coalesce(l.minutos, 0) <= 0 then '—'
                   when v_dur >= 60 then floor(v_dur / 60)::int || ' h ' || lpad((ceil(v_dur)::int % 60)::text, 2, '0') || ' min'
                   else ceil(v_dur)::int || ' min' end
@@ -4370,14 +4779,17 @@ begin
       'description', left(
         '👤 **' || l.nome || '**' || E'\n'
         || '🆔 `' || l.id_cliente || '`' || coalesce('  ·  📞 `' || l.contato || '`', '') || E'\n'
-        || case when l.com_parceria then '🤝 Parceria' || coalesce(' — ' || l.parceria_nome, '') else '🛣️ Pista' end
+        || case when l.membro then '🐉 Membro' when l.com_parceria then '🤝 Parceria' || coalesce(' — ' || l.parceria_nome, '') else '🛣️ Pista' end
+        || case when l.pago_antecipado then E'\n💵 **PAGO** ao cliente (antecipado)' else '' end
         || E'\n\n' || v_situacao, 4000),
       'fields', jsonb_build_array(
         jsonb_build_object('name', '💰 Valor a lavar', 'value', public._formatar_valor(l.valor), 'inline', true),
         jsonb_build_object('name', '💸 Custo', 'value', public._formatar_valor(coalesce(l.valor_lavagem, 0) + coalesce(l.valor_secagem, 0)), 'inline', true),
         jsonb_build_object('name', '⏱ Tempo', 'value', v_tempo, 'inline', true),
-        jsonb_build_object('name', '🏦 Org (painel)', 'value', '**' || public._formatar_valor(l.valor_organizacao) || '**', 'inline', true),
-        jsonb_build_object('name', '💵 Cliente' || pct, 'value', '**' || public._formatar_valor(l.valor_cliente) || '**', 'inline', true))
+        jsonb_build_object('name', '🏦 Org (painel)' || case when l.pago_antecipado then ' + cliente' else '' end, 'value',
+          '**' || public._formatar_valor(l.valor_organizacao + case when l.pago_antecipado then coalesce(l.valor_cliente, 0) else 0 end) || '**', 'inline', true),
+        jsonb_build_object('name', '💵 Cliente' || pct, 'value', case when l.pago_antecipado then '✅ **PAGO** · ' else '**' end
+          || public._formatar_valor(l.valor_cliente) || case when l.pago_antecipado then '' else '**' end, 'inline', true))
         || case when jsonb_array_length(coalesce(l.materiais, '[]')) > 0
              then jsonb_build_array(jsonb_build_object('name', '🧰 Materiais', 'value', left((select string_agg('**' || public._qtd((m->>'quantidade')::numeric) || '** ' || (m->>'material'), ' · ')
                                                                                       from jsonb_array_elements(l.materiais) m), 1024), 'inline', true))
@@ -4406,8 +4818,11 @@ declare
   v_corpo jsonb;
   v_hash text;
   v_livre timestamptz[];
-  v_m int := greatest(coalesce((select lavagem_maquinas from public.configuracoes where id = 1), 1), 1);
-  v_k int;
+  v_ids uuid[];
+  v_m int;
+  v_usar uuid[];
+  v_plano jsonb;
+  v_nmaq int;
   v_i int;
   v_pos int := 0;
   v_ini timestamptz;
@@ -4419,14 +4834,14 @@ begin
   if v_url is null then return 0; end if;
   v_base := split_part(v_url, '?', 1);
   v_query := nullif(split_part(v_url, '?', 2), '');
-  -- Quando cada máquina fica livre (agora, ou no fim das lavagens em andamento).
-  v_livre := array_fill(now(), array[v_m]);
+  -- Quando cada máquina fica livre (agora, ou no fim da lavagem em andamento que a ocupa).
+  select coalesce(array_agg(id order by ordem, nome, id), '{}') into v_ids from public.maquinas where tipo = 'lavagem' and ativo;
+  v_m := cardinality(v_ids);
+  if v_m > 0 then v_livre := array_fill(now(), array[v_m]); end if;
   for r in select * from public.lavagens where status in ('lavando', 'secando') order by iniciada_em loop
-    v_fim := greatest(now(), r.iniciada_em + public._lavagem_duracao(r.minutos, r.lotes, r.maquinas) * interval '1 minute');
-    v_k := coalesce(r.maquinas, 1);
+    v_fim := greatest(now(), r.iniciada_em + coalesce(r.minutos, 0) * interval '1 minute');
     for v_i in 1..v_m loop
-      exit when v_k = 0;
-      if v_livre[v_i] = now() then v_livre[v_i] := v_fim; v_k := v_k - 1; end if;
+      if v_ids[v_i] = any (coalesce(r.maquinas_ids, '{}')) then v_livre[v_i] := v_fim; end if;
     end loop;
   end loop;
 
@@ -4438,20 +4853,27 @@ begin
   loop
     v_ini := null;
     v_fim := null;
+    v_nmaq := null;
     if r.status = 'fila' then
       v_pos := v_pos + 1;
-      if r.minutos > 0 then
-        -- Começa quando a primeira máquina fica livre; usa as livres nesse momento (uma por lote).
+      if v_m > 0 then
+        -- Começa quando a primeira máquina fica livre; divide entre as livres nesse momento (plano por máquina).
         select min(x) into v_ini from unnest(v_livre) x;
-        v_k := least(coalesce(r.lotes, public._lavagem_lotes(r.valor)), (select count(*) from unnest(v_livre) x where x <= v_ini)::int);
-        v_fim := v_ini + public._lavagem_duracao(r.minutos, coalesce(r.lotes, public._lavagem_lotes(r.valor)), v_k) * interval '1 minute';
+        v_usar := '{}';
         for v_i in 1..v_m loop
-          exit when v_k = 0;
-          if v_livre[v_i] <= v_ini then v_livre[v_i] := v_fim; v_k := v_k - 1; end if;
+          if v_livre[v_i] <= v_ini then v_usar := v_usar || v_ids[v_i]; end if;
+        end loop;
+        v_plano := public._plano_maquinas('lavagem', r.valor, v_usar);
+        v_nmaq := jsonb_array_length(v_plano->'maquinas');
+        v_fim := v_ini + coalesce((v_plano->>'duracao')::numeric, 0) * interval '1 minute';
+        for v_i in 1..v_m loop
+          if exists (select 1 from jsonb_array_elements(v_plano->'maquinas') e where (e->>'id')::uuid = v_ids[v_i]) then
+            v_livre[v_i] := v_fim;
+          end if;
         end loop;
       end if;
     elsif r.status in ('lavando', 'secando') and r.minutos > 0 then
-      v_fim := r.iniciada_em + public._lavagem_duracao(r.minutos, r.lotes, r.maquinas) * interval '1 minute';
+      v_fim := r.iniciada_em + r.minutos * interval '1 minute';
     end if;
 
     -- Encerrada que nunca foi postada (antes de configurar o canal): não posta o histórico.
@@ -4460,7 +4882,7 @@ begin
       continue;
     end if;
 
-    v_corpo := public._lavagem_discord_corpo(r, v_pos, v_ini, v_fim);
+    v_corpo := public._lavagem_discord_corpo(r, v_pos, v_ini, v_fim, v_nmaq);
     v_hash := md5(v_corpo::text || v_url);
     if r.discord_hash is not distinct from v_hash then
       if not r.discord_ok then update public.lavagens set discord_ok = true where id = r.id; end if;
@@ -4513,7 +4935,8 @@ revoke execute on function public._lavagens_discord_sincronizar(int) from public
 revoke execute on function public._lavagens_discord_tentar() from public, anon, authenticated;
 
 -- Agenda (p_id nulo, permissão agendar_lavagem) ou edita (permissão gerenciar_lavagens) uma lavagem.
--- p_venda_id: venda da calculadora que originou a lavagem (opcional).
+-- p_venda_id: venda da calculadora que originou a lavagem (opcional). p_membro: lavagem para membro (sem parceria).
+drop function if exists public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid);
 create or replace function public.salvar_lavagem(
   p_id uuid,
   p_produto_id uuid,
@@ -4524,7 +4947,8 @@ create or replace function public.salvar_lavagem(
   p_com_parceria boolean,
   p_parceria_id uuid default null,
   p_observacao text default null,
-  p_venda_id uuid default null
+  p_venda_id uuid default null,
+  p_membro boolean default false
 )
 returns jsonb
 language plpgsql volatile security definer
@@ -4543,6 +4967,11 @@ declare
   v_contato text := nullif(left(regexp_replace(btrim(coalesce(p_contato, '')), '\s+', ' ', 'g'), 60), ''); -- opcional
   v_id_cliente text := left(regexp_replace(btrim(coalesce(p_id_cliente, '')), '\s+', ' ', 'g'), 30);
   v_com boolean := coalesce(p_com_parceria, false);
+  v_membro boolean := coalesce(p_membro, false) and not coalesce(p_com_parceria, false);
+  v_plano jsonb;
+  v_taxa_lav numeric;
+  v_minutos numeric;
+  v_lotes int;
   s record;
 begin
   v_vendedor := public._exigir_vendedor();
@@ -4569,33 +4998,37 @@ begin
     select * into v_venda from public.vendas where id = p_venda_id;
   end if;
 
-  v_taxa := case when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end;
+  v_taxa := case when v_membro then p.taxa_membro when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end;
   -- preço bruto por unidade (unidades = valor ÷ preço, como na venda): base do craft
   v_preco := case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end;
-  select * into s from public._calculo_servico(v_valor, p.taxa_maquina, p.taxa_secagem, v_taxa);
+  -- Máquinas: estimativa com todas (ou, já lavando, com as que ela ocupa): tempo, lotes e percentual da lavagem.
+  -- Sem máquinas cadastradas, vale o percentual e o tempo do cadastro do serviço.
+  v_plano := public._plano_maquinas('lavagem', v_valor, case when l.status in ('lavando', 'secando') then l.maquinas_ids end);
+  v_taxa_lav := coalesce((v_plano->>'taxa')::numeric, p.taxa_maquina);
+  v_minutos := coalesce((v_plano->>'duracao')::numeric, case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end);
+  v_lotes := coalesce((v_plano->>'lotes')::int, 1);
+  select * into s from public._calculo_servico(v_valor, v_taxa_lav, p.taxa_secagem, v_taxa);
 
   if p_id is null then
-    insert into public.lavagens (produto_id, produto_nome, nome, contato, id_cliente, valor, com_parceria, parceria_id, parceria_nome,
+    insert into public.lavagens (produto_id, produto_nome, nome, contato, id_cliente, valor, com_parceria, membro, parceria_id, parceria_nome,
                                  observacao, taxa_lavagem, taxa_secagem, taxa_cliente, valor_lavagem, valor_secagem,
                                  valor_organizacao, valor_cliente, minutos, lotes, materiais, posicao, venda_id, venda_numero, criado_por_id, criado_por_nome)
-    values (p.id, p.nome, v_nome, v_contato, v_id_cliente, v_valor, v_com, v_parceria.id, v_parceria.nome,
-            nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), p.taxa_maquina, p.taxa_secagem, v_taxa,
+    values (p.id, p.nome, v_nome, v_contato, v_id_cliente, v_valor, v_com, v_membro, v_parceria.id, v_parceria.nome,
+            nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), round(v_taxa_lav, 2), p.taxa_secagem, v_taxa,
             s.valor_maquina, s.valor_secagem, s.valor_organizacao, s.valor_cliente,
-            case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end,
-            public._lavagem_lotes(v_valor), public._craft_total(p.craft, round(v_valor / nullif(v_preco, 0))),
+            v_minutos, v_lotes, public._craft_total(p.craft, round(v_valor / nullif(v_preco, 0))),
             coalesce((select max(posicao) from public.lavagens), 0) + 1, v_venda.id, v_venda.numero,
             v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
     returning * into l;
   else
     update public.lavagens set
       produto_id = p.id, produto_nome = p.nome, nome = v_nome, contato = v_contato, id_cliente = v_id_cliente, valor = v_valor,
-      com_parceria = v_com, parceria_id = v_parceria.id, parceria_nome = v_parceria.nome,
+      com_parceria = v_com, membro = v_membro, parceria_id = v_parceria.id, parceria_nome = v_parceria.nome,
       observacao = nullif(left(btrim(coalesce(p_observacao, '')), 300), ''),
-      taxa_lavagem = p.taxa_maquina, taxa_secagem = p.taxa_secagem, taxa_cliente = v_taxa,
+      taxa_lavagem = round(v_taxa_lav, 2), taxa_secagem = p.taxa_secagem, taxa_cliente = v_taxa,
       valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem, valor_organizacao = s.valor_organizacao,
       valor_cliente = s.valor_cliente,
-      minutos = case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end,
-      lotes = public._lavagem_lotes(v_valor), materiais = public._craft_total(p.craft, round(v_valor / nullif(v_preco, 0))),
+      minutos = v_minutos, lotes = v_lotes, materiais = public._craft_total(p.craft, round(v_valor / nullif(v_preco, 0))),
       alvejante = null, alvejante_nome = null,
       atualizado_por = public._nome_logado(), atualizado_em = now(), discord_ok = false
     where id = p_id
@@ -4609,7 +5042,8 @@ begin
 end;
 $$;
 
--- Etapas e ordem da fila (permissão gerenciar_lavagens):
+-- Etapas e ordem da fila (permissão gerenciar_lavagens). pagar / despagar: marca (ou desfaz) o pagamento antecipado ao
+-- cliente, enquanto a lavagem não tem venda.
 --   iniciar (fila → lavando; uma por vez: só quando nenhuma outra está em andamento), concluir (→ concluída, libera a próxima),
 --   secar (lavando → secando; a tela não oferece mais, a etapa ficou só para as lavagens antigas),
 --   voltar (desfaz a última etapa), cancelar (com motivo), reabrir (cancelada → fim da fila), subir / descer (na fila).
@@ -4621,7 +5055,8 @@ as $$
 declare
   l public.lavagens;
   v_vizinho public.lavagens;
-  v_livres int;
+  v_livres uuid[];
+  v_plano jsonb;
   v_motivo text := left(btrim(coalesce(p_motivo, '')), 300);
 begin
   perform public._exigir_vendedor();
@@ -4632,13 +5067,14 @@ begin
   if p_acao = 'iniciar' then
     if l.status <> 'fila' then raise exception 'Só uma lavagem na fila pode ser iniciada.'; end if;
     v_livres := public._lavagem_maquinas_livres(l.id);
-    if v_livres < 1 then
-      raise exception 'Todas as máquinas estão ocupadas. Conclua uma lavagem para iniciar a próxima.';
+    if cardinality(v_livres) < 1 then
+      raise exception 'Todas as máquinas estão ocupadas (ou não há máquinas cadastradas na Gestão). Conclua uma lavagem para iniciar a próxima.';
     end if;
-    -- Ocupa uma máquina por lote, até as livres.
+    -- Divide entre as máquinas livres (plano por máquina): ocupa as que recebem lote; tempo e custo são os delas.
+    v_plano := public._lavagem_aplicar_plano(l.id, v_livres);
     update public.lavagens set status = 'lavando', iniciada_em = now(),
-      lotes = coalesce(lotes, public._lavagem_lotes(valor)),
-      maquinas = least(coalesce(lotes, public._lavagem_lotes(valor)), v_livres)
+      maquinas_ids = array(select (e->>'id')::uuid from jsonb_array_elements(v_plano->'maquinas') e),
+      maquinas = jsonb_array_length(v_plano->'maquinas')
     where id = l.id;
   elsif p_acao = 'secar' then
     if l.status <> 'lavando' then raise exception 'Só uma lavagem em andamento vai para a secagem.'; end if;
@@ -4647,26 +5083,39 @@ begin
     if l.status not in ('lavando', 'secando') then raise exception 'Só uma lavagem em andamento pode ser concluída.'; end if;
     update public.lavagens set status = 'concluida', concluida_em = now() where id = l.id;
   elsif p_acao = 'voltar' then
-    if l.status = 'lavando' then update public.lavagens set status = 'fila', iniciada_em = null, maquinas = null where id = l.id;
+    if l.status = 'lavando' then
+      update public.lavagens set status = 'fila', iniciada_em = null, maquinas = null, maquinas_ids = null where id = l.id;
+      perform public._lavagem_aplicar_plano(l.id);  -- volta à estimativa com todas as máquinas
     elsif l.status = 'secando' then update public.lavagens set status = 'lavando', secagem_em = null where id = l.id;
     elsif l.status = 'concluida' then
+      if l.venda_id is not null then raise exception 'Esta lavagem já tem a venda #% registrada: não dá para desfazer a conclusão.', l.venda_numero; end if;
       v_livres := public._lavagem_maquinas_livres(l.id);
-      if v_livres < 1 then
-        raise exception 'Todas as máquinas estão ocupadas. Conclua uma lavagem antes de desfazer esta conclusão.';
+      if not coalesce(l.maquinas_ids, '{}') <@ v_livres then
+        raise exception 'As máquinas desta lavagem já estão ocupadas. Conclua a outra lavagem antes de desfazer esta conclusão.';
       end if;
-      update public.lavagens set status = case when secagem_em is null then 'lavando' else 'secando' end, concluida_em = null,
-        maquinas = least(coalesce(maquinas, 1), v_livres)
+      update public.lavagens set status = case when secagem_em is null then 'lavando' else 'secando' end, concluida_em = null
       where id = l.id;
     else raise exception 'Não há etapa para desfazer.'; end if;
   elsif p_acao = 'cancelar' then
     if l.status in ('concluida', 'cancelada') then raise exception 'Esta lavagem já foi encerrada.'; end if;
     if length(v_motivo) < 3 then raise exception 'Informe o motivo do cancelamento.'; end if;
-    update public.lavagens set status = 'cancelada', cancelada_em = now(), cancelada_motivo = v_motivo where id = l.id;
+    update public.lavagens set status = 'cancelada', cancelada_em = now(), cancelada_motivo = v_motivo,
+      maquinas = null, maquinas_ids = null where id = l.id;
   elsif p_acao = 'reabrir' then
     if l.status <> 'cancelada' then raise exception 'Só uma lavagem cancelada pode ser reaberta.'; end if;
     update public.lavagens set status = 'fila', cancelada_em = null, cancelada_motivo = null, iniciada_em = null,
       secagem_em = null, posicao = coalesce((select max(posicao) from public.lavagens), 0) + 1
     where id = l.id;
+    perform public._lavagem_aplicar_plano(l.id);
+  elsif p_acao = 'pagar' then
+    if l.status = 'cancelada' then raise exception 'Esta lavagem foi cancelada.'; end if;
+    if l.venda_id is not null then raise exception 'Esta lavagem já tem a venda registrada.'; end if;
+    if l.pago_antecipado then raise exception 'O cliente desta lavagem já foi pago.'; end if;
+    update public.lavagens set pago_antecipado = true, pago_em = now(), pago_por = public._nome_logado() where id = l.id;
+  elsif p_acao = 'despagar' then
+    if not l.pago_antecipado then raise exception 'Esta lavagem não está marcada como paga.'; end if;
+    if l.venda_id is not null then raise exception 'Esta lavagem já tem a venda registrada.'; end if;
+    update public.lavagens set pago_antecipado = false, pago_em = null, pago_por = null where id = l.id;
   elsif p_acao in ('subir', 'descer') then
     if l.status <> 'fila' then raise exception 'Só dá para mudar a ordem de quem está na fila.'; end if;
     if p_acao = 'subir' then
@@ -4719,12 +5168,20 @@ begin
   if v_qtd < 1 then raise exception 'Valor da lavagem pequeno demais para o preço do serviço.'; end if;
 
   perform set_config('bd.venda_lavagem', 'on', true);
+  -- Membro: taxa de membro e sem comissão. O percentual da lavagem é o gravado na lavagem (o das máquinas que lavaram),
+  -- com a precisão do valor gravado, para a venda bater com o que a fila mostrou.
+  perform set_config('bd.venda_membro', case when l.membro then 'on' else '' end, true);
+  perform set_config('bd.taxa_lavagem', coalesce(case when l.valor > 0 and l.valor_lavagem is not null
+                                                     then (l.valor_lavagem / l.valor * 100)::text end, ''), true);
   v_venda := public.registrar_venda(
     jsonb_build_array(jsonb_build_object('produto_id', p.id, 'quantidade', v_qtd)),
     v_parceria,
     case when l.com_parceria then null else l.nome end,
-    left('Lavagem #' || l.numero || ' · ID ' || l.id_cliente || coalesce(' · ' || l.observacao, ''), 300));
+    left('Lavagem #' || l.numero || case when l.membro then ' (membro)' else '' end || ' · ID ' || l.id_cliente
+         || case when l.pago_antecipado then ' · cliente pago antecipado' else '' end || coalesce(' · ' || l.observacao, ''), 300));
   perform set_config('bd.venda_lavagem', 'off', true);
+  perform set_config('bd.venda_membro', '', true);
+  perform set_config('bd.taxa_lavagem', '', true);
 
   -- a lavagem fica com os valores da venda (inteiros, sem centavos), para o que se mostra bater com o que se deposita
   update public.lavagens x set valor_lavagem = coalesce(i.valor_maquina, x.valor_lavagem), valor_secagem = coalesce(i.valor_secagem, x.valor_secagem),
@@ -4743,9 +5200,9 @@ $$;
 revoke execute on function public.registrar_venda_lavagem(uuid, uuid) from public, anon;
 grant execute on function public.registrar_venda_lavagem(uuid, uuid) to authenticated;
 
-revoke execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid) from public, anon;
+revoke execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid, boolean) from public, anon;
 revoke execute on function public.lavagem_acao(uuid, text, text) from public, anon;
-grant execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid) to authenticated;
+grant execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid, boolean) to authenticated;
 grant execute on function public.lavagem_acao(uuid, text, text) to authenticated;
 
 -- -----------------------------------------------------------------------------
@@ -4812,6 +5269,32 @@ alter table public.mochilas add column if not exists venda_numero bigint;
 
 drop function if exists public._mochila_materiais_un();
 
+-- Impressoras que o pedido ocupa (ao iniciar) e a duração total em segundos (plano por impressora, ao agendar / editar e
+-- ao iniciar). Migração (uma vez só): duração dos pedidos abertos pela conta antiga; os em andamento ocupam as primeiras impressoras.
+do $$
+declare
+  r record;
+  v_livres uuid[];
+  v_total int := greatest(coalesce((select fabricacao_impressoras from public.configuracoes where id = 1), 1), 1);
+begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'mochilas' and column_name = 'impressoras_ids') then
+    alter table public.mochilas add column impressoras_ids uuid[];
+    alter table public.mochilas add column duracao numeric(14, 2);
+    for r in select * from public.mochilas where status in ('fila', 'fabricando') order by iniciada_em nulls last, posicao loop
+      update public.mochilas set duracao = r.segundos * ceil(greatest(r.lotes, 1)::numeric
+        / greatest(least(coalesce(r.impressoras, least(r.lotes, v_total)), greatest(r.lotes, 1)), 1)) where id = r.id;
+      if r.status = 'fabricando' then
+        select coalesce(array_agg(id order by ordem, nome, id), '{}') into v_livres from (
+          select m.id, m.ordem, m.nome from public.maquinas m
+          where m.tipo = 'impressora' and m.ativo
+            and not exists (select 1 from public.mochilas x where m.id = any (coalesce(x.impressoras_ids, '{}')))
+          order by m.ordem, m.nome, m.id limit greatest(coalesce(r.impressoras, 1), 1)) x;
+        update public.mochilas set impressoras_ids = v_livres, impressoras = cardinality(v_livres) where id = r.id;
+      end if;
+    end loop;
+  end if;
+end $$;
+
 
 -- Impressoras, máximo por impressora e segundos por rodada, para as páginas.
 create or replace function public.fabricacao_config()
@@ -4819,22 +5302,25 @@ returns jsonb
 language sql stable security definer
 set search_path = public
 as $$
-  select jsonb_build_object('impressoras', coalesce(c.fabricacao_impressoras, 1), 'maximo', coalesce(c.fabricacao_max_impressora, 5),
-                            'segundos', coalesce(c.fabricacao_segundos, 5))
-  from (select 1) x left join public.configuracoes c on c.id = 1;
+  select jsonb_build_object('impressoras', count(*), 'lista', coalesce(jsonb_agg(jsonb_build_object(
+           'id', m.id, 'nome', m.nome, 'tempo', m.tempo, 'capacidade', m.capacidade) order by m.ordem, m.nome, m.id), '[]'::jsonb))
+  from public.maquinas m where m.tipo = 'impressora' and m.ativo;
 $$;
 revoke execute on function public.fabricacao_config() from public, anon;
 grant execute on function public.fabricacao_config() to authenticated;
 
--- Impressoras livres agora (cada pedido em andamento ocupa as suas).
+-- Impressoras livres agora (cada pedido em andamento ocupa as suas), na ordem do cadastro.
+drop function if exists public._mochila_impressoras_livres(uuid);
 create or replace function public._mochila_impressoras_livres(p_exceto uuid default null)
-returns int
+returns uuid[]
 language sql stable
 set search_path = public
 as $$
-  select coalesce((select fabricacao_impressoras from public.configuracoes where id = 1), 1)
-       - coalesce((select sum(coalesce(impressoras, 1)) from public.mochilas
-                   where status = 'fabricando' and id is distinct from p_exceto), 0)::int;
+  select coalesce(array_agg(m.id order by m.ordem, m.nome, m.id), '{}')
+  from public.maquinas m
+  where m.tipo = 'impressora' and m.ativo
+    and not exists (select 1 from public.mochilas x where x.status = 'fabricando'
+                    and x.id is distinct from p_exceto and m.id = any (coalesce(x.impressoras_ids, '{}')));
 $$;
 
 -- Agenda (p_id nulo, pela calculadora, permissão agendar_mochila) ou edita (permissão gerenciar_mochilas) um pedido de
@@ -4856,8 +5342,7 @@ set search_path = public
 as $$
 declare
   m public.mochilas;
-  v_max int := coalesce((select fabricacao_max_impressora from public.configuracoes where id = 1), 5);
-  v_seg int := coalesce((select fabricacao_segundos from public.configuracoes where id = 1), 5);
+  v_plano jsonb;
   v_nome text := nullif(left(btrim(coalesce(p_nome, '')), 60), '');
   v_obs text := nullif(left(btrim(coalesce(p_observacao, '')), 300), '');
   v_mat jsonb;
@@ -4893,11 +5378,14 @@ begin
   end if;
 
   v_mat := public._craft_total(v_produto.craft, p_quantidade);
+  -- Estimativa com todas as impressoras: lotes e duração (o pedido é dividido entre elas ao iniciar).
+  v_plano := public._plano_maquinas('impressora', p_quantidade);
+  if v_plano is null then raise exception 'Cadastre as impressoras 3D na aba Gestão do painel.'; end if;
 
   if p_id is null then
-    insert into public.mochilas (produto_id, produto_nome, quantidade, nome, observacao, materiais, lotes, segundos, posicao,
+    insert into public.mochilas (produto_id, produto_nome, quantidade, nome, observacao, materiais, lotes, duracao, posicao,
                                  com_parceria, parceria_id, parceria_nome, criado_por_id, criado_por_nome)
-    values (v_produto.id, v_produto.nome, p_quantidade, v_nome, v_obs, v_mat, ceil(p_quantidade::numeric / v_max)::int, v_seg,
+    values (v_produto.id, v_produto.nome, p_quantidade, v_nome, v_obs, v_mat, (v_plano->>'lotes')::int, (v_plano->>'duracao')::numeric,
             coalesce((select max(posicao) from public.mochilas), 0) + 1,
             v_com, v_parceria.id, v_parceria.nome,
             v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
@@ -4905,7 +5393,7 @@ begin
   else
     update public.mochilas set produto_id = v_produto.id, produto_nome = v_produto.nome,
       quantidade = p_quantidade, nome = v_nome, observacao = v_obs, materiais = v_mat,
-      lotes = ceil(p_quantidade::numeric / v_max)::int, segundos = v_seg,
+      lotes = (v_plano->>'lotes')::int, duracao = (v_plano->>'duracao')::numeric,
       com_parceria = v_com, parceria_id = v_parceria.id, parceria_nome = v_parceria.nome,
       atualizado_por = public._nome_logado(), atualizado_em = now()
     where id = m.id returning * into m;
@@ -4924,7 +5412,8 @@ as $$
 declare
   m public.mochilas;
   v_vizinho public.mochilas;
-  v_livres int;
+  v_livres uuid[];
+  v_plano jsonb;
   v_motivo text;
 begin
   perform public._exigir_vendedor();
@@ -4935,23 +5424,31 @@ begin
   if p_acao = 'iniciar' then
     if m.status <> 'fila' then raise exception 'Só um pedido na fila pode ser iniciado.'; end if;
     v_livres := public._mochila_impressoras_livres(m.id);
-    if v_livres < 1 then
-      raise exception 'Todas as impressoras estão ocupadas. Conclua um pedido para iniciar o próximo.';
+    if cardinality(v_livres) < 1 then
+      raise exception 'Todas as impressoras estão ocupadas (ou não há impressoras cadastradas na Gestão). Conclua um pedido para iniciar o próximo.';
     end if;
-    update public.mochilas set status = 'fabricando', iniciada_em = now(), impressoras = least(greatest(lotes, 1), v_livres) where id = m.id;
+    -- Divide entre as impressoras livres (plano por impressora): ocupa as que recebem lote.
+    v_plano := public._plano_maquinas('impressora', m.quantidade, v_livres);
+    update public.mochilas set status = 'fabricando', iniciada_em = now(),
+      impressoras_ids = array(select (e->>'id')::uuid from jsonb_array_elements(v_plano->'maquinas') e),
+      impressoras = jsonb_array_length(v_plano->'maquinas'),
+      lotes = (v_plano->>'lotes')::int, duracao = (v_plano->>'duracao')::numeric
+    where id = m.id;
   elsif p_acao = 'concluir' then
     if m.status <> 'fabricando' then raise exception 'Só um pedido em fabricação pode ser concluído.'; end if;
     update public.mochilas set status = 'concluida', concluida_em = now() where id = m.id;
   elsif p_acao = 'voltar' then
     if m.status = 'fabricando' then
-      update public.mochilas set status = 'fila', iniciada_em = null, impressoras = null where id = m.id;
+      v_plano := public._plano_maquinas('impressora', m.quantidade);
+      update public.mochilas set status = 'fila', iniciada_em = null, impressoras = null, impressoras_ids = null,
+        lotes = coalesce((v_plano->>'lotes')::int, lotes), duracao = coalesce((v_plano->>'duracao')::numeric, duracao) where id = m.id;
     elsif m.status = 'concluida' then
       if m.venda_id is not null then raise exception 'Este pedido já tem a venda #% registrada: não dá para desfazer a conclusão.', m.venda_numero; end if;
       v_livres := public._mochila_impressoras_livres(m.id);
-      if v_livres < 1 then
-        raise exception 'Todas as impressoras estão ocupadas. Conclua um pedido antes de desfazer esta conclusão.';
+      if not coalesce(m.impressoras_ids, '{}') <@ v_livres then
+        raise exception 'As impressoras deste pedido já estão ocupadas. Conclua o outro pedido antes de desfazer esta conclusão.';
       end if;
-      update public.mochilas set status = 'fabricando', concluida_em = null, impressoras = least(coalesce(impressoras, 1), v_livres) where id = m.id;
+      update public.mochilas set status = 'fabricando', concluida_em = null where id = m.id;
     else
       raise exception 'Não há etapa para desfazer.';
     end if;
@@ -4960,7 +5457,7 @@ begin
     v_motivo := nullif(left(btrim(coalesce(p_motivo, '')), 300), '');
     if v_motivo is null or length(v_motivo) < 3 then raise exception 'Informe o motivo do cancelamento.'; end if;
     update public.mochilas set status = 'cancelada', cancelada_em = now(), cancelada_motivo = v_motivo,
-      iniciada_em = null, impressoras = null where id = m.id;
+      iniciada_em = null, impressoras = null, impressoras_ids = null where id = m.id;
   elsif p_acao = 'reabrir' then
     if m.status <> 'cancelada' then raise exception 'Só um pedido cancelado pode ser reaberto.'; end if;
     update public.mochilas set status = 'fila', cancelada_em = null, cancelada_motivo = null,
@@ -5029,12 +5526,212 @@ grant execute on function public.mochila_acao(uuid, text, text) to authenticated
 grant execute on function public.registrar_venda_fabricacao(uuid, uuid) to authenticated;
 
 -- -----------------------------------------------------------------------------
+-- Ações (Elites) e metas de P1 (página ⚔️ Ações e P1)
+-- -----------------------------------------------------------------------------
+-- Cada registro sai em nome de quem registra, com o percentual de bonificação da Gestão (gravado no registro) e o bônus
+-- (percentual × dinheiro ganho), pago a quem registrou no pagamento semanal, junto com a comissão.
+-- Permissões: registrar_acao (vê e registra a aba Ações), registrar_p1 (vê e registra a aba P1; ex.: perfil ligado ao
+-- cargo P1 do Discord) e gerenciar_registros (cancela, com motivo, nas abas que a pessoa vê).
+
+-- Aviso no canal do Discord (webhook da aba DEV; vazio = não posta). Falha no Discord nunca desfaz o registro.
+create or replace function public._notificar_registro(p_tipo text, p_id uuid)
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  c public.configuracoes;
+  a public.acoes;
+  m public.metas_p1;
+  v_url text;
+  v_discord text;
+  v_campos jsonb;
+  v_corpo jsonb;
+  v_pct text;
+begin
+  select * into c from public.configuracoes where id = 1;
+  v_url := nullif(btrim(coalesce(case when p_tipo = 'acao' then c.webhook_acoes else c.webhook_p1 end, '')), '');
+  if v_url is null then return; end if;
+
+  if p_tipo = 'acao' then
+    select * into a from public.acoes where id = p_id;
+    select discord_id into v_discord from public.vendedores where id = a.vendedor_id;
+    v_pct := replace(trim_scale(round(a.percentual * 100, 2))::text, '.', ',') || '%';
+    v_campos := jsonb_build_array(
+      jsonb_build_object('name', 'Resultado', 'value', case when a.vitoria then '🏆 **Vitória**' else '💀 **Derrota**' end, 'inline', true),
+      jsonb_build_object('name', '💰 Dinheiro ganho', 'value', '**' || public._formatar_valor(a.valor) || '**', 'inline', true),
+      jsonb_build_object('name', '🎁 Bônus (' || v_pct || ')', 'value', public._formatar_valor(a.bonus), 'inline', true),
+      jsonb_build_object('name', '👤 Registrado por', 'value', coalesce('<@' || nullif(v_discord, '') || '>' || E'\n', '') || a.vendedor_nome, 'inline', true));
+    if a.observacao is not null then
+      v_campos := v_campos || jsonb_build_object('name', '📝 Observação', 'value', left(a.observacao, 1024));
+    end if;
+    v_corpo := jsonb_build_object(
+      'title', left('⚔️ Ação #' || a.numero || ' — ' || a.nome, 256),
+      'color', case when a.vitoria then 3066993 else 16735086 end,
+      'fields', v_campos,
+      'timestamp', to_char(a.criado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
+  else
+    select * into m from public.metas_p1 where id = p_id;
+    select discord_id into v_discord from public.vendedores where id = m.vendedor_id;
+    v_pct := replace(trim_scale(round(m.percentual * 100, 2))::text, '.', ',') || '%';
+    v_campos := jsonb_build_array(
+      jsonb_build_object('name', '📦 Itens pegos', 'value', left(coalesce(m.itens_pegos, '—'), 1024)),
+      jsonb_build_object('name', '❌ Itens perdidos', 'value', left(coalesce(m.itens_perdidos, '—'), 1024)),
+      jsonb_build_object('name', '💵 Dinheiro sujo', 'value', '**' || public._formatar_valor(m.valor) || '**', 'inline', true),
+      jsonb_build_object('name', '🎁 Bônus (' || v_pct || ')', 'value', public._formatar_valor(m.bonus), 'inline', true),
+      jsonb_build_object('name', '👤 Registrado por', 'value', coalesce('<@' || nullif(v_discord, '') || '>' || E'\n', '') || m.vendedor_nome, 'inline', true));
+    if m.observacao is not null then
+      v_campos := v_campos || jsonb_build_object('name', '📝 Observação', 'value', left(m.observacao, 1024));
+    end if;
+    v_corpo := jsonb_build_object(
+      'title', '🎯 Meta P1 #' || m.numero,
+      'color', 15774258,
+      'fields', v_campos,
+      'timestamp', to_char(m.criado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
+  end if;
+
+  perform net.http_post(url := v_url, body := jsonb_build_object(
+    'username', c.nome_organizacao || case when p_tipo = 'acao' then ' — Ações' else ' — Metas P1' end,
+    'avatar_url', public._url_imagem('img/logo.png'),
+    'allowed_mentions', jsonb_build_object('parse', '[]'::jsonb),
+    'embeds', jsonb_build_array(v_corpo || jsonb_build_object(
+      'footer', jsonb_build_object('text', 'Calculadora ' || c.nome_organizacao, 'icon_url', public._url_imagem('img/logo.png'))))));
+exception when others then
+  raise warning 'Falha ao avisar registro % %: %', p_tipo, p_id, sqlerrm;
+end;
+$$;
+
+-- Registra uma ação feita (nome, vitória ou derrota, dinheiro ganho) em nome de quem registra.
+create or replace function public.registrar_acao(p_nome text, p_vitoria boolean, p_valor numeric, p_observacao text default null)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  v_vendedor public.vendedores;
+  v_nome text := left(regexp_replace(btrim(coalesce(p_nome, '')), '\s+', ' ', 'g'), 60);
+  v_valor numeric := round(coalesce(p_valor, 0), 2);
+  v_pct numeric := coalesce((select percentual_bonus_acao from public.configuracoes where id = 1), 0);
+  a public.acoes;
+begin
+  v_vendedor := public._exigir_vendedor();
+  if not public.tem_permissao('registrar_acao') then raise exception 'Seu perfil não registra ações.'; end if;
+  if length(v_nome) < 2 then raise exception 'Informe o nome da ação.'; end if;
+  if p_vitoria is null then raise exception 'Informe se a ação foi vitória ou derrota.'; end if;
+  if v_valor < 0 or v_valor > 99999999999999 then raise exception 'Dinheiro ganho inválido.'; end if;
+  insert into public.acoes (nome, vitoria, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome)
+  values (v_nome, p_vitoria, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct, 2),
+          v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
+  returning * into a;
+  perform public._notificar_registro('acao', a.id);
+  return jsonb_build_object('id', a.id, 'numero', a.numero, 'bonus', a.bonus, 'percentual', a.percentual);
+end;
+$$;
+
+-- Registra uma entrada da meta de P1 (itens pegos, itens perdidos e dinheiro sujo ganho) em nome de quem registra.
+create or replace function public.registrar_meta_p1(p_itens_pegos text, p_itens_perdidos text, p_valor numeric, p_observacao text default null)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  v_vendedor public.vendedores;
+  v_pegos text := nullif(left(btrim(coalesce(p_itens_pegos, '')), 500), '');
+  v_perdidos text := nullif(left(btrim(coalesce(p_itens_perdidos, '')), 500), '');
+  v_valor numeric := round(coalesce(p_valor, 0), 2);
+  v_pct numeric := coalesce((select percentual_bonus_p1 from public.configuracoes where id = 1), 0);
+  m public.metas_p1;
+begin
+  v_vendedor := public._exigir_vendedor();
+  if not public.tem_permissao('registrar_p1') then raise exception 'Seu perfil não registra metas de P1.'; end if;
+  if v_valor < 0 or v_valor > 99999999999999 then raise exception 'Dinheiro sujo inválido.'; end if;
+  if v_pegos is null and v_perdidos is null and v_valor = 0 then
+    raise exception 'Informe os itens pegos, os itens perdidos ou o dinheiro sujo ganho.';
+  end if;
+  insert into public.metas_p1 (itens_pegos, itens_perdidos, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome)
+  values (v_pegos, v_perdidos, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct, 2),
+          v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
+  returning * into m;
+  perform public._notificar_registro('p1', m.id);
+  return jsonb_build_object('id', m.id, 'numero', m.numero, 'bonus', m.bonus, 'percentual', m.percentual);
+end;
+$$;
+
+-- Cancela uma ação (p_tipo 'acao') ou meta de P1 ('p1'), com motivo: sai do relatório e do pagamento.
+-- Como na venda, não dá para cancelar depois que o pagamento da semana de quem registrou foi feito.
+create or replace function public.cancelar_registro(p_tipo text, p_id uuid, p_motivo text)
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  v_motivo text := btrim(coalesce(p_motivo, ''));
+  v_vendedor uuid;
+  v_nome text;
+  v_numero bigint;
+  v_criado timestamptz;
+  v_ini date;
+  pg public.pagamentos;
+begin
+  if not public.tem_permissao('gerenciar_registros')
+     or not public.tem_permissao(case when p_tipo = 'acao' then 'registrar_acao' else 'registrar_p1' end) then
+    raise exception 'Você não tem permissão para cancelar estes registros.';
+  end if;
+  if length(v_motivo) < 3 then raise exception 'Informe o motivo do cancelamento.'; end if;
+  if length(v_motivo) > 300 then raise exception 'O motivo pode ter no máximo 300 caracteres.'; end if;
+  if p_tipo = 'acao' then
+    select vendedor_id, vendedor_nome, numero, criado_em into v_vendedor, v_nome, v_numero, v_criado from public.acoes where id = p_id and not cancelada;
+  elsif p_tipo = 'p1' then
+    select vendedor_id, vendedor_nome, numero, criado_em into v_vendedor, v_nome, v_numero, v_criado from public.metas_p1 where id = p_id and not cancelada;
+  else
+    raise exception 'Tipo de registro inválido.';
+  end if;
+  if v_numero is null then raise exception 'Registro não encontrado ou já cancelado.'; end if;
+
+  v_ini := public._inicio_semana((v_criado at time zone 'America/Sao_Paulo')::date);
+  perform pg_advisory_xact_lock(hashtext('pagamento:' || coalesce(v_vendedor::text, '') || ':' || v_ini::text));
+  select * into pg from public.pagamentos where vendedor_id = v_vendedor and semana_inicio = v_ini order by pago_em desc limit 1;
+  if pg.id is not null then
+    raise exception 'Não é possível cancelar o registro #%: o pagamento de % da semana de % a % já foi feito em % por %. O valor pago já inclui este bônus.',
+      v_numero, v_nome, to_char(v_ini, 'DD/MM'), to_char(v_ini + 6, 'DD/MM/YYYY'),
+      to_char(pg.pago_em at time zone 'America/Sao_Paulo', 'DD/MM/YYYY "às" HH24:MI'), coalesce(pg.pago_por_nome, 'um administrador');
+  end if;
+
+  if p_tipo = 'acao' then
+    update public.acoes set cancelada = true, cancelada_em = now(), cancelada_motivo = v_motivo, cancelada_por = public._nome_logado() where id = p_id;
+  else
+    update public.metas_p1 set cancelada = true, cancelada_em = now(), cancelada_motivo = v_motivo, cancelada_por = public._nome_logado() where id = p_id;
+  end if;
+end;
+$$;
+
+-- Percentuais de bonificação para a página (as configurações só os admins leem).
+create or replace function public.registros_config()
+returns jsonb
+language sql stable security definer
+set search_path = public
+as $$
+  select jsonb_build_object('percentual_acao', coalesce(c.percentual_bonus_acao, 0), 'percentual_p1', coalesce(c.percentual_bonus_p1, 0))
+  from (select 1) x left join public.configuracoes c on c.id = 1;
+$$;
+
+revoke execute on function public._notificar_registro(text, uuid) from public, anon, authenticated;
+revoke execute on function public.registrar_acao(text, boolean, numeric, text) from public, anon;
+revoke execute on function public.registrar_meta_p1(text, text, numeric, text) from public, anon;
+revoke execute on function public.cancelar_registro(text, uuid, text) from public, anon;
+revoke execute on function public.registros_config() from public, anon;
+grant execute on function public.registrar_acao(text, boolean, numeric, text) to authenticated;
+grant execute on function public.registrar_meta_p1(text, text, numeric, text) to authenticated;
+grant execute on function public.cancelar_registro(text, uuid, text) to authenticated;
+grant execute on function public.registros_config() to authenticated;
+
+-- -----------------------------------------------------------------------------
 -- Agendamentos
 -- -----------------------------------------------------------------------------
 
 -- Relatório semanal: confere a cada 5 minutos se chegou o dia e o horário escolhidos na aba Discord.
 select cron.unschedule(jobid) from cron.job where jobname = 'bluedragons-relatorio-semanal';
-select cron.schedule('bluedragons-relatorio-semanal', '*/5 * * * *', 'select public._relatorio_automatico()');
+select cron.schedule('bluedragons-relatorio-semanal', '* * * * *', 'select public._relatorio_automatico()');
 
 -- Nomes do Discord: aplica as respostas anteriores e pede os nomes de novo a cada 10 minutos.
 select cron.unschedule(jobid) from cron.job where jobname = 'bluedragons-nomes-discord';
