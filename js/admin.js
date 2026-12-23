@@ -1500,7 +1500,7 @@
           <td>${esc(p.categoria)}</td>
           ${p.servico
             ? `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
-          <td class="num">${formatarValor(p.preco_sem_parceria)}<br><span class="dica">Lavagem ${pct(p.taxa_maquina)} · Secagem ${pct(p.taxa_secagem)}<br>Cliente paga: pista ${pct(p.taxa_pista)}${p.permite_parceria === false ? '' : ` · parceria ${pct(p.taxa_parceria)}`} · membro ${pct(p.taxa_membro ?? 15)}${p.minutos_por_10mil ? `<br>⏱ ${String(p.minutos_por_10mil).replace('.', ',')} min a cada 10 mil` : ''}</span></td>`
+          <td class="num">${formatarValor(p.preco_sem_parceria)}<br><span class="dica">Lavagem ${pct(p.taxa_maquina)} · Secagem ${pct(p.taxa_secagem)}<br>Cliente paga: pista ${pct(p.taxa_pista)}${p.permite_parceria === false ? '' : ` · parceria ${pct(p.taxa_parceria)}`} · membro: só o custo${p.minutos_por_10mil ? `<br>⏱ ${String(p.minutos_por_10mil).replace('.', ',')} min a cada 10 mil` : ''}</span></td>`
             : `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
           <td class="num">${formatarValor(p.preco_sem_parceria)}</td>`}
           <td class="dica">${esc(textoCraft(p.craft)) || '—'}</td>
@@ -1543,7 +1543,6 @@
       { nome: 'minutos_por_10mil', rotulo: 'Minutos a cada 10.000', tipo: 'number', min: 0, passo: 'any', valor: p.minutos_por_10mil, dica: 'Só sem máquinas na Gestão (lá cada máquina tem a sua velocidade).' },
       { nome: 'taxa_pista', rotulo: 'Taxa do cliente — pista (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_pista, inicioLinha: true, dica: 'Ex.: 35.' },
       { nome: 'taxa_parceria', rotulo: 'Taxa do cliente — parceria (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_parceria, dica: 'Ex.: 30.' },
-      { nome: 'taxa_membro', rotulo: 'Taxa do membro (%)', tipo: 'number', min: 0, passo: 'any', valor: p.taxa_membro ?? 15, dica: 'Venda para membro: só o custo da máquina. Sem comissão. Ex.: 15.' },
 
       { tipo: 'secao', nome: 's4', rotulo: '🔧 Craft (materiais usados)',
         dica: 'Quanto de cada material é gasto a cada quantas unidades do produto. Ex.: 10 Fio a cada 1 (por unidade); 0,27 Filamento a cada 1 (27% de uma carga); 1 Alvejante a cada 10.000 (de Dinheiro Sujo). Quantidade inteira arredonda para cima em unidades; decimal soma as frações (2 casas). Entra no craft do relatório e da previsão.' },
@@ -1560,7 +1559,7 @@
       const categoria = val.categoria.replace(/\s+/g, ' ').trim();
       const catIgual = categoriasConhecidas().find((x) => semAcento(x) === semAcento(categoria));
       const servico = categoriaServico(categoria);
-      let com = 0, sem = 0, maquina = null, secagem = null, taxaPista = null, taxaParceria = null, minutos = null, taxaMembro = 15;
+      let com = 0, sem = 0, maquina = null, secagem = null, taxaPista = null, taxaParceria = null, minutos = null;
       if (!val.permite_parceria) val.preco_com_parceria = '0';
       if (val.preco_sem_parceria === '' || val.preco_com_parceria === '') throw new Error(servico ? 'Preencha o preço bruto pista e o preço bruto parceria.' : 'Preencha o preço pista e o preço parceria.');
       com = Number(val.preco_com_parceria);
@@ -1576,8 +1575,6 @@
         taxaPista = Number(val.taxa_pista);
         taxaParceria = val.permite_parceria ? Number(val.taxa_parceria) : null;
         minutos = val.minutos_por_10mil === '' ? null : Number(val.minutos_por_10mil);
-        taxaMembro = val.taxa_membro === '' ? 15 : Number(val.taxa_membro);
-        if (!(taxaMembro >= 0 && taxaMembro <= 100)) throw new Error('A taxa do membro deve ser de 0 a 100.');
         if (!(maquina >= 0 && maquina < 100) || !(secagem >= 0 && secagem < 100)) throw new Error('As taxas da lavagem e da secagem devem ser de 0 a menos de 100.');
         if ([taxaPista, taxaParceria ?? taxaPista].some((t) => !(t > 0 && t <= 100))) throw new Error('A taxa cobrada do cliente deve ser maior que 0 e até 100.');
         if (minutos != null && !(minutos > 0)) throw new Error('O tempo a cada 10.000 deve ser maior que zero (ou deixe vazio).');
@@ -1599,7 +1596,6 @@
         icone: val.icone || '📦', imagem: val.imagem || null, nome: val.nome, categoria: catIgual || categoria || 'Geral',
         preco_com_parceria: com, preco_sem_parceria: sem,
         taxa_maquina: maquina, taxa_secagem: secagem, taxa_pista: taxaPista, taxa_parceria: taxaParceria, minutos_por_10mil: minutos,
-        taxa_membro: taxaMembro,
         permite_parceria: val.permite_parceria,
         vai_fila: servico || !!val.vai_fila,
         botoes_quantidade: botoes,
@@ -1620,7 +1616,7 @@
       // Serviço: os preços viram "Preço bruto" e os percentuais aparecem na linha de baixo.
       $('campo-preco_sem_parceria').previousElementSibling.textContent = servico ? 'Preço bruto pista' : 'Preço pista';
       $('campo-preco_com_parceria').previousElementSibling.textContent = servico ? 'Preço bruto parceria' : 'Preço parceria';
-      ['taxa_maquina', 'taxa_secagem', 'minutos_por_10mil', 'taxa_pista', 'taxa_parceria', 'taxa_membro'].forEach((n) => { bloco(n).hidden = !servico; });
+      ['taxa_maquina', 'taxa_secagem', 'minutos_por_10mil', 'taxa_pista', 'taxa_parceria'].forEach((n) => { bloco(n).hidden = !servico; });
       if (infoServico) infoServico.hidden = !servico;
       // Serviço (lavagem) sempre vai para a fila.
       $('campo-vai_fila').disabled = servico;

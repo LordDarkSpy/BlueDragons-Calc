@@ -59,9 +59,8 @@
   // Plano da lavagem com as máquinas dadas (padrão: todas, como se estivessem livres).
   BD.planoLavagem = (valor, lista = BD.configLavagemAtual().lista) => BD.planoMaquinas('lavagem', valor, lista);
 
-  // Taxa cobrada do cliente: membro (só lavagem), parceria ou pista.
-  BD.taxaClienteServico = (produto, tipo) => Number((tipo === 'membro' ? produto.taxa_membro
-    : tipo === 'parceria' && produto.permite_parceria !== false ? produto.taxa_parceria : produto.taxa_pista) || 0);
+  // Taxa cobrada do cliente: parceria ou pista. O membro paga só o custo (lavagem + secagem), calculado na conta.
+  BD.taxaClienteServico = (produto, tipo) => Number((tipo === 'parceria' && produto.permite_parceria !== false ? produto.taxa_parceria : produto.taxa_pista) || 0);
 
   // Mesma conta do banco (_calculo_servico): bruto − lavagem = molhado; − secagem = limpo;
   // cliente = bruto − taxa cobrada; organização = limpo − cliente. O percentual da lavagem é o das máquinas (plano com
@@ -70,13 +69,15 @@
     if (tipo === true) tipo = 'parceria';
     if (!tipo) tipo = 'pista';
     const bruto = arred(Number(valor) || 0);
-    const taxa = BD.taxaClienteServico(produto, tipo);
+    let taxa = BD.taxaClienteServico(produto, tipo);
     const p = plano === undefined ? BD.planoLavagem(bruto) : plano;
     const taxaLavagem = p && p.taxa != null ? p.taxa : Number(produto.taxa_maquina || 0);
     // Valores finais em reais inteiros (mesma conta do banco, _calculo_servico).
     const lavagem = inteiro(bruto * taxaLavagem / 100);
     const secagem = inteiro((bruto - lavagem) * Number(produto.taxa_secagem || 0) / 100);
-    const cliente = inteiro(bruto - bruto * taxa / 100);
+    // Membro: recebe todo o dinheiro limpo; nada fica para a organização.
+    const cliente = tipo === 'membro' ? bruto - lavagem - secagem : inteiro(bruto - bruto * taxa / 100);
+    if (tipo === 'membro') taxa = bruto > 0 ? Math.round((lavagem + secagem) / bruto * 10000) / 100 : 0;
     const minutos = p ? p.duracao : Number(produto.minutos_por_10mil) > 0 ? bruto / 10000 * Number(produto.minutos_por_10mil) : null;
     return { bruto, taxa, lavagem, secagem, cliente, organizacao: inteiro(bruto - lavagem - secagem - cliente), minutos, plano: p };
   };
@@ -145,6 +146,8 @@
           <select id="lavagem-parceria"></select>
         </div>
         </div>
+        <label class="checkbox"><input id="lavagem-pago" type="checkbox"> 💵 <strong>Pagar o cliente antecipado</strong>
+          <span class="dica">(o cliente recebe agora, com dinheiro da organização; ao concluir, deposita-se no painel a parte da organização + a do cliente, de uma vez)</span></label>
         <label class="rotulo" for="lavagem-observacao">Observação <span class="opcional">(opcional)</span></label>
         <textarea id="lavagem-observacao" maxlength="300" rows="2" placeholder="Ex.: horário combinado, local de entrega…"></textarea>
         <ul id="lavagem-previa" class="resumo-lista lavagem-previa"></ul>
@@ -163,6 +166,7 @@
       atualizarPrevia();
     }));
     ['lavagem-servico', 'lavagem-valor'].forEach((id) => $(id).addEventListener('input', atualizarPrevia));
+    $('lavagem-pago').addEventListener('change', atualizarPrevia);
     $('lavagem-valor').addEventListener('blur', () => {
       const n = lerValor($('lavagem-valor').value);
       if (n) $('lavagem-valor').value = valorCampo(n);
@@ -190,10 +194,13 @@
     const l = opcoes.lavagem;
     const ocupadas = l && l.maquinas_ids && l.maquinas_ids.length ? BD.configLavagemAtual().lista.filter((m) => l.maquinas_ids.includes(m.id)) : null;
     const c = BD.contaLavagem(s, valor, tipoAtual(), ocupadas && ocupadas.length ? BD.planoLavagem(valor, ocupadas) : undefined);
+    const pago = campo('lavagem-pago').checked;
     lista.innerHTML = `
       <li><span>💸 Custo</span><span>− ${formatarValor(c.lavagem + c.secagem)}</span></li>
-      <li><span>🏦 Depositar no painel (organização)</span><strong>${formatarValor(c.organizacao)}</strong></li>
-      <li class="lavagem-previa-cliente"><span>💵 Devolver ao cliente (taxa ${BD.esc(String(c.taxa).replace('.', ','))}%)</span><strong>${formatarValor(c.cliente)}</strong></li>
+      ${pago ? `<li class="lavagem-previa-cliente"><span>💵 Pagar ao cliente agora (taxa ${BD.esc(String(c.taxa).replace('.', ','))}%)</span><strong>${formatarValor(c.cliente)}</strong></li>
+      <li><span>🏦 Depositar no painel ao concluir (organização + cliente)</span><strong>${formatarValor(c.organizacao + c.cliente)}</strong></li>`
+    : `${c.organizacao > 0 ? `<li><span>🏦 Depositar no painel (organização)</span><strong>${formatarValor(c.organizacao)}</strong></li>` : '<li><span>🏦 Painel</span><span>nada a depositar (membro)</span></li>'}
+      <li class="lavagem-previa-cliente"><span>💵 Devolver ao cliente (taxa ${BD.esc(String(c.taxa).replace('.', ','))}%)</span><strong>${formatarValor(c.cliente)}</strong></li>`}
       ${BD.materiaisLavagem(s, valor, tipoAtual()).map((m) => `<li><span>🧰 ${BD.esc(m.material)}</span><span>${m.quantidade.toLocaleString('pt-BR')} und.</span></li>`).join('')}
       ${c.minutos != null ? `<li><span>⏱ Tempo da lavagem</span><span>${tempoComMaquinas(c.minutos, valor, c.plano)}</span></li>` : ''}`;
   }
@@ -246,6 +253,9 @@
     campo('lavagem-contato').value = ini.contato || '';
     campo('lavagem-valor').value = valorCampo(ini.valor);
     campo('lavagem-observacao').value = ini.observacao || '';
+    campo('lavagem-pago').checked = !!ini.pago_antecipado;
+    // Depois da venda registrada, o pagamento antecipado não muda mais.
+    campo('lavagem-pago').disabled = !!(l && l.venda_id);
     campo('lavagem-venda').hidden = !ini.venda_numero;
     campo('lavagem-venda').textContent = ini.venda_numero ? `🧾 Ligada à venda #${ini.venda_numero}` : '';
     campo('lavagem-salvar').disabled = false;
@@ -287,13 +297,14 @@
       p_observacao: campo('lavagem-observacao').value.trim() || null,
       p_venda_id: l ? null : (ini.venda_id || null),
       p_membro: ehMembro(),
+      p_pago_antecipado: campo('lavagem-pago').disabled ? null : campo('lavagem-pago').checked,
     });
     botao.disabled = false;
     if (error) return mostrarErro(BD.mensagemErro(error));
     BD.fecharModal(modal);
     if (!l) {
       const frente = Number(data.na_frente || 0);
-      BD.toast(`Lavagem #${data.numero} na fila${frente ? ` (${frente} na frente)` : ' (é a próxima)'}.`, 'ok');
+      BD.toast(`Lavagem #${data.numero} na fila${frente ? ` (${frente} na frente)` : ' (é a próxima)'}${campo('lavagem-pago').checked ? ' · cliente marcado como PAGO' : ''}.`, 'ok');
     } else {
       BD.toast(`Lavagem #${data.numero} atualizada.`, 'ok');
     }

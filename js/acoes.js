@@ -16,6 +16,9 @@
   let aba = null;
   const registros = { acao: [], p1: [] };
   let cancelando = null;
+  let membros = [];        // opções: [{ id, nome, usuario, cadastrado }]
+  let participantes = [];  // escolhidos: [{ id, nome }] (id nulo = nome digitado)
+  let opcaoAtiva = -1;
   const pode = (p) => BD.pode(perfil, p);
   const permissaoDe = { acao: 'registrar_acao', p1: 'registrar_p1' };
   const tabelaDe = { acao: 'acoes', p1: 'metas_p1' };
@@ -84,6 +87,7 @@
     if (data) cfg = data;
     $('acao-regra').textContent = `Registre cada ação feita. Bônus de ${pctTexto(cfg.percentual_acao)} sobre o dinheiro ganho, para quem registra, no pagamento da semana.`;
     $('p1-regra').textContent = `Registre cada entrada da meta de P1. Bônus de ${pctTexto(cfg.percentual_p1)} sobre o dinheiro sujo, para quem registra, no pagamento da semana.`;
+    if (abas.includes('acao')) carregarMembros(true);
     const pedida = location.hash.replace('#', '');
     mostrarAba(abas.includes(pedida) ? pedida : abas[0]);
     BD.novidades(perfil);
@@ -127,9 +131,10 @@
     const linhas = tipo === 'acao'
       ? `<strong>${esc(r.nome)}</strong> ${r.vitoria ? '<span class="etiqueta ativo">🏆 Vitória</span>' : '<span class="etiqueta inativo">💀 Derrota</span>'}`
       : `<strong>Entrada de P1</strong>`;
+    const part = r.participantes || [];
     const corpo = tipo === 'p1'
       ? `${r.itens_pegos ? `<p>📥 <strong>Pegos:</strong> ${esc(r.itens_pegos)}</p>` : ''}${r.itens_perdidos ? `<p>📤 <strong>Perdidos:</strong> ${esc(r.itens_perdidos)}</p>` : ''}`
-      : '';
+      : part.length ? `<p>👥 <strong>Participantes (${part.length}):</strong> ${part.map((x) => esc(x.nome)).join(', ')}</p>` : '';
     return `<article class="registro-cartao${r.cancelada ? ' cancelado' : ''}">
       <header>
         <span>#${esc(r.numero)} · ${linhas}</span>
@@ -174,10 +179,13 @@
     $('acao-salvar').disabled = true;
     const { data, error } = await db.rpc('registrar_acao', {
       p_nome: nome, p_vitoria: resultado.value === 'vitoria', p_valor: valor, p_observacao: $('acao-observacao').value.trim() || null,
+      p_participantes: participantes,
     });
     $('acao-salvar').disabled = false;
     if (error) return erro('acao-erro', BD.mensagemErro(error));
     $('form-acao').reset();
+    participantes = [];
+    desenharParticipantes();
     BD.toast(`⚔️ Ação #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}` : ''}.`, 'ok');
     carregar();
   });
@@ -199,6 +207,102 @@
     $('form-p1').reset();
     BD.toast(`🎯 Entrada de P1 #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}` : ''}.`, 'ok');
     carregar();
+  });
+
+  // ---------------------------------------------------------------- participantes
+  // Lista: membros do servidor do Discord (lidos pelo bot) + cadastrados no site. Dá para digitar um nome fora da lista.
+
+  const semAcento = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+  async function carregarMembros(atualizar) {
+    const botao = $('acao-participantes-atualizar');
+    botao.disabled = true;
+    const { data, error } = await db.rpc('participantes_opcoes', { p_atualizar: !!atualizar });
+    botao.disabled = false;
+    if (error) { $('acao-participantes-fonte').textContent = BD.mensagemErro(error); return; }
+    membros = data.membros || [];
+    $('acao-participantes-fonte').textContent = data.discord
+      ? `${membros.length} membros do Discord${data.atualizado_em ? ` (lista de ${BD.dataHoraBR(data.atualizado_em)})` : ''}. Não achou? Digite o nome e tecle Enter.`
+      : `Lista do Discord indisponível${data.erro ? ': ' + data.erro : ''} Por enquanto, só os ${membros.length} cadastrados no site; outros nomes, digite e tecle Enter.`;
+    filtrarOpcoes();
+  }
+  $('acao-participantes-atualizar').addEventListener('click', () => carregarMembros(true));
+
+  function desenharParticipantes() {
+    $('acao-participantes').innerHTML = participantes.map((x, i) => `<span class="participante-chip" title="${esc(x.id ? 'Membro do Discord' : 'Nome digitado')}">
+      ${x.id ? '' : '✍️ '}${esc(x.nome)}<button type="button" data-tirar="${i}" aria-label="Tirar ${esc(x.nome)}">✕</button></span>`).join('');
+    $('acao-participantes-qtd').hidden = !participantes.length;
+    $('acao-participantes-qtd').textContent = participantes.length;
+  }
+  $('acao-participantes').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tirar]');
+    if (!b) return;
+    participantes.splice(Number(b.dataset.tirar), 1);
+    desenharParticipantes();
+    filtrarOpcoes();
+  });
+
+  let visiveis = [];
+  function filtrarOpcoes() {
+    const busca = $('acao-participante-busca');
+    const ul = $('acao-participante-opcoes');
+    const q = semAcento(busca.value.trim());
+    const ja = new Set(participantes.map((x) => x.id || semAcento(x.nome)));
+    visiveis = q && document.activeElement === busca
+      ? membros.filter((m) => !ja.has(m.id) && (semAcento(m.nome).includes(q) || semAcento(m.usuario).includes(q))).slice(0, 30)
+      : [];
+    opcaoAtiva = visiveis.length ? 0 : -1;
+    ul.innerHTML = visiveis.map((m, i) => `<li role="option" data-opcao="${i}" aria-selected="${i === opcaoAtiva}">${esc(m.nome)}${m.usuario && semAcento(m.usuario) !== semAcento(m.nome) ? `<small>@${esc(m.usuario)}</small>` : ''}${m.cadastrado ? '<small>· cadastrado</small>' : ''}</li>`).join('')
+      + (q && document.activeElement === busca && !ja.has(q) ? `<li role="option" data-opcao="novo" aria-selected="${opcaoAtiva === -1}">✍️ Adicionar "${esc(busca.value.trim())}" (fora da lista)</li>` : '');
+    ul.hidden = !ul.children.length;
+    busca.setAttribute('aria-expanded', String(!ul.hidden));
+  }
+
+  function escolher(op) {
+    const busca = $('acao-participante-busca');
+    if (participantes.length >= 100) return BD.toast('No máximo 100 participantes.', 'erro');
+    if (op === 'novo') {
+      const nome = busca.value.replace(/\s+/g, ' ').trim().slice(0, 60);
+      if (nome && !participantes.some((x) => !x.id && semAcento(x.nome) === semAcento(nome))) participantes.push({ id: null, nome });
+    } else if (visiveis[op]) {
+      participantes.push({ id: visiveis[op].id, nome: visiveis[op].nome });
+    }
+    busca.value = '';
+    desenharParticipantes();
+    filtrarOpcoes();
+    busca.focus();
+  }
+
+  $('acao-participante-busca').addEventListener('input', filtrarOpcoes);
+  $('acao-participante-busca').addEventListener('focus', filtrarOpcoes);
+  $('acao-participante-busca').addEventListener('blur', () => setTimeout(filtrarOpcoes, 150));
+  $('acao-participante-busca').addEventListener('keydown', (e) => {
+    const itens = $('acao-participante-opcoes').querySelectorAll('li');
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!itens.length) return;
+      e.preventDefault();
+      const total = itens.length;
+      const atual = [...itens].findIndex((li) => li.getAttribute('aria-selected') === 'true');
+      const prox = (atual + (e.key === 'ArrowDown' ? 1 : -1) + total) % total;
+      itens.forEach((li, i) => li.setAttribute('aria-selected', String(i === prox)));
+      itens[prox].scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter') {
+      e.preventDefault(); // não envia o formulário
+      const sel = [...itens].find((li) => li.getAttribute('aria-selected') === 'true');
+      if (sel) escolher(sel.dataset.opcao === 'novo' ? 'novo' : Number(sel.dataset.opcao));
+    } else if (e.key === 'Backspace' && !e.target.value && participantes.length) {
+      participantes.pop();
+      desenharParticipantes();
+    } else if (e.key === 'Escape') {
+      e.target.value = '';
+      filtrarOpcoes();
+    }
+  });
+  $('acao-participante-opcoes').addEventListener('mousedown', (e) => {
+    const li = e.target.closest('[data-opcao]');
+    if (!li) return;
+    e.preventDefault(); // mantém o foco no campo
+    escolher(li.dataset.opcao === 'novo' ? 'novo' : Number(li.dataset.opcao));
   });
 
   // ---------------------------------------------------------------- cancelar

@@ -596,15 +596,25 @@ drop function if exists public._calculo_servico(numeric, numeric, numeric);
 -- Conta do serviço (lavagem): bruto − lavagem (% do bruto) = dinheiro molhado; − secagem (% do molhado) = dinheiro limpo.
 -- O cliente recebe bruto − taxa cobrada (% do bruto); a organização fica com o dinheiro limpo − o do cliente.
 -- Os valores finais (lavagem, secagem, cliente e organização) são arredondados para reais inteiros, sem centavos.
-create or replace function public._calculo_servico(p_bruto numeric, p_taxa_lavagem numeric, p_taxa_secagem numeric, p_taxa_cliente numeric)
+-- Membro (p_membro): paga só o custo (lavagem + secagem) e recebe todo o dinheiro limpo; a organização fica com zero.
+drop function if exists public._calculo_servico(numeric, numeric, numeric, numeric);
+create or replace function public._calculo_servico(p_bruto numeric, p_taxa_lavagem numeric, p_taxa_secagem numeric, p_taxa_cliente numeric,
+                                                   p_membro boolean default false)
 returns table (valor_maquina numeric, valor_secagem numeric, valor_organizacao numeric, valor_cliente numeric)
 language sql immutable
 as $$
   select l.v, s.v, round(p_bruto - l.v - s.v - c.v), c.v
   from (select round(p_bruto * coalesce(p_taxa_lavagem, 0) / 100) as v) l
   cross join lateral (select round((p_bruto - l.v) * coalesce(p_taxa_secagem, 0) / 100) as v) s
-  cross join lateral (select round(p_bruto - p_bruto * coalesce(p_taxa_cliente, 0) / 100) as v) c;
+  cross join lateral (select case when coalesce(p_membro, false) then p_bruto - l.v - s.v
+                                  else round(p_bruto - p_bruto * coalesce(p_taxa_cliente, 0) / 100) end as v) c;
 $$;
+
+-- Taxa cobrada do membro (para mostrar): o custo da lavagem + secagem sobre o bruto, em %.
+create or replace function public._taxa_custo(p_bruto numeric, p_maquina numeric, p_secagem numeric)
+returns numeric
+language sql immutable
+as $$ select case when coalesce(p_bruto, 0) > 0 then round((coalesce(p_maquina, 0) + coalesce(p_secagem, 0)) / p_bruto * 100, 2) else 0 end; $$;
 
 drop function if exists public._pct(numeric);
 
@@ -1156,6 +1166,7 @@ begin
     new.webhook_prints := null;
     new.webhook_lavagens := null;
     delete from public.discord_cargos where true;
+    delete from public.discord_membros where true;
     delete from public.discord_foruns where true;
     delete from public.discord_posts where true;
     delete from public.discord_estado where true;
@@ -1707,7 +1718,8 @@ begin
            p.craft as craft_un,
            case when p.servico then q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end as valor_bruto,
            case when p.servico then round(coalesce(v_taxa_lav, p.taxa_maquina), 2) end as taxa_maquina, p.taxa_secagem,
-           case when p.servico then (case when v_membro then p.taxa_membro when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) end as taxa_cliente,
+           case when p.servico then (case when v_membro then public._taxa_custo(q.quantidade * p.preco_sem_parceria, s.valor_maquina, s.valor_secagem)
+                                          when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) end as taxa_cliente,
            s.valor_maquina, s.valor_secagem, s.valor_cliente
     from (select i.produto_id, sum(i.quantidade)::int as quantidade
           from jsonb_to_recordset(p_itens) as i (produto_id uuid, quantidade bigint)
@@ -1715,7 +1727,7 @@ begin
     join public.produtos p on p.id = q.produto_id and p.ativo
     left join lateral public._calculo_servico(q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end),
                                               coalesce(v_taxa_lav, p.taxa_maquina), p.taxa_secagem,
-                                              case when v_membro then p.taxa_membro when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) s on p.servico
+                                              case when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end, v_membro) s on p.servico
     ) y
   ) x;
 
@@ -2267,13 +2279,14 @@ begin
          public._craft_total(p.craft, i.quantidade),
          case when p.servico then i.quantidade * (case when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end,
          case when p.servico then coalesce(i.taxa_maquina, p.taxa_maquina) end, p.taxa_secagem,
-         case when p.servico then (case when v.membro then p.taxa_membro when v.com_parceria and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) end,
+         case when p.servico then (case when v.membro then public._taxa_custo(i.quantidade * p.preco_sem_parceria, s.valor_maquina, s.valor_secagem)
+                                        when v.com_parceria and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) end,
          s.valor_maquina, s.valor_secagem, s.valor_cliente
   from public.venda_itens i
   join public.produtos p on p.id = i.produto_id
   left join lateral public._calculo_servico(i.quantidade * (case when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end),
                                             coalesce(i.taxa_maquina, p.taxa_maquina), p.taxa_secagem,
-                                            case when v.membro then p.taxa_membro when v.com_parceria and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) s on p.servico
+                                            case when v.com_parceria and p.permite_parceria then p.taxa_parceria else p.taxa_pista end, v.membro) s on p.servico
   cross join lateral (select case when p.servico then round(s.valor_organizacao / i.quantidade, 2)
                                   when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end as preco) x
   where i.venda_id = v.id
@@ -4543,7 +4556,7 @@ create index if not exists lavagens_status_idx on public.lavagens (status, posic
 -- Lavagens ainda sem venda com centavos (conta antiga): refaz com os valores inteiros (a mensagem do Discord é atualizada).
 do $$
 begin
-  if to_regprocedure('public._calculo_servico(numeric, numeric, numeric, numeric)') is not null
+  if to_regprocedure('public._calculo_servico(numeric, numeric, numeric, numeric, boolean)') is not null
      and exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'lavagens' and column_name = 'discord_ok') then
     update public.lavagens l set valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem,
       valor_organizacao = s.valor_organizacao, valor_cliente = s.valor_cliente, discord_ok = false
@@ -4616,6 +4629,11 @@ begin
 end $$;
 -- Lavagem para membro: o membro paga só a taxa de membro do serviço e a venda não tem comissão.
 alter table public.lavagens add column if not exists membro boolean not null default false;
+-- Lavagens de membro ainda sem venda: refaz a conta (membro paga só o custo; nada fica para a organização).
+update public.lavagens l set valor_organizacao = s.valor_organizacao, valor_cliente = s.valor_cliente,
+  taxa_cliente = public._taxa_custo(l.valor, s.valor_maquina, s.valor_secagem), discord_ok = false
+from public.lavagens x cross join lateral public._calculo_servico(x.valor, x.taxa_lavagem, x.taxa_secagem, x.taxa_cliente, true) s
+where x.id = l.id and l.membro and l.venda_id is null and l.status <> 'cancelada' and l.valor_organizacao <> 0;
 -- Pagamento antecipado: o valor do cliente sai do caixa da organização antes de a lavagem terminar; ao concluir,
 -- deposita-se no painel a parte da organização + a do cliente, de uma vez. A fila mostra PAGO.
 alter table public.lavagens add column if not exists pago_antecipado boolean not null default false;
@@ -4684,9 +4702,10 @@ begin
   v_plano := public._plano_maquinas('lavagem', l.valor, p_ids);
   if v_plano is null then return null; end if;
   v_taxa := coalesce((v_plano->>'taxa')::numeric, l.taxa_lavagem);
-  select * into s from public._calculo_servico(l.valor, v_taxa, l.taxa_secagem, l.taxa_cliente);
+  select * into s from public._calculo_servico(l.valor, v_taxa, l.taxa_secagem, l.taxa_cliente, l.membro);
   update public.lavagens set
     minutos = (v_plano->>'duracao')::numeric, lotes = (v_plano->>'lotes')::int,
+    taxa_cliente = case when l.membro then public._taxa_custo(l.valor, s.valor_maquina, s.valor_secagem) else taxa_cliente end,
     taxa_lavagem = round(v_taxa, 2), valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem,
     valor_organizacao = s.valor_organizacao, valor_cliente = s.valor_cliente
   where id = p_id;
@@ -4937,6 +4956,7 @@ revoke execute on function public._lavagens_discord_tentar() from public, anon, 
 -- Agenda (p_id nulo, permissão agendar_lavagem) ou edita (permissão gerenciar_lavagens) uma lavagem.
 -- p_venda_id: venda da calculadora que originou a lavagem (opcional). p_membro: lavagem para membro (sem parceria).
 drop function if exists public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid);
+drop function if exists public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid, boolean);
 create or replace function public.salvar_lavagem(
   p_id uuid,
   p_produto_id uuid,
@@ -4948,7 +4968,8 @@ create or replace function public.salvar_lavagem(
   p_parceria_id uuid default null,
   p_observacao text default null,
   p_venda_id uuid default null,
-  p_membro boolean default false
+  p_membro boolean default false,
+  p_pago_antecipado boolean default null   -- cliente pago antecipado (null = não muda)
 )
 returns jsonb
 language plpgsql volatile security definer
@@ -4998,7 +5019,7 @@ begin
     select * into v_venda from public.vendas where id = p_venda_id;
   end if;
 
-  v_taxa := case when v_membro then p.taxa_membro when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end;
+  v_taxa := case when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end;
   -- preço bruto por unidade (unidades = valor ÷ preço, como na venda): base do craft
   v_preco := case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end;
   -- Máquinas: estimativa com todas (ou, já lavando, com as que ela ocupa): tempo, lotes e percentual da lavagem.
@@ -5007,7 +5028,8 @@ begin
   v_taxa_lav := coalesce((v_plano->>'taxa')::numeric, p.taxa_maquina);
   v_minutos := coalesce((v_plano->>'duracao')::numeric, case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end);
   v_lotes := coalesce((v_plano->>'lotes')::int, 1);
-  select * into s from public._calculo_servico(v_valor, v_taxa_lav, p.taxa_secagem, v_taxa);
+  select * into s from public._calculo_servico(v_valor, v_taxa_lav, p.taxa_secagem, v_taxa, v_membro);
+  if v_membro then v_taxa := public._taxa_custo(v_valor, s.valor_maquina, s.valor_secagem); end if;
 
   if p_id is null then
     insert into public.lavagens (produto_id, produto_nome, nome, contato, id_cliente, valor, com_parceria, membro, parceria_id, parceria_nome,
@@ -5032,6 +5054,15 @@ begin
       alvejante = null, alvejante_nome = null,
       atualizado_por = public._nome_logado(), atualizado_em = now(), discord_ok = false
     where id = p_id
+    returning * into l;
+  end if;
+  -- Pagamento antecipado ao cliente (com dinheiro da organização), já no agendamento ou na edição; não depois da venda.
+  if p_pago_antecipado is not null and l.venda_id is null and l.pago_antecipado is distinct from p_pago_antecipado then
+    update public.lavagens set pago_antecipado = p_pago_antecipado,
+      pago_em = case when p_pago_antecipado then now() end,
+      pago_por = case when p_pago_antecipado then public._nome_logado() end,
+      discord_ok = false
+    where id = l.id
     returning * into l;
   end if;
   perform public._lavagens_discord_tentar();
@@ -5200,9 +5231,9 @@ $$;
 revoke execute on function public.registrar_venda_lavagem(uuid, uuid) from public, anon;
 grant execute on function public.registrar_venda_lavagem(uuid, uuid) to authenticated;
 
-revoke execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid, boolean) from public, anon;
+revoke execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid, boolean, boolean) from public, anon;
 revoke execute on function public.lavagem_acao(uuid, text, text) from public, anon;
-grant execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid, boolean) to authenticated;
+grant execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid, boolean, boolean) to authenticated;
 grant execute on function public.lavagem_acao(uuid, text, text) to authenticated;
 
 -- -----------------------------------------------------------------------------
@@ -5533,6 +5564,136 @@ grant execute on function public.registrar_venda_fabricacao(uuid, uuid) to authe
 -- Permissões: registrar_acao (vê e registra a aba Ações), registrar_p1 (vê e registra a aba P1; ex.: perfil ligado ao
 -- cargo P1 do Discord) e gerenciar_registros (cancela, com motivo, nas abas que a pessoa vê).
 
+-- Participantes de cada ação: [{id (Discord, opcional), nome}].
+alter table public.acoes add column if not exists participantes jsonb not null default '[]'::jsonb;
+
+-- Membros do servidor do Discord (para escolher os participantes das ações). O bot lê a lista do servidor
+-- (precisa do "Server Members Intent" ligado no Discord Developer Portal → Bot); sem ele, a lista usa os cadastrados.
+create table if not exists public.discord_membros (
+  discord_id text primary key,
+  nome text not null,                 -- apelido no servidor, ou nome global, ou usuário
+  usuario text,                       -- nome de usuário (@)
+  avatar text,
+  cargos text[] not null default '{}',
+  atualizado_em timestamptz not null default now()
+);
+alter table public.discord_membros enable row level security;
+revoke all on public.discord_membros from anon, authenticated;
+
+-- Lê todos os membros do servidor (páginas de 1.000) e substitui a lista. Devolve a quantidade; erros vão para
+-- discord_estado ('erro_membros') e a função devolve null.
+set check_function_bodies = off;
+create or replace function public._discord_membros_sincronizar()
+returns int
+language plpgsql volatile security definer
+set search_path = public, extensions
+as $$
+declare
+  v_srv text := (select discord_servidor_id from public.configuracoes where id = 1);
+  v_depois text := '0';
+  v_total int := 0;
+  v_ids text[] := '{}';
+  s int;
+  b jsonb;
+  m jsonb;
+begin
+  if v_srv is null or public._token_bot() is null or not exists (select 1 from pg_extension where extname = 'http') then
+    return null;
+  end if;
+  loop
+    select a.status, a.corpo into s, b from public._discord_api('GET', '/guilds/' || v_srv || '/members?limit=1000&after=' || v_depois) a;
+    if s <> 200 then
+      insert into public.discord_estado (chave, valor, em)
+      values ('erro_membros', case when s = 403 then 'Ligue o "Server Members Intent" do bot (Discord Developer Portal → Bot → Privileged Gateway Intents).'
+                                   else public._discord_msg_erro(s, b) end, now())
+      on conflict (chave) do update set valor = excluded.valor, em = excluded.em;
+      return null;
+    end if;
+    for m in select * from jsonb_array_elements(b) loop
+      v_depois := m->'user'->>'id';
+      continue when coalesce((m->'user'->>'bot')::boolean, false);
+      v_ids := v_ids || v_depois;
+      insert into public.discord_membros (discord_id, nome, usuario, avatar, cargos, atualizado_em)
+      values (v_depois,
+              left(coalesce(nullif(m->>'nick', ''), nullif(m->'user'->>'global_name', ''), m->'user'->>'username'), 80),
+              m->'user'->>'username',
+              m->'user'->>'avatar',
+              coalesce((select array_agg(x) from jsonb_array_elements_text(m->'roles') x), '{}'),
+              now())
+      on conflict (discord_id) do update set nome = excluded.nome, usuario = excluded.usuario, avatar = excluded.avatar,
+        cargos = excluded.cargos, atualizado_em = excluded.atualizado_em;
+      v_total := v_total + 1;
+    end loop;
+    exit when jsonb_array_length(b) < 1000;
+  end loop;
+  delete from public.discord_membros where not (discord_id = any (v_ids));
+  delete from public.discord_estado where chave = 'erro_membros';
+  insert into public.discord_estado (chave, valor, em) values ('membros_em', now()::text, now())
+  on conflict (chave) do update set valor = excluded.valor, em = excluded.em;
+  return v_total;
+exception when others then
+  insert into public.discord_estado (chave, valor, em) values ('erro_membros', left(sqlerrm, 300), now())
+  on conflict (chave) do update set valor = excluded.valor, em = excluded.em;
+  return null;
+end;
+$$;
+reset check_function_bodies;
+
+-- Opções de participantes para a página: membros do Discord (lista do bot) + cadastrados no site, sem repetir.
+-- p_atualizar: relê a lista do servidor (no máximo a cada 2 minutos).
+create or replace function public.participantes_opcoes(p_atualizar boolean default false)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  v_em timestamptz := (select em from public.discord_estado where chave = 'membros_em');
+begin
+  if not public.tem_permissao('registrar_acao') then raise exception 'Seu perfil não registra ações.'; end if;
+  if p_atualizar and (v_em is null or v_em < now() - interval '2 minutes') then
+    perform public._discord_membros_sincronizar();
+    v_em := (select em from public.discord_estado where chave = 'membros_em');
+  end if;
+  return jsonb_build_object(
+    'membros', coalesce((
+      select jsonb_agg(jsonb_build_object('id', x.id, 'nome', x.nome, 'usuario', x.usuario, 'cadastrado', x.cadastrado) order by lower(x.nome))
+      from (
+        select coalesce(d.discord_id, v.discord_id) id,
+               coalesce(d.nome, v.nome_discord, v.nome) nome,
+               d.usuario,
+               v.id is not null cadastrado
+        from public.discord_membros d
+        full join (select * from public.vendedores where ativo) v on v.discord_id = d.discord_id
+      ) x), '[]'::jsonb),
+    'discord', exists (select 1 from public.discord_membros),
+    'atualizado_em', v_em,
+    'erro', (select valor from public.discord_estado where chave = 'erro_membros'));
+end;
+$$;
+revoke execute on function public._discord_membros_sincronizar() from public, anon, authenticated;
+revoke execute on function public.participantes_opcoes(boolean) from public, anon;
+grant execute on function public.participantes_opcoes(boolean) to authenticated;
+
+-- Participantes informados: [{id, nome}] → lista limpa (nome de 1 a 60, id do Discord opcional), sem repetir, até 100.
+create or replace function public._participantes_limpos(p jsonb)
+returns jsonb
+language sql immutable
+as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', id, 'nome', nome) order by ordem), '[]'::jsonb)
+  from (
+    select distinct on (coalesce(id, lower(nome))) id, nome, ordem
+    from (
+      select case when e->>'id' ~ '^\d{17,20}$' then e->>'id' end id,
+             left(regexp_replace(btrim(coalesce(e->>'nome', '')), '\s+', ' ', 'g'), 60) nome,
+             o ordem
+      from jsonb_array_elements(case when jsonb_typeof(p) = 'array' then p else '[]'::jsonb end) with ordinality t(e, o)
+    ) y
+    where length(nome) >= 1
+    order by coalesce(id, lower(nome)), ordem
+  ) z
+  where ordem <= 1000;
+$$;
+
 -- Aviso no canal do Discord (webhook da aba DEV; vazio = não posta). Falha no Discord nunca desfaz o registro.
 create or replace function public._notificar_registro(p_tipo text, p_id uuid)
 returns void
@@ -5562,6 +5723,10 @@ begin
       jsonb_build_object('name', '💰 Dinheiro ganho', 'value', '**' || public._formatar_valor(a.valor) || '**', 'inline', true),
       jsonb_build_object('name', '🎁 Bônus (' || v_pct || ')', 'value', public._formatar_valor(a.bonus), 'inline', true),
       jsonb_build_object('name', '👤 Registrado por', 'value', coalesce('<@' || nullif(v_discord, '') || '>' || E'\n', '') || a.vendedor_nome, 'inline', true));
+    if jsonb_array_length(a.participantes) > 0 then
+      v_campos := v_campos || jsonb_build_object('name', '👥 Participantes (' || jsonb_array_length(a.participantes) || ')',
+        'value', left((select string_agg(coalesce('<@' || (e->>'id') || '>', e->>'nome'), ', ') from jsonb_array_elements(a.participantes) e), 1024));
+    end if;
     if a.observacao is not null then
       v_campos := v_campos || jsonb_build_object('name', '📝 Observação', 'value', left(a.observacao, 1024));
     end if;
@@ -5602,7 +5767,9 @@ end;
 $$;
 
 -- Registra uma ação feita (nome, vitória ou derrota, dinheiro ganho) em nome de quem registra.
-create or replace function public.registrar_acao(p_nome text, p_vitoria boolean, p_valor numeric, p_observacao text default null)
+drop function if exists public.registrar_acao(text, boolean, numeric, text);
+create or replace function public.registrar_acao(p_nome text, p_vitoria boolean, p_valor numeric, p_observacao text default null,
+                                                 p_participantes jsonb default '[]'::jsonb)
 returns jsonb
 language plpgsql volatile security definer
 set search_path = public
@@ -5612,6 +5779,7 @@ declare
   v_nome text := left(regexp_replace(btrim(coalesce(p_nome, '')), '\s+', ' ', 'g'), 60);
   v_valor numeric := round(coalesce(p_valor, 0), 2);
   v_pct numeric := coalesce((select percentual_bonus_acao from public.configuracoes where id = 1), 0);
+  v_part jsonb := public._participantes_limpos(p_participantes);
   a public.acoes;
 begin
   v_vendedor := public._exigir_vendedor();
@@ -5619,9 +5787,10 @@ begin
   if length(v_nome) < 2 then raise exception 'Informe o nome da ação.'; end if;
   if p_vitoria is null then raise exception 'Informe se a ação foi vitória ou derrota.'; end if;
   if v_valor < 0 or v_valor > 99999999999999 then raise exception 'Dinheiro ganho inválido.'; end if;
-  insert into public.acoes (nome, vitoria, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome)
+  if jsonb_array_length(v_part) > 100 then raise exception 'Informe no máximo 100 participantes.'; end if;
+  insert into public.acoes (nome, vitoria, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, participantes)
   values (v_nome, p_vitoria, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct, 2),
-          v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
+          v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome), v_part)
   returning * into a;
   perform public._notificar_registro('acao', a.id);
   return jsonb_build_object('id', a.id, 'numero', a.numero, 'bonus', a.bonus, 'percentual', a.percentual);
@@ -5716,11 +5885,11 @@ as $$
 $$;
 
 revoke execute on function public._notificar_registro(text, uuid) from public, anon, authenticated;
-revoke execute on function public.registrar_acao(text, boolean, numeric, text) from public, anon;
+revoke execute on function public.registrar_acao(text, boolean, numeric, text, jsonb) from public, anon;
 revoke execute on function public.registrar_meta_p1(text, text, numeric, text) from public, anon;
 revoke execute on function public.cancelar_registro(text, uuid, text) from public, anon;
 revoke execute on function public.registros_config() from public, anon;
-grant execute on function public.registrar_acao(text, boolean, numeric, text) to authenticated;
+grant execute on function public.registrar_acao(text, boolean, numeric, text, jsonb) to authenticated;
 grant execute on function public.registrar_meta_p1(text, text, numeric, text) to authenticated;
 grant execute on function public.cancelar_registro(text, uuid, text) to authenticated;
 grant execute on function public.registros_config() to authenticated;
@@ -5734,6 +5903,8 @@ select cron.unschedule(jobid) from cron.job where jobname = 'bluedragons-relator
 select cron.schedule('bluedragons-relatorio-semanal', '* * * * *', 'select public._relatorio_automatico()');
 
 -- Nomes do Discord: aplica as respostas anteriores e pede os nomes de novo a cada 10 minutos.
+select cron.unschedule(jobid) from cron.job where jobname = 'bluedragons-membros-discord';
+select cron.schedule('bluedragons-membros-discord', '*/30 * * * *', 'select public._discord_membros_sincronizar()');
 select cron.unschedule(jobid) from cron.job where jobname = 'bluedragons-nomes-discord';
 select cron.schedule('bluedragons-nomes-discord', '*/10 * * * *', 'select public._discord_aplicar_nomes(); select public._discord_buscar_nomes(null);');
 

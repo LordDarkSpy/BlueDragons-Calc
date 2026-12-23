@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Ações e P1 — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=45">
+<link rel="stylesheet" href="css/style.css?v=46">
 </head>
 <body>
 
@@ -59,8 +59,18 @@
           <label><input type="radio" name="acao-resultado" value="vitoria"><span>🏆 Vitória</span></label>
           <label><input type="radio" name="acao-resultado" value="derrota"><span>💀 Derrota</span></label>
         </div>
+        <div class="participantes">
+          <label class="rotulo" for="acao-participante-busca">👥 Participantes <span id="acao-participantes-qtd" class="etiqueta" hidden></span></label>
+          <div id="acao-participantes" class="participantes-escolhidos"></div>
+          <div class="participantes-busca">
+            <input id="acao-participante-busca" type="search" maxlength="60" autocomplete="off" placeholder="Digite para buscar um membro do Discord…"
+              role="combobox" aria-expanded="false" aria-controls="acao-participante-opcoes">
+            <ul id="acao-participante-opcoes" class="participantes-opcoes" role="listbox" hidden></ul>
+          </div>
+          <p class="dica"><span id="acao-participantes-fonte"></span> <button id="acao-participantes-atualizar" type="button" class="botao botao-pequeno">🔄 Atualizar lista</button></p>
+        </div>
         <label class="rotulo" for="acao-observacao">Observação <span class="opcional">(opcional)</span></label>
-        <textarea id="acao-observacao" maxlength="300" rows="2" placeholder="Participantes, detalhes…"></textarea>
+        <textarea id="acao-observacao" maxlength="300" rows="2" placeholder="Detalhes da ação…"></textarea>
         <p id="acao-erro" class="status erro" hidden></p>
         <button id="acao-salvar" type="submit" class="botao-primario botao-bloco">✅ Registrar ação</button>
       </form>
@@ -126,6 +136,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/acoes.js?v=1"></script>
+<script src="js/acoes.js?v=2"></script>
 </body>
 </html>

@@ -334,7 +334,7 @@
       ${linha('🫧 Valor lavado', formatarValor(c.bruto))}
       ${linha('💸 Custo', formatarValor(c.lavagem + c.secagem), 'conta-custo')}
       ${curto ? '' : linha('💵 Cliente', formatarValor(c.cliente), 'conta-cliente')}
-      ${curto ? '' : linha('🏦 Painel', formatarValor(c.organizacao), 'conta-painel')}
+      ${curto ? '' : linha('🏦 Painel', c.organizacao > 0 ? formatarValor(c.organizacao) : 'nada (membro)', 'conta-painel')}
       ${BD.craftTotal(produto.craft, quantidades[produto.id] || 0).map((m) => linha(`🧰 ${BD.esc(m.material)}`, `${m.quantidade.toLocaleString('pt-BR')} und.`, 'conta-tempo')).join('')}
       ${c.minutos != null ? linha('⏱ Tempo estimado', BD.tempoComMaquinas(c.minutos, c.bruto, c.plano), 'conta-tempo') : ''}
     </ul>`;

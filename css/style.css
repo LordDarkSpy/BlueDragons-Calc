@@ -1281,3 +1281,19 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 .registro-cartao.cancelado { opacity: 0.6; }
 .registro-cartao header { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: space-between; }
 .registro-cartao p { margin: 6px 0 0; white-space: pre-wrap; }
+
+/* Participantes das ações */
+.participantes-escolhidos { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.participante-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 4px 3px 10px; border: 1px solid var(--borda); border-radius: 999px; font-size: 0.9em;
+}
+.participante-chip button { background: none; border: 0; color: inherit; cursor: pointer; padding: 0 6px; font-size: 1em; }
+.participantes-busca { position: relative; }
+.participantes-opcoes {
+  position: absolute; z-index: 20; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 4px 0; list-style: none;
+  max-height: 260px; overflow-y: auto; background: var(--cartao-item); box-shadow: var(--sombra); border: 1px solid var(--borda); border-radius: 8px;
+}
+.participantes-opcoes li { padding: 6px 12px; cursor: pointer; }
+.participantes-opcoes li[aria-selected="true"], .participantes-opcoes li:hover { background: rgba(30, 136, 255, 0.15); }
+.participantes-opcoes li small { opacity: 0.7; margin-left: 6px; }

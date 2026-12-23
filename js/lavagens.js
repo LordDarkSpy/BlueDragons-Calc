@@ -152,8 +152,8 @@
             ? `<li><span>🧰 Materiais</span><strong>${l.materiais.map((m) => `${Number(m.quantidade).toLocaleString('pt-BR')} ${esc(m.material)}`).join(' · ')}</strong></li>`
             : Number(l.alvejante) > 0 ? `<li><span>🧴 ${esc(l.alvejante_nome || 'Alvejante')}</span><strong>${Number(l.alvejante).toLocaleString('pt-BR')} und.</strong></li>` : ''}
           <li><span>💸 Custo</span><span>− ${formatarValor(Number(l.valor_lavagem) + Number(l.valor_secagem || 0))}</span></li>
-          <li class="lavagem-painel"><span>🏦 Depositar no painel (${pago ? 'organização + cliente, de uma vez' : 'organização'})</span><strong>${formatarValor(deposito)}</strong>
-            <button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(deposito))}">📋</button></li>
+          ${deposito > 0 ? `<li class="lavagem-painel"><span>🏦 Depositar no painel (${pago ? 'organização + cliente, de uma vez' : 'organização'})</span><strong>${formatarValor(deposito)}</strong>
+            <button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(deposito))}">📋</button></li>` : '<li class="lavagem-painel"><span>🏦 Painel</span><span>nada a depositar (membro)</span></li>'}
           <li class="lavagem-devolver"><span>💵 ${pago ? 'Cliente (taxa ' + pct(l.taxa_cliente) + ')' : `Devolver ao cliente (taxa ${pct(l.taxa_cliente)})`}</span>
             <strong>${pago ? `✅ PAGO · ${formatarValor(l.valor_cliente)}` : formatarValor(l.valor_cliente)}</strong>
             ${pago ? '' : `<button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(Number(l.valor_cliente)))}">📋</button>`}</li>
@@ -373,6 +373,8 @@
     $('venda-lavagem-devolver-rotulo').textContent = pago ? '💵 Cliente (pago antecipado)' : '💵 Devolver ao cliente';
     $('venda-lavagem-devolver').textContent = pago ? `✅ PAGO · ${formatarValor(vendaValores.cliente)}` : formatarValor(vendaValores.cliente);
     $('venda-lavagem-devolver-copiar').hidden = pago;
+    // Membro sem pagamento antecipado: nada a depositar no painel.
+    $('venda-lavagem-org').closest('.resumo-copiar').hidden = vendaValores.organizacao <= 0;
     modalVenda.querySelectorAll('[data-copiar-venda]').forEach((b) => { b.textContent = '📋 Copiar'; });
   }
 
