@@ -5580,8 +5580,32 @@ create table if not exists public.discord_membros (
 alter table public.discord_membros enable row level security;
 revoke all on public.discord_membros from anon, authenticated;
 
--- Lê todos os membros do servidor (páginas de 1.000) e substitui a lista. Devolve a quantidade; erros vão para
--- discord_estado ('erro_membros') e a função devolve null.
+-- Guarda (ou atualiza) um membro do servidor vindo da API do Discord; bots ficam de fora. Devolve o ID (null = bot).
+create or replace function public._discord_membro_salvar(m jsonb)
+returns text
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  v_id text := m->'user'->>'id';
+begin
+  if v_id is null or coalesce((m->'user'->>'bot')::boolean, false) then return null; end if;
+  insert into public.discord_membros (discord_id, nome, usuario, avatar, cargos, atualizado_em)
+  values (v_id,
+          left(coalesce(nullif(m->>'nick', ''), nullif(m->'user'->>'global_name', ''), m->'user'->>'username'), 80),
+          m->'user'->>'username',
+          m->'user'->>'avatar',
+          coalesce((select array_agg(x) from jsonb_array_elements_text(m->'roles') x), '{}'),
+          now())
+  on conflict (discord_id) do update set nome = excluded.nome, usuario = excluded.usuario, avatar = excluded.avatar,
+    cargos = excluded.cargos, atualizado_em = excluded.atualizado_em;
+  return v_id;
+end;
+$$;
+
+-- Lê os membros do servidor e substitui a lista. Com o "Server Members Intent" ligado, lista todos (páginas de 1.000);
+-- sem ele, usa a busca do Discord (não precisa do intent), uma por letra e número inicial do apelido / usuário.
+-- Devolve a quantidade; erros vão para discord_estado ('erro_membros') e a função devolve null.
 set check_function_bodies = off;
 create or replace function public._discord_membros_sincronizar()
 returns int
@@ -5591,8 +5615,9 @@ as $$
 declare
   v_srv text := (select discord_servidor_id from public.configuracoes where id = 1);
   v_depois text := '0';
-  v_total int := 0;
   v_ids text[] := '{}';
+  v_id text;
+  v_letra text;
   s int;
   b jsonb;
   m jsonb;
@@ -5602,45 +5627,88 @@ begin
   end if;
   loop
     select a.status, a.corpo into s, b from public._discord_api('GET', '/guilds/' || v_srv || '/members?limit=1000&after=' || v_depois) a;
-    if s <> 200 then
-      insert into public.discord_estado (chave, valor, em)
-      values ('erro_membros', case when s = 403 then 'Ligue o "Server Members Intent" do bot (Discord Developer Portal → Bot → Privileged Gateway Intents).'
-                                   else public._discord_msg_erro(s, b) end, now())
-      on conflict (chave) do update set valor = excluded.valor, em = excluded.em;
-      return null;
-    end if;
+    exit when s <> 200;
     for m in select * from jsonb_array_elements(b) loop
       v_depois := m->'user'->>'id';
-      continue when coalesce((m->'user'->>'bot')::boolean, false);
-      v_ids := v_ids || v_depois;
-      insert into public.discord_membros (discord_id, nome, usuario, avatar, cargos, atualizado_em)
-      values (v_depois,
-              left(coalesce(nullif(m->>'nick', ''), nullif(m->'user'->>'global_name', ''), m->'user'->>'username'), 80),
-              m->'user'->>'username',
-              m->'user'->>'avatar',
-              coalesce((select array_agg(x) from jsonb_array_elements_text(m->'roles') x), '{}'),
-              now())
-      on conflict (discord_id) do update set nome = excluded.nome, usuario = excluded.usuario, avatar = excluded.avatar,
-        cargos = excluded.cargos, atualizado_em = excluded.atualizado_em;
-      v_total := v_total + 1;
+      v_id := public._discord_membro_salvar(m);
+      if v_id is not null then v_ids := v_ids || v_id; end if;
     end loop;
     exit when jsonb_array_length(b) < 1000;
   end loop;
+
+  if s = 403 then
+    -- Sem o intent: busca por cada letra / número inicial.
+    v_ids := '{}';
+    foreach v_letra in array string_to_array('a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 _ .', ' ') loop
+      select a.status, a.corpo into s, b from public._discord_api('GET', '/guilds/' || v_srv || '/members/search?limit=1000&query=' || v_letra) a;
+      exit when s <> 200;
+      for m in select * from jsonb_array_elements(b) loop
+        v_id := public._discord_membro_salvar(m);
+        if v_id is not null and not (v_id = any (v_ids)) then v_ids := v_ids || v_id; end if;
+      end loop;
+    end loop;
+  end if;
+
+  if s <> 200 then
+    insert into public.discord_estado (chave, valor, em) values ('erro_membros', public._discord_msg_erro(s, b), now())
+    on conflict (chave) do update set valor = excluded.valor, em = excluded.em;
+    return null;
+  end if;
   delete from public.discord_membros where not (discord_id = any (v_ids));
   delete from public.discord_estado where chave = 'erro_membros';
   insert into public.discord_estado (chave, valor, em) values ('membros_em', now()::text, now())
   on conflict (chave) do update set valor = excluded.valor, em = excluded.em;
-  return v_total;
+  return cardinality(v_ids);
 exception when others then
   insert into public.discord_estado (chave, valor, em) values ('erro_membros', left(sqlerrm, 300), now())
   on conflict (chave) do update set valor = excluded.valor, em = excluded.em;
   return null;
 end;
 $$;
+
+-- Busca ao digitar (página ⚔️ Ações e P1): pelo começo do apelido no servidor ou do usuário, direto no Discord.
+-- Guarda os encontrados na lista. Devolve [{id, nome, usuario, cadastrado}].
+create or replace function public.buscar_membros_discord(p_texto text)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public, extensions
+as $$
+declare
+  v_srv text := (select discord_servidor_id from public.configuracoes where id = 1);
+  v_q text := left(btrim(coalesce(p_texto, '')), 32);
+  v_ids text[] := '{}';
+  v_id text;
+  s int;
+  b jsonb;
+  m jsonb;
+begin
+  if not public.tem_permissao('registrar_acao') then raise exception 'Seu perfil não registra ações.'; end if;
+  if v_q = '' or v_srv is null or public._token_bot() is null or not exists (select 1 from pg_extension where extname = 'http') then
+    return '[]'::jsonb;
+  end if;
+  select a.status, a.corpo into s, b
+  from public._discord_api('GET', '/guilds/' || v_srv || '/members/search?limit=25&query=' || extensions.urlencode(v_q)) a;
+  if s <> 200 then return '[]'::jsonb; end if;
+  for m in select * from jsonb_array_elements(b) loop
+    v_id := public._discord_membro_salvar(m);
+    if v_id is not null then v_ids := v_ids || v_id; end if;
+  end loop;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('id', d.discord_id, 'nome', d.nome, 'usuario', d.usuario,
+                                        'cadastrado', exists (select 1 from public.vendedores v where v.discord_id = d.discord_id and v.ativo))
+                     order by lower(d.nome))
+    from public.discord_membros d where d.discord_id = any (v_ids)), '[]'::jsonb);
+exception when others then
+  return '[]'::jsonb;
+end;
+$$;
 reset check_function_bodies;
+revoke execute on function public._discord_membro_salvar(jsonb) from public, anon, authenticated;
+revoke execute on function public.buscar_membros_discord(text) from public, anon;
+grant execute on function public.buscar_membros_discord(text) to authenticated;
 
 -- Opções de participantes para a página: membros do Discord (lista do bot) + cadastrados no site, sem repetir.
--- p_atualizar: relê a lista do servidor (no máximo a cada 2 minutos).
+-- A lista é relida do servidor pelo agendamento (a cada 30 min); p_atualizar fica por compatibilidade.
 create or replace function public.participantes_opcoes(p_atualizar boolean default false)
 returns jsonb
 language plpgsql volatile security definer
@@ -5650,10 +5718,6 @@ declare
   v_em timestamptz := (select em from public.discord_estado where chave = 'membros_em');
 begin
   if not public.tem_permissao('registrar_acao') then raise exception 'Seu perfil não registra ações.'; end if;
-  if p_atualizar and (v_em is null or v_em < now() - interval '2 minutes') then
-    perform public._discord_membros_sincronizar();
-    v_em := (select em from public.discord_estado where chave = 'membros_em');
-  end if;
   return jsonb_build_object(
     'membros', coalesce((
       select jsonb_agg(jsonb_build_object('id', x.id, 'nome', x.nome, 'usuario', x.usuario, 'cadastrado', x.cadastrado) order by lower(x.nome))

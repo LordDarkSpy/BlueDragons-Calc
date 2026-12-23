@@ -87,7 +87,7 @@
     if (data) cfg = data;
     $('acao-regra').textContent = `Registre cada ação feita. Bônus de ${pctTexto(cfg.percentual_acao)} sobre o dinheiro ganho, para quem registra, no pagamento da semana.`;
     $('p1-regra').textContent = `Registre cada entrada da meta de P1. Bônus de ${pctTexto(cfg.percentual_p1)} sobre o dinheiro sujo, para quem registra, no pagamento da semana.`;
-    if (abas.includes('acao')) carregarMembros(true);
+    if (abas.includes('acao')) carregarMembros(false);
     const pedida = location.hash.replace('#', '');
     mostrarAba(abas.includes(pedida) ? pedida : abas[0]);
     BD.novidades(perfil);
@@ -222,11 +222,11 @@
     if (error) { $('acao-participantes-fonte').textContent = BD.mensagemErro(error); return; }
     membros = data.membros || [];
     $('acao-participantes-fonte').textContent = data.discord
-      ? `${membros.length} membros do Discord${data.atualizado_em ? ` (lista de ${BD.dataHoraBR(data.atualizado_em)})` : ''}. Não achou? Digite o nome e tecle Enter.`
-      : `Lista do Discord indisponível${data.erro ? ': ' + data.erro : ''} Por enquanto, só os ${membros.length} cadastrados no site; outros nomes, digite e tecle Enter.`;
+      ? `${membros.length} membros do Discord, pelo apelido no servidor${data.atualizado_em ? ` (lista de ${BD.dataHoraBR(data.atualizado_em)})` : ''}. Não achou? Digite o nome e tecle Enter.`
+      : `Lista do Discord indisponível${data.erro ? ': ' + data.erro : ''}. Digite para buscar no Discord, ou o nome e tecle Enter.`;
     filtrarOpcoes();
   }
-  $('acao-participantes-atualizar').addEventListener('click', () => carregarMembros(true));
+  $('acao-participantes-atualizar').addEventListener('click', () => carregarMembros(false));
 
   function desenharParticipantes() {
     $('acao-participantes').innerHTML = participantes.map((x, i) => `<span class="participante-chip" title="${esc(x.id ? 'Membro do Discord' : 'Nome digitado')}">
@@ -273,7 +273,24 @@
     busca.focus();
   }
 
-  $('acao-participante-busca').addEventListener('input', filtrarOpcoes);
+  // Ao digitar, busca também direto no Discord (pelo começo do apelido / usuário) e junta à lista.
+  let buscaTimer = null;
+  let buscaSeq = 0;
+  $('acao-participante-busca').addEventListener('input', () => {
+    filtrarOpcoes();
+    clearTimeout(buscaTimer);
+    const q = $('acao-participante-busca').value.trim();
+    if (q.length < 2) return;
+    buscaTimer = setTimeout(async () => {
+      const seq = ++buscaSeq;
+      const { data } = await db.rpc('buscar_membros_discord', { p_texto: q });
+      if (seq !== buscaSeq || !Array.isArray(data) || !data.length) return;
+      const porId = new Map(membros.map((m) => [m.id, m]));
+      data.forEach((m) => porId.set(m.id, { ...porId.get(m.id), ...m }));
+      membros = [...porId.values()].sort((a, b) => semAcento(a.nome).localeCompare(semAcento(b.nome)));
+      filtrarOpcoes();
+    }, 350);
+  });
   $('acao-participante-busca').addEventListener('focus', filtrarOpcoes);
   $('acao-participante-busca').addEventListener('blur', () => setTimeout(filtrarOpcoes, 150));
   $('acao-participante-busca').addEventListener('keydown', (e) => {
