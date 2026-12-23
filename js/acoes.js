@@ -86,8 +86,10 @@
     $('registros-app').hidden = false;
     const { data } = await db.rpc('registros_config');
     if (data) cfg = data;
-    $('acao-regra').textContent = `Registre cada ação feita. Quem registra é o responsável pela ação. Bônus de ${pctTexto(cfg.percentual_acao)} sobre o dinheiro ganho, dividido igualmente entre o responsável e os participantes, no pagamento da semana.`;
-    $('p1-regra').textContent = `Registre cada entrada da meta de P1, com o P1 que a fez. Bônus de ${pctTexto(cfg.percentual_p1)} sobre o dinheiro sujo, para o P1 informado, no pagamento da semana.`;
+    $('acao-regra').textContent = `Registre cada ação feita. O responsável é quem registra, a não ser que você indique outro. Bônus de ${pctTexto(cfg.percentual_acao)} sobre o dinheiro ganho, dividido igualmente entre o responsável e os participantes, no pagamento da semana.`
+      + (Number(cfg.meta_acao) > 0 ? ` Meta semanal de ${formatarValor(cfg.meta_acao)} por pessoa: cada um só recebe a sua parte se a soma das ações de que participou na semana atingir a meta.` : '');
+    $('p1-regra').textContent = `Registre cada entrada da meta de P1, com o P1 que a fez. Bônus de ${pctTexto(cfg.percentual_p1)} sobre o dinheiro sujo, para o P1 informado, no pagamento da semana.`
+      + (Number(cfg.meta_p1) > 0 ? ` Meta semanal de ${formatarValor(cfg.meta_p1)}: o P1 só recebe se a soma das entradas dele na semana atingir a meta.` : '');
     carregarMembros();
     desenharParticipantes();
     const pedida = location.hash.replace('#', '');
@@ -133,9 +135,10 @@
     const linhas = tipo === 'acao'
       ? `<strong>${esc(r.nome)}</strong> ${r.vitoria ? '<span class="etiqueta ativo">🏆 Vitória</span>' : '<span class="etiqueta inativo">💀 Derrota</span>'}`
       : `<strong>Entrada de P1</strong>${r.p1_nome ? ` — 🎯 ${esc(r.p1_nome)}` : ''}`;
-    // O responsável (quem registrou) entra na divisão; nos registros novos ele já é o primeiro da lista.
+    // O responsável (o indicado, ou quem registrou) entra na divisão; nos registros novos ele já é o primeiro da lista.
+    const resp = r.responsavel_nome || r.vendedor_nome;
     const part = (r.participantes || []).slice();
-    if (tipo === 'acao' && !part.some((x) => semAcento(x.nome) === semAcento(r.vendedor_nome))) part.unshift({ nome: r.vendedor_nome });
+    if (tipo === 'acao' && !part.some((x) => semAcento(x.nome) === semAcento(resp))) part.unshift({ nome: resp });
     const parte = part.length ? Math.round(Number(r.bonus) / part.length) : Number(r.bonus);
     const corpo = tipo === 'p1'
       ? `${r.itens_pegos ? `<p>📥 <strong>Pegos:</strong> ${esc(r.itens_pegos)}</p>` : ''}${r.itens_perdidos ? `<p>📤 <strong>Perdidos:</strong> ${esc(r.itens_perdidos)}</p>` : ''}`
@@ -149,7 +152,7 @@
       <p>💰 ${tipo === 'acao' ? 'Ganho' : 'Dinheiro sujo'}: <strong>${formatarValor(r.valor)}</strong> · 🎁 bônus ${formatarValor(r.bonus)} (${pctTexto(r.percentual)})${tipo === 'acao' && part.length > 1 ? ` ÷ ${part.length} = <strong>${formatarValor(parte)}</strong> cada` : ''}</p>
       ${r.observacao ? `<p class="dica">📝 ${esc(r.observacao)}</p>` : ''}
       ${tipo === 'p1' ? `<p class="dica">🎁 Bônus para ${esc(r.p1_nome || r.vendedor_nome)}</p>` : ''}
-      <p class="dica">${tipo === 'acao' ? '👑 Responsável' : '👤 Registrado por'} ${esc(r.vendedor_nome)} · ${esc(BD.dataHoraBR(r.criado_em))}${r.cancelada ? ` · ✖ cancelado${r.cancelada_por ? ' por ' + esc(r.cancelada_por) : ''}${r.cancelada_motivo ? ': ' + esc(r.cancelada_motivo) : ''}` : ''}</p>
+      <p class="dica">${tipo === 'acao' ? `👑 Responsável ${esc(resp)}${r.responsavel_nome ? ` · 👤 registrado por ${esc(r.vendedor_nome)}` : ''}` : `👤 Registrado por ${esc(r.vendedor_nome)}`} · ${esc(BD.dataHoraBR(r.criado_em))}${r.cancelada ? ` · ✖ cancelado${r.cancelada_por ? ' por ' + esc(r.cancelada_por) : ''}${r.cancelada_motivo ? ': ' + esc(r.cancelada_motivo) : ''}` : ''}</p>
     </article>`;
   }
 
@@ -186,12 +189,14 @@
     const { data, error } = await db.rpc('registrar_acao', {
       p_nome: nome, p_vitoria: resultado.value === 'vitoria', p_valor: valor, p_observacao: $('acao-observacao').value.trim() || null,
       p_participantes: seletorParticipantes.lista,
+      p_responsavel: responsavel(),
     });
     $('acao-salvar').disabled = false;
     if (error) return erro('acao-erro', BD.mensagemErro(error));
     $('form-acao').reset();
+    seletorResponsavel.limpar();
     seletorParticipantes.limpar();
-    BD.toast(`⚔️ Ação #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}${Number(data.participantes) > 1 ? ` ÷ ${data.participantes} = ${formatarValor(data.parte)} cada` : ''}` : ''}.`, 'ok');
+    BD.toast(`⚔️ Ação #${data.numero} registrada · 👑 ${data.responsavel}${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}${Number(data.participantes) > 1 ? ` ÷ ${data.participantes} = ${formatarValor(data.parte)} cada` : ''}` : ''}.`, 'ok');
     carregar();
   });
 
@@ -249,7 +254,7 @@
     const busca = $(`${o.prefixo}-busca`);
     const ul = $(`${o.prefixo}-opcoes`);
     const caixa = $(`${o.prefixo}s`);
-    const fonte = $(`${o.prefixo}s-fonte`);
+    const fonte = $(`${o.prefixo}s-fonte`); // opcional
     const sel = { lista: [] };
     let visiveis = [];
 
@@ -341,9 +346,9 @@
       e.preventDefault(); // mantém o foco no campo
       escolher(li.dataset.opcao === 'novo' ? 'novo' : Number(li.dataset.opcao));
     });
-    $(`${o.prefixo}s-atualizar`).addEventListener('click', carregarMembros);
+    if ($(`${o.prefixo}s-atualizar`)) $(`${o.prefixo}s-atualizar`).addEventListener('click', carregarMembros);
 
-    sel.atualizar = () => { fonte.textContent = membrosInfo; filtrar(); };
+    sel.atualizar = () => { if (fonte) fonte.textContent = membrosInfo; filtrar(); };
     sel.limpar = () => { sel.lista = []; busca.value = ''; desenhar(); };
     sel.desenhar = desenhar;
     seletores.push(sel);
@@ -351,22 +356,27 @@
     return sel;
   }
 
-  // Participantes da ação: o responsável (quem registra) fica fixo e sempre entra na divisão do bônus.
+  // Responsável da ação: vazio = quem registra. Ele fica fixo nos participantes e sempre entra na divisão do bônus.
+  let seletorResponsavel = null;
+  const responsavel = () => (seletorResponsavel && seletorResponsavel.lista[0]) || null;
+  const metaTexto = (m) => (Number(m) > 0 ? ` (só recebe quem somar ${formatarValor(m)} na semana)` : '');
   const seletorParticipantes = criarSeletor({
     prefixo: 'acao-participante',
-    fixo: () => `<span class="participante-chip participante-responsavel" title="Quem registra é o responsável e sempre entra na divisão do bônus">👑 ${esc((perfil && (perfil.nome || perfil.apelido)) || 'Você')} (responsável)</span>`,
-    excluir: () => [meuId()],
+    fixo: () => `<span class="participante-chip participante-responsavel" title="O responsável sempre entra na divisão do bônus">👑 ${esc(responsavel() ? responsavel().nome : ((perfil && (perfil.nome || perfil.apelido)) || 'Você'))} (responsável)</span>`,
+    excluir: () => [responsavel() ? responsavel().id : meuId()],
     aoMudar: (sel) => {
-      const total = sel.lista.length + 1;
+      const r = responsavel();
+      const total = sel.lista.filter((x) => !r || (x.id ? x.id !== r.id : semAcento(x.nome) !== semAcento(r.nome))).length + 1;
       $('acao-participantes-qtd').hidden = false;
       $('acao-participantes-qtd').textContent = total;
       const valor = lerValor($('acao-valor').value);
       const bonus = Math.round(Math.round(valor > 0 ? valor : 0) * Number(cfg.percentual_acao || 0));
       $('acao-divisao').textContent = bonus > 0
-        ? `🎁 Bônus ${formatarValor(bonus)} ÷ ${total} = ${formatarValor(Math.round(bonus / total))} para cada` : '';
+        ? `🎁 Bônus ${formatarValor(bonus)} ÷ ${total} = ${formatarValor(Math.round(bonus / total))} para cada${metaTexto(cfg.meta_acao)}` : '';
     },
   });
   const desenharParticipantes = () => seletorParticipantes.desenhar();
+  seletorResponsavel = criarSeletor({ prefixo: 'acao-responsavel', unico: true, aoMudar: desenharParticipantes });
 
   // P1 da meta: um só; o bônus da entrada vai para ele.
   const seletorP1 = criarSeletor({
@@ -376,7 +386,7 @@
       const valor = lerValor($('p1-valor').value);
       const bonus = Math.round(Math.round(valor > 0 ? valor : 0) * Number(cfg.percentual_p1 || 0));
       const p1 = sel.lista[0];
-      $('p1-divisao').textContent = bonus > 0 && p1 ? `🎁 Bônus ${formatarValor(bonus)} para ${p1.nome}` : '';
+      $('p1-divisao').textContent = bonus > 0 && p1 ? `🎁 Bônus ${formatarValor(bonus)} para ${p1.nome}${metaTexto(cfg.meta_p1)}` : '';
     },
   });
 

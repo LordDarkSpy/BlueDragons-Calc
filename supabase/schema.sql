@@ -259,6 +259,11 @@ alter table public.configuracoes add column if not exists percentual_bonus_acao 
   check (percentual_bonus_acao between 0 and 1);
 alter table public.configuracoes add column if not exists percentual_bonus_p1 numeric(5, 4) not null default 0
   check (percentual_bonus_p1 between 0 and 1);
+-- Meta semanal de ações: cada pessoa só recebe a parte do bônus se a soma do dinheiro das ações de que participou
+-- na semana atingir a meta (0 = sem meta).
+alter table public.configuracoes add column if not exists meta_acao numeric(16, 0) not null default 0 check (meta_acao >= 0);
+-- Meta semanal de P1 (dinheiro sujo): o P1 só recebe o bônus se a soma das entradas dele na semana atingir a meta (0 = sem meta).
+alter table public.configuracoes add column if not exists meta_p1 numeric(16, 0) not null default 0 check (meta_p1 >= 0);
 -- Canais do Discord (aba DEV) onde sai cada registro (vazio = não posta).
 alter table public.configuracoes add column if not exists webhook_acoes text;
 alter table public.configuracoes add column if not exists webhook_p1 text;
@@ -284,6 +289,9 @@ create index if not exists acoes_data_idx on public.acoes (criado_em);
 -- Participantes: [{id (Discord, opcional), nome}]. O bônus da ação é dividido igualmente entre eles e o responsável
 -- (quem registrou), que sempre entra na divisão.
 alter table public.acoes add column if not exists participantes jsonb not null default '[]'::jsonb;
+-- Responsável indicado (membro do Discord); nulo = quem registrou (registros antigos). Ele vai primeiro em participantes.
+alter table public.acoes add column if not exists responsavel_discord_id text;
+alter table public.acoes add column if not exists responsavel_nome text check (responsavel_nome is null or length(responsavel_nome) <= 60);
 
 -- Pagamento semanal por pessoa: "chave" = id do cadastro (vendedores.id) ou, para participante de ação sem cadastro,
 -- 'd:<id do Discord>' (ou 'n:<nome>' para nome digitado). Quem se cadastra depois passa a receber pelo cadastro.
@@ -317,6 +325,20 @@ as $$
     ) y order by y.chave, y.ord
   )
   select k.chave, k.vid, k.did, k.nome, round(coalesce(p_bonus, 0) / (select count(*) from k)), k.ord = 0 from k order by k.ord;
+$$;
+
+-- Partes de uma ação: o responsável (indicado, ou quem registrou nas antigas) e os participantes, sem repetir.
+create or replace function public._acao_partes_de(a public.acoes)
+returns table (chave text, vendedor_id uuid, discord_id text, nome text, parte numeric, responsavel boolean)
+language sql stable
+set search_path = public
+as $$
+  select p.chave, p.vendedor_id, p.discord_id, p.nome, p.parte,
+         case when a.responsavel_nome is null then p.responsavel else p.n = 1 end
+  from public._acao_partes(case when a.responsavel_nome is null then a.vendedor_id end,
+                           case when a.responsavel_nome is null then a.vendedor_nome end,
+                           a.participantes, a.bonus) with ordinality p(chave, vendedor_id, discord_id, nome, parte, responsavel, n)
+  order by p.n;
 $$;
 
 create table if not exists public.metas_p1 (
@@ -1177,8 +1199,8 @@ as $$
 begin
   -- Pelo site (usuário logado): fora a gestão (permissões, cargos de acesso, nome, moeda, comissão e agendamento do relatório), tudo é do DEV. (Jobs do banco não têm usuário.)
   if auth.uid() is not null and not public._e_dev()
-     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'atualizado_em'])
-       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'atualizado_em']) then
+     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'meta_p1', 'meta_acao', 'atualizado_em'])
+       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'meta_p1', 'meta_acao', 'atualizado_em']) then
     raise exception 'Só o DEV pode alterar as configurações do Discord e do site.';
   end if;
   -- Gestão (líder): permissões, cargos que acessam o painel, nome da organização, moeda, comissão e agendamento do relatório.
@@ -1193,7 +1215,8 @@ begin
        or new.fabricacao_segundos is distinct from old.fabricacao_segundos
        or new.fabricacao_produto_id is distinct from old.fabricacao_produto_id
        or new.percentual_bonus_acao is distinct from old.percentual_bonus_acao
-       or new.percentual_bonus_p1 is distinct from old.percentual_bonus_p1)
+       or new.percentual_bonus_p1 is distinct from old.percentual_bonus_p1
+       or new.meta_p1 is distinct from old.meta_p1 or new.meta_acao is distinct from old.meta_acao)
      and not public._e_lider() then
     raise exception 'Só o líder pode alterar a gestão de acessos e permissões.';
   end if;
@@ -1879,15 +1902,10 @@ begin
    where vendedor_id = v_vendedor.id and not cancelada and criado_em >= v_inicio;
   -- bônus das ações e metas de P1 registradas na semana
   v_res := v_res || jsonb_build_object('bonus',
-    coalesce((select sum(p.parte) from public.acoes a
-              cross join lateral public._acao_partes(a.vendedor_id, a.vendedor_nome, a.participantes, a.bonus) p
-              where not a.cancelada and a.criado_em >= v_inicio and p.vendedor_id = v_vendedor.id), 0)
-    + coalesce((select sum(p.parte) from public.metas_p1 m
-                cross join lateral public._acao_partes(
-                  case when m.p1_nome is null then m.vendedor_id end, case when m.p1_nome is null then m.vendedor_nome end,
-                  case when m.p1_nome is null then '[]'::jsonb else jsonb_build_array(jsonb_build_object('id', m.p1_discord_id, 'nome', m.p1_nome)) end,
-                  m.bonus) p
-                where not m.cancelada and m.criado_em >= v_inicio and p.vendedor_id = v_vendedor.id), 0));
+    coalesce((select sum(p.parte) from public._acoes_partes(v_inicio, v_inicio + interval '7 days') p
+              where p.vendedor_id = v_vendedor.id), 0)
+    + coalesce((select sum(p.parte) from public._metas_p1_partes(v_inicio, v_inicio + interval '7 days') p
+                where p.vendedor_id = v_vendedor.id), 0));
   return v_res;
 end;
 $$;
@@ -2618,6 +2636,71 @@ as $$
 $$;
 
 -- Relatório de um período (por padrão, a semana de segunda a domingo).
+-- Bônus das metas de P1 entre p_ini e p_fim, por quem recebe (o P1 informado, ou quem registrou nas entradas antigas).
+-- A meta (configuracoes.meta_p1) vale para a soma da semana inteira de cada P1: se não atingir, a parte é 0.
+create or replace function public._metas_p1_partes(p_ini timestamptz, p_fim timestamptz)
+returns table (meta_id uuid, chave text, vendedor_id uuid, discord_id text, nome text, valor numeric, bonus numeric,
+               semana date, total_semana numeric, atingiu boolean, parte numeric)
+language sql stable security definer
+set search_path = public
+as $$
+  with semanas as (
+    -- semanas inteiras que tocam o período, para somar a meta mesmo que o período comece no meio da semana
+    select (public._inicio_semana((p_ini at time zone 'America/Sao_Paulo')::date)::timestamp at time zone 'America/Sao_Paulo') as ini,
+           ((public._inicio_semana(((p_fim - interval '1 second') at time zone 'America/Sao_Paulo')::date) + 7)::timestamp at time zone 'America/Sao_Paulo') as fim
+  ),
+  x as (
+    select m.id, m.criado_em, m.valor, m.bonus, p.chave, p.vendedor_id, p.discord_id, p.nome,
+           public._inicio_semana((m.criado_em at time zone 'America/Sao_Paulo')::date) as semana
+    from public.metas_p1 m, semanas
+    cross join lateral public._acao_partes(
+      case when m.p1_nome is null then m.vendedor_id end, case when m.p1_nome is null then m.vendedor_nome end,
+      case when m.p1_nome is null then '[]'::jsonb else jsonb_build_array(jsonb_build_object('id', m.p1_discord_id, 'nome', m.p1_nome)) end,
+      m.bonus) p
+    where not m.cancelada and m.criado_em >= semanas.ini and m.criado_em < semanas.fim
+  ),
+  t as (
+    select x.*, sum(x.valor) over (partition by x.chave, x.semana) as total_semana from x
+  )
+  select t.id, t.chave, t.vendedor_id, t.discord_id, t.nome, t.valor, t.bonus, t.semana, t.total_semana,
+         t.total_semana >= coalesce((select meta_p1 from public.configuracoes where id = 1), 0),
+         case when t.total_semana >= coalesce((select meta_p1 from public.configuracoes where id = 1), 0) then t.bonus else 0 end
+  from t
+  where t.criado_em >= p_ini and t.criado_em < p_fim;
+$$;
+revoke execute on function public._metas_p1_partes(timestamptz, timestamptz) from public, anon, authenticated;
+
+-- Bônus das ações entre p_ini e p_fim, por pessoa (responsável e participantes). A meta (configuracoes.meta_acao) vale
+-- para a soma do dinheiro das ações de que a pessoa participou na semana inteira: se não atingir, a parte é 0.
+create or replace function public._acoes_partes(p_ini timestamptz, p_fim timestamptz)
+returns table (acao_id uuid, chave text, vendedor_id uuid, discord_id text, nome text, valor numeric, bonus numeric,
+               semana date, total_semana numeric, atingiu boolean, parte numeric, responsavel boolean)
+language sql stable security definer
+set search_path = public
+as $$
+  with semanas as (
+    select (public._inicio_semana((p_ini at time zone 'America/Sao_Paulo')::date)::timestamp at time zone 'America/Sao_Paulo') as ini,
+           ((public._inicio_semana(((p_fim - interval '1 second') at time zone 'America/Sao_Paulo')::date) + 7)::timestamp at time zone 'America/Sao_Paulo') as fim
+  ),
+  x as (
+    select a.id, a.criado_em, a.valor, a.bonus, p.chave, p.vendedor_id, p.discord_id, p.nome, p.parte, p.responsavel,
+           public._inicio_semana((a.criado_em at time zone 'America/Sao_Paulo')::date) as semana
+    from public.acoes a, semanas
+    cross join lateral public._acao_partes_de(a) p
+    where not a.cancelada and a.criado_em >= semanas.ini and a.criado_em < semanas.fim
+  ),
+  t as (
+    select x.*, sum(x.valor) over (partition by x.chave, x.semana) as total_semana from x
+  )
+  select t.id, t.chave, t.vendedor_id, t.discord_id, t.nome, t.valor, t.bonus, t.semana, t.total_semana,
+         t.total_semana >= coalesce((select meta_acao from public.configuracoes where id = 1), 0),
+         case when t.total_semana >= coalesce((select meta_acao from public.configuracoes where id = 1), 0) then t.parte else 0 end,
+         t.responsavel
+  from t
+  where t.criado_em >= p_ini and t.criado_em < p_fim;
+$$;
+revoke execute on function public._acoes_partes(timestamptz, timestamptz) from public, anon, authenticated;
+
 create or replace function public._relatorio(p_inicio date, p_fim date)
 returns jsonb
 language sql stable security definer
@@ -2641,15 +2724,14 @@ as $$
     where not x.cancelada and x.criado_em >= periodo.ini and x.criado_em < periodo.fim
   ),
   -- quem recebe o bônus de cada meta de P1: o P1 informado (ou quem registrou, nas entradas antigas)
+  -- (o bônus só conta se o P1 atingiu a meta semanal)
   mpp as (
-    select p.* from mp cross join lateral public._acao_partes(
-      case when mp.p1_nome is null then mp.vendedor_id end, case when mp.p1_nome is null then mp.vendedor_nome end,
-      case when mp.p1_nome is null then '[]'::jsonb else jsonb_build_array(jsonb_build_object('id', mp.p1_discord_id, 'nome', mp.p1_nome)) end,
-      mp.bonus) p
+    select p.* from periodo cross join lateral public._metas_p1_partes(periodo.ini, periodo.fim) p
   ),
-  -- partes do bônus de cada ação (dividido igualmente entre o responsável e os participantes)
+  -- partes do bônus de cada ação (dividido igualmente entre o responsável e os participantes; só conta para quem
+  -- atingiu a meta semanal de ações)
   ap as (
-    select p.* from a cross join lateral public._acao_partes(a.vendedor_id, a.vendedor_nome, a.participantes, a.bonus) p
+    select p.* from periodo cross join lateral public._acoes_partes(periodo.ini, periodo.fim) p
   ),
   -- materiais usados em cada item vendido
   ic as (
@@ -2672,11 +2754,25 @@ as $$
     'percentual_comissao', (select percentual_comissao from public.configuracoes where id = 1),
     -- Ações (Elites) e metas de P1: quantidade, dinheiro ganho e bônus; a_pagar = comissões + bônus.
     'acoes', (select jsonb_build_object('quantidade', count(*), 'vitorias', count(*) filter (where vitoria),
-                                        'valor', coalesce(sum(valor), 0), 'bonus', coalesce(sum(bonus), 0)) from a),
-    'metas_p1', (select jsonb_build_object('quantidade', count(*), 'valor', coalesce(sum(valor), 0), 'bonus', coalesce(sum(bonus), 0)) from mp),
+                                        'valor', coalesce(sum(valor), 0), 'bonus_previsto', coalesce(sum(bonus), 0),
+                                        'bonus', (select coalesce(sum(parte), 0) from ap)) from a),
+    'meta_acao', (select meta_acao from public.configuracoes where id = 1),
+    -- quanto cada pessoa somou em ações na semana e se atingiu a meta
+    'acao_metas', coalesce((select jsonb_agg(jsonb_build_object('nome', z.nome, 'semana', z.semana, 'entregue', z.total_semana,
+                                                                'atingiu', z.atingiu, 'bonus', z.parte) order by z.semana, z.total_semana desc)
+                            from (select chave, semana, min(nome) nome, max(total_semana) total_semana, bool_or(atingiu) atingiu, sum(parte) parte
+                                  from ap group by chave, semana) z), '[]'::jsonb),
+    'metas_p1', (select jsonb_build_object('quantidade', count(*), 'valor', coalesce(sum(valor), 0), 'bonus', coalesce(sum(parte), 0),
+                                           'bonus_previsto', coalesce(sum(bonus), 0)) from mpp),
+    'meta_p1', (select meta_p1 from public.configuracoes where id = 1),
+    -- quanto cada P1 entregou na semana e se atingiu a meta
+    'p1_metas', coalesce((select jsonb_agg(jsonb_build_object('nome', z.nome, 'semana', z.semana, 'entregue', z.total_semana,
+                                                              'atingiu', z.atingiu, 'bonus', z.parte) order by z.semana, z.total_semana desc)
+                          from (select chave, semana, min(nome) nome, max(total_semana) total_semana, bool_or(atingiu) atingiu, sum(parte) parte
+                                from mpp group by chave, semana) z), '[]'::jsonb),
     'percentual_bonus_acao', (select percentual_bonus_acao from public.configuracoes where id = 1),
     'percentual_bonus_p1', (select percentual_bonus_p1 from public.configuracoes where id = 1),
-    'a_pagar', (select coalesce(sum(comissao), 0) from v) + (select coalesce(sum(parte), 0) from ap) + (select coalesce(sum(bonus), 0) from mp),
+    'a_pagar', (select coalesce(sum(comissao), 0) from v) + (select coalesce(sum(parte), 0) from ap) + (select coalesce(sum(parte), 0) from mpp),
     -- Serviço de lavagem: vendas registradas ao concluir a lavagem (itens com valor bruto).
     'lavagens', (
       select jsonb_build_object('quantidade', count(*), 'bruto', coalesce(sum(i.valor_bruto), 0),
@@ -5865,12 +5961,18 @@ begin
       jsonb_build_object('name', '💰 Dinheiro ganho', 'value', '**' || public._formatar_valor(a.valor) || '**', 'inline', true),
       jsonb_build_object('name', '🎁 Bônus (' || v_pct || ')', 'value', public._formatar_valor(a.bonus)
         || (select case when count(*) > 1 then E'\n÷ ' || count(*) || ' = **' || public._formatar_valor(min(parte)) || '** cada' else '' end
-            from public._acao_partes(a.vendedor_id, a.vendedor_nome, a.participantes, a.bonus)), 'inline', true),
-      jsonb_build_object('name', '👑 Responsável', 'value', coalesce('<@' || nullif(v_discord, '') || '>' || E'\n', '') || a.vendedor_nome, 'inline', true));
+            from public._acao_partes_de(a))
+        || case when c.meta_acao > 0 then E'\n(para quem atingir a meta semanal de ' || public._formatar_valor(c.meta_acao) || ')' else '' end, 'inline', true),
+      jsonb_build_object('name', '👑 Responsável', 'value',
+        case when a.responsavel_nome is null then coalesce('<@' || nullif(v_discord, '') || '>', a.vendedor_nome)
+             else coalesce('<@' || nullif(a.responsavel_discord_id, '') || '>', a.responsavel_nome) end, 'inline', true));
+    if a.responsavel_nome is not null then
+      v_campos := v_campos || jsonb_build_object('name', '👤 Registrado por', 'value', coalesce('<@' || nullif(v_discord, '') || '>', a.vendedor_nome), 'inline', true);
+    end if;
     v_campos := v_campos || (
       select jsonb_build_object('name', '👥 Participantes (' || count(*) || ')',
         'value', left(string_agg(coalesce('<@' || pt.discord_id || '>', pt.nome) || case when pt.responsavel then ' 👑' else '' end, ', '), 1024))
-      from public._acao_partes(a.vendedor_id, a.vendedor_nome, a.participantes, a.bonus) pt);
+      from public._acao_partes_de(a) pt);
     if a.observacao is not null then
       v_campos := v_campos || jsonb_build_object('name', '📝 Observação', 'value', left(a.observacao, 1024));
     end if;
@@ -5893,7 +5995,8 @@ begin
     end if;
     v_campos := v_campos || jsonb_build_array(
       jsonb_build_object('name', '💵 Dinheiro sujo', 'value', '**' || public._formatar_valor(m.valor) || '**', 'inline', true),
-      jsonb_build_object('name', '🎁 Bônus (' || v_pct || ')', 'value', public._formatar_valor(m.bonus), 'inline', true),
+      jsonb_build_object('name', '🎁 Bônus (' || v_pct || ')', 'value', public._formatar_valor(m.bonus)
+        || case when c.meta_p1 > 0 then E'\n(se atingir a meta semanal de ' || public._formatar_valor(c.meta_p1) || ')' else '' end, 'inline', true),
       jsonb_build_object('name', '👤 Registrado por', 'value', coalesce('<@' || nullif(v_discord, '') || '>' || E'\n', '') || m.vendedor_nome, 'inline', true));
     if m.observacao is not null then
       v_campos := v_campos || jsonb_build_object('name', '📝 Observação', 'value', left(m.observacao, 1024));
@@ -5918,8 +6021,11 @@ $$;
 
 -- Registra uma ação feita (nome, vitória ou derrota, dinheiro ganho) em nome de quem registra.
 drop function if exists public.registrar_acao(text, boolean, numeric, text);
+drop function if exists public.registrar_acao(text, boolean, numeric, text, jsonb);
+-- p_responsavel: o responsável pela ação, {id (Discord, opcional), nome}; nulo = quem registra. Quem registra outro
+-- responsável só aparece como "registrado por" (só entra na divisão se estiver entre os participantes).
 create or replace function public.registrar_acao(p_nome text, p_vitoria boolean, p_valor numeric, p_observacao text default null,
-                                                 p_participantes jsonb default '[]'::jsonb)
+                                                 p_participantes jsonb default '[]'::jsonb, p_responsavel jsonb default null)
 returns jsonb
 language plpgsql volatile security definer
 set search_path = public
@@ -5930,6 +6036,7 @@ declare
   v_valor numeric := round(coalesce(p_valor, 0)); -- sem centavos
   v_pct numeric := coalesce((select percentual_bonus_acao from public.configuracoes where id = 1), 0);
   v_part jsonb := public._participantes_limpos(p_participantes);
+  v_resp jsonb := public._participantes_limpos(jsonb_build_array(coalesce(p_responsavel, '{}'::jsonb)))->0;
   a public.acoes;
 begin
   v_vendedor := public._exigir_vendedor();
@@ -5937,18 +6044,23 @@ begin
   if length(v_nome) < 2 then raise exception 'Informe o nome da ação.'; end if;
   if p_vitoria is null then raise exception 'Informe se a ação foi vitória ou derrota.'; end if;
   if v_valor < 0 or v_valor > 99999999999999 then raise exception 'Dinheiro ganho inválido.'; end if;
-  -- O responsável (quem registra) sempre entra na divisão do bônus: vai primeiro na lista.
-  v_part := public._participantes_limpos(jsonb_build_array(jsonb_build_object(
-    'id', v_vendedor.discord_id, 'nome', coalesce(v_vendedor.nome_discord, v_vendedor.nome))) || v_part);
+  -- O responsável (o indicado, ou quem registra) sempre entra na divisão do bônus: vai primeiro na lista.
+  if v_vendedor.discord_id is not null and nullif(v_resp->>'id', '') = v_vendedor.discord_id then
+    v_resp := null; -- indicou a si mesmo
+  end if;
+  v_part := public._participantes_limpos(jsonb_build_array(coalesce(v_resp, jsonb_build_object(
+    'id', v_vendedor.discord_id, 'nome', coalesce(v_vendedor.nome_discord, v_vendedor.nome)))) || v_part);
   if jsonb_array_length(v_part) > 101 then raise exception 'Informe no máximo 100 participantes.'; end if;
-  insert into public.acoes (nome, vitoria, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, participantes)
+  insert into public.acoes (nome, vitoria, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, participantes,
+                            responsavel_discord_id, responsavel_nome)
   values (v_nome, p_vitoria, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct),
-          v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome), v_part)
+          v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome), v_part, nullif(v_resp->>'id', ''), v_resp->>'nome')
   returning * into a;
   perform public._notificar_registro('acao', a.id);
   return jsonb_build_object('id', a.id, 'numero', a.numero, 'bonus', a.bonus, 'percentual', a.percentual,
-    'participantes', jsonb_array_length(a.participantes),
-    'parte', round(a.bonus / greatest(jsonb_array_length(a.participantes), 1)));
+    'participantes', (select count(*) from public._acao_partes_de(a)),
+    'parte', (select min(parte) from public._acao_partes_de(a)),
+    'responsavel', coalesce(a.responsavel_nome, a.vendedor_nome));
 end;
 $$;
 
@@ -6020,7 +6132,7 @@ begin
     -- Ação: o bônus foi dividido; bloqueia se qualquer um que recebeu parte já foi pago na semana.
     select pg2.* into pg
     from public.acoes a
-    cross join lateral public._acao_partes(a.vendedor_id, a.vendedor_nome, a.participantes, a.bonus) pt
+    cross join lateral public._acao_partes_de(a) pt
     join public.pagamentos pg2 on pg2.semana_inicio = v_ini
       and (pg2.chave = pt.chave or (pt.vendedor_id is not null and pg2.vendedor_id = pt.vendedor_id)
            or (pt.discord_id is not null and pg2.discord_id = pt.discord_id))
@@ -6062,16 +6174,17 @@ returns jsonb
 language sql stable security definer
 set search_path = public
 as $$
-  select jsonb_build_object('percentual_acao', coalesce(c.percentual_bonus_acao, 0), 'percentual_p1', coalesce(c.percentual_bonus_p1, 0))
+  select jsonb_build_object('percentual_acao', coalesce(c.percentual_bonus_acao, 0), 'percentual_p1', coalesce(c.percentual_bonus_p1, 0),
+                            'meta_acao', coalesce(c.meta_acao, 0), 'meta_p1', coalesce(c.meta_p1, 0))
   from (select 1) x left join public.configuracoes c on c.id = 1;
 $$;
 
 revoke execute on function public._notificar_registro(text, uuid) from public, anon, authenticated;
-revoke execute on function public.registrar_acao(text, boolean, numeric, text, jsonb) from public, anon;
+revoke execute on function public.registrar_acao(text, boolean, numeric, text, jsonb, jsonb) from public, anon;
 revoke execute on function public.registrar_meta_p1(text, text, numeric, text, jsonb) from public, anon;
 revoke execute on function public.cancelar_registro(text, uuid, text) from public, anon;
 revoke execute on function public.registros_config() from public, anon;
-grant execute on function public.registrar_acao(text, boolean, numeric, text, jsonb) to authenticated;
+grant execute on function public.registrar_acao(text, boolean, numeric, text, jsonb, jsonb) to authenticated;
 grant execute on function public.registrar_meta_p1(text, text, numeric, text, jsonb) to authenticated;
 grant execute on function public.cancelar_registro(text, uuid, text) to authenticated;
 grant execute on function public.registros_config() to authenticated;

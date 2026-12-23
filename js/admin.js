@@ -280,9 +280,12 @@
     const p1 = r.metas_p1 || {};
     const pctTexto = (x) => `${Math.round(Number(x || 0) * 1000) / 10}%`;
     $('kpi-acoes').textContent = formatarValor(ac.valor);
-    $('kpi-acoes-detalhe').textContent = `${Number(ac.quantidade) || 0} ação(ões) · ${Number(ac.vitorias) || 0} vitória(s) · bônus ${formatarValor(ac.bonus)} (${pctTexto(r.percentual_bonus_acao)})`;
+    $('kpi-acoes-detalhe').textContent = `${Number(ac.quantidade) || 0} ação(ões) · ${Number(ac.vitorias) || 0} vitória(s) · bônus ${formatarValor(ac.bonus)} (${pctTexto(r.percentual_bonus_acao)})`
+      + (Number(r.meta_acao) > 0 ? ` · meta ${formatarValor(r.meta_acao)}` : '');
     $('kpi-p1').textContent = formatarValor(p1.valor);
-    $('kpi-p1-detalhe').textContent = `${Number(p1.quantidade) || 0} entrada(s) · bônus ${formatarValor(p1.bonus)} (${pctTexto(r.percentual_bonus_p1)})`;
+    $('kpi-p1-detalhe').textContent = `${Number(p1.quantidade) || 0} entrada(s) · bônus ${formatarValor(p1.bonus)} (${pctTexto(r.percentual_bonus_p1)})`
+      + (Number(r.meta_p1) > 0 ? ` · meta ${formatarValor(r.meta_p1)}` : '');
+    renderizarMetas(r);
     $('kpi-a-pagar').textContent = formatarValor(r.a_pagar ?? r.comissao);
 
     renderizarPagamentos(r);
@@ -347,6 +350,27 @@
       return { html: `<span class="etiqueta pendente">⏳ Falta ${esc(formatarValor(pendente))}</span><span class="pagamento-info">Já pago ${esc(formatarValor(pago))}</span>`, pendente };
     }
     return { html: '<span class="etiqueta pendente">⏳ Pendente</span>', pendente };
+  }
+
+  // Metas semanais: quanto cada pessoa somou em ações / P1 na semana e se atingiu a meta (só recebe o bônus quem atingiu).
+  function renderizarMetas(r) {
+    const linhas = [];
+    const add = (tipo, meta, lista) => {
+      if (!(Number(meta) > 0)) return;
+      (lista || []).forEach((x) => linhas.push({ tipo, meta: Number(meta), ...x }));
+    };
+    add('⚔️ Ações', r.meta_acao, r.acao_metas);
+    add('🎯 P1', r.meta_p1, r.p1_metas);
+    $('rel-metas-cartao').hidden = !linhas.length;
+    if (!linhas.length) return;
+    $('rel-metas').innerHTML = `<table class="tabela-pagamentos">
+      <thead><tr><th>Meta</th><th>Pessoa</th><th>Semana</th><th class="num">Somado</th><th class="num">Meta</th><th>Situação</th><th class="num">Bônus</th></tr></thead>
+      <tbody>${linhas.map((x) => `<tr>
+        <td>${x.tipo}</td><td><strong>${esc(x.nome)}</strong></td>
+        <td>${esc(String(x.semana || '').split('-').reverse().slice(0, 2).join('/'))}</td>
+        <td class="num">${formatarValor(x.entregue)}</td><td class="num">${formatarValor(x.meta)}</td>
+        <td>${x.atingiu ? '<span class="status ok">✅ atingiu</span>' : `<span class="status erro">falta ${formatarValor(x.meta - Number(x.entregue))}</span>`}</td>
+        <td class="num">${x.atingiu ? formatarValor(x.bonus) : '—'}</td></tr>`).join('')}</tbody></table>`;
   }
 
   function renderizarPagamentos(r) {
@@ -1902,7 +1926,7 @@
   }
   // Quantia por vez das máquinas: mostra com separador de milhar ao sair do campo.
   $('aba-gestao').addEventListener('focusout', (e) => {
-    if (!e.target.matches('.maq-capacidade')) return;
+    if (!e.target.matches('.maq-capacidade, .campo-valor')) return;
     const n = lerValorBR(e.target.value);
     if (n) e.target.value = n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
   });
@@ -1914,6 +1938,9 @@
     const bonusAcao = Number($('cfg-bonus-acao').value || 0);
     const bonusP1 = Number($('cfg-bonus-p1').value || 0);
     if (!(bonusAcao >= 0 && bonusAcao <= 100) || !(bonusP1 >= 0 && bonusP1 <= 100)) return BD.toast('A bonificação deve ficar entre 0 e 100%.', 'erro');
+    // Metas semanais (dinheiro, sem centavos): 0 = sem meta.
+    const metaAcao = Math.round(lerValorBR($('cfg-meta-acao').value));
+    const metaP1 = Math.round(lerValorBR($('cfg-meta-p1').value));
     // Máquinas de lavagem e impressoras: cada uma com os seus valores.
     let maquinas;
     try { maquinas = lerMaquinas(); } catch (erro) { return BD.toast(erro.message, 'erro'); }
@@ -1953,6 +1980,8 @@
         relatorio_hora: $('cfg-relatorio-hora').value || '09:00',
         percentual_bonus_acao: bonusAcao / 100,
         percentual_bonus_p1: bonusP1 / 100,
+        meta_acao: metaAcao,
+        meta_p1: metaP1,
         atualizado_em: new Date().toISOString(),
       }).eq('id', 1));
       BD.moeda = $('cfg-moeda').value || 'R$ ';
@@ -2004,6 +2033,8 @@
     $('cfg-comissao').value = Math.round(Number(data.percentual_comissao) * 1000) / 10;
     $('cfg-bonus-acao').value = Math.round(Number(data.percentual_bonus_acao || 0) * 1000) / 10;
     $('cfg-bonus-p1').value = Math.round(Number(data.percentual_bonus_p1 || 0) * 1000) / 10;
+    $('cfg-meta-acao').value = Number(data.meta_acao) ? Number(data.meta_acao).toLocaleString('pt-BR') : '';
+    $('cfg-meta-p1').value = Number(data.meta_p1) ? Number(data.meta_p1).toLocaleString('pt-BR') : '';
     $('cfg-webhook-acoes').value = data.webhook_acoes || '';
     $('cfg-webhook-p1').value = data.webhook_p1 || '';
     $('cfg-servidor').value = data.discord_servidor_id || '';

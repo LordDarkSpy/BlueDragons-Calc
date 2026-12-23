@@ -60,6 +60,15 @@
           <label><input type="radio" name="acao-resultado" value="derrota"><span>💀 Derrota</span></label>
         </div>
         <div class="participantes">
+          <label class="rotulo" for="acao-responsavel-busca">👑 Responsável <span class="opcional">(vazio = você; quem registra outro responsável só fica como "registrado por")</span></label>
+          <div id="acao-responsavels" class="participantes-escolhidos"></div>
+          <div class="participantes-busca">
+            <input id="acao-responsavel-busca" type="search" maxlength="60" autocomplete="off" placeholder="Você — ou digite para buscar outro responsável…"
+              role="combobox" aria-expanded="false" aria-controls="acao-responsavel-opcoes">
+            <ul id="acao-responsavel-opcoes" class="participantes-opcoes" role="listbox" hidden></ul>
+          </div>
+        </div>
+        <div class="participantes">
           <label class="rotulo" for="acao-participante-busca">👥 Participantes <span id="acao-participantes-qtd" class="etiqueta" hidden></span></label>
           <div id="acao-participantes" class="participantes-escolhidos"></div>
           <div class="participantes-busca">
@@ -148,6 +157,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/acoes.js?v=6"></script>
+<script src="js/acoes.js?v=7"></script>
 </body>
 </html>

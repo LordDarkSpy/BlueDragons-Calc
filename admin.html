@@ -88,6 +88,7 @@
       </div>
 
       <div class="cartao"><h2>🏆 Vendedores e pagamento <span id="rel-pagos" class="dica"></span></h2><div id="rel-vendedores" class="tabela-wrap"></div></div>
+      <div id="rel-metas-cartao" class="cartao" hidden><h2>🎯 Metas da semana</h2><div id="rel-metas" class="tabela-wrap"></div></div>
       <div class="grade-relatorio grade-relatorio-3">
         <div class="cartao"><h2>🤝 Parcerias</h2><div id="rel-parcerias" class="tabela-wrap"></div></div>
         <div class="cartao"><h2>📦 Produtos</h2><div id="rel-produtos" class="tabela-wrap"></div></div>
@@ -175,10 +176,12 @@
       </div>
       <div class="cartao">
         <h2>🎁 Bonificação semanal</h2>
-        <p class="dica">Percentual sobre o dinheiro ganho, pago a quem registrou, junto com a comissão no pagamento semanal (relatório). Vale para os próximos registros.</p>
+        <p class="dica">Percentual sobre o dinheiro ganho, pago junto com a comissão no pagamento semanal (relatório). A meta é conferida por pessoa, na soma da semana: quem não atingir não recebe o bônus. Meta 0 = sem meta. O percentual vale para os próximos registros.</p>
         <div class="grade-form">
-          <div><label class="rotulo" for="cfg-bonus-acao">⚔️ Elites de ação (%)</label><input id="cfg-bonus-acao" type="number" min="0" max="100" step="0.5"><p class="dica">Sobre o dinheiro ganho em cada ação registrada.</p></div>
-          <div><label class="rotulo" for="cfg-bonus-p1">🎯 Metas de P1 (%)</label><input id="cfg-bonus-p1" type="number" min="0" max="100" step="0.5"><p class="dica">Sobre o dinheiro sujo de cada entrada de P1.</p></div>
+          <div><label class="rotulo" for="cfg-bonus-acao">⚔️ Elites de ação (%)</label><input id="cfg-bonus-acao" type="number" min="0" max="100" step="0.5"><p class="dica">Sobre o dinheiro ganho em cada ação, dividido entre o responsável e os participantes.</p></div>
+          <div><label class="rotulo" for="cfg-meta-acao">⚔️ Meta semanal de ações</label><input id="cfg-meta-acao" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem meta"><p class="dica">Soma do dinheiro das ações de que a pessoa participou na semana.</p></div>
+          <div><label class="rotulo" for="cfg-bonus-p1">🎯 Metas de P1 (%)</label><input id="cfg-bonus-p1" type="number" min="0" max="100" step="0.5"><p class="dica">Sobre o dinheiro sujo de cada entrada de P1, para o P1 informado.</p></div>
+          <div><label class="rotulo" for="cfg-meta-p1">🎯 Meta semanal de P1</label><input id="cfg-meta-p1" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem meta"><p class="dica">Soma do dinheiro sujo entregue pelo P1 na semana.</p></div>
         </div>
       </div>
       <div class="cartao">
@@ -523,6 +526,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/admin.js?v=54"></script>
+<script src="js/admin.js?v=55"></script>
 </body>
 </html>
