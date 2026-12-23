@@ -341,6 +341,9 @@ create table if not exists public.metas_p1 (
 update public.acoes set valor = round(valor), bonus = round(bonus) where valor <> round(valor) or bonus <> round(bonus);
 update public.metas_p1 set valor = round(valor), bonus = round(bonus) where valor <> round(valor) or bonus <> round(bonus);
 create index if not exists metas_p1_data_idx on public.metas_p1 (criado_em);
+-- O P1 da entrada (membro do Discord): o bônus vai para ele. Entradas antigas, sem P1, ficam com quem registrou.
+alter table public.metas_p1 add column if not exists p1_discord_id text;
+alter table public.metas_p1 add column if not exists p1_nome text check (p1_nome is null or length(p1_nome) <= 60);
 
 -- Usuários: ID usado para receber o pagamento das comissões e última vez que viu as novidades.
 alter table public.vendedores add column if not exists id_pagamento text check (id_pagamento is null or length(id_pagamento) <= 40);
@@ -1879,7 +1882,12 @@ begin
     coalesce((select sum(p.parte) from public.acoes a
               cross join lateral public._acao_partes(a.vendedor_id, a.vendedor_nome, a.participantes, a.bonus) p
               where not a.cancelada and a.criado_em >= v_inicio and p.vendedor_id = v_vendedor.id), 0)
-    + coalesce((select sum(bonus) from public.metas_p1 where vendedor_id = v_vendedor.id and not cancelada and criado_em >= v_inicio), 0));
+    + coalesce((select sum(p.parte) from public.metas_p1 m
+                cross join lateral public._acao_partes(
+                  case when m.p1_nome is null then m.vendedor_id end, case when m.p1_nome is null then m.vendedor_nome end,
+                  case when m.p1_nome is null then '[]'::jsonb else jsonb_build_array(jsonb_build_object('id', m.p1_discord_id, 'nome', m.p1_nome)) end,
+                  m.bonus) p
+                where not m.cancelada and m.criado_em >= v_inicio and p.vendedor_id = v_vendedor.id), 0));
   return v_res;
 end;
 $$;
@@ -2632,6 +2640,13 @@ as $$
     select x.* from public.metas_p1 x, periodo
     where not x.cancelada and x.criado_em >= periodo.ini and x.criado_em < periodo.fim
   ),
+  -- quem recebe o bônus de cada meta de P1: o P1 informado (ou quem registrou, nas entradas antigas)
+  mpp as (
+    select p.* from mp cross join lateral public._acao_partes(
+      case when mp.p1_nome is null then mp.vendedor_id end, case when mp.p1_nome is null then mp.vendedor_nome end,
+      case when mp.p1_nome is null then '[]'::jsonb else jsonb_build_array(jsonb_build_object('id', mp.p1_discord_id, 'nome', mp.p1_nome)) end,
+      mp.bonus) p
+  ),
   -- partes do bônus de cada ação (dividido igualmente entre o responsável e os participantes)
   ap as (
     select p.* from a cross join lateral public._acao_partes(a.vendedor_id, a.vendedor_nome, a.participantes, a.bonus) p
@@ -2690,7 +2705,7 @@ as $$
             select v.vendedor_id::text as chave, v.vendedor_id, null::text as discord_id, v.vendedor_nome as nome, 1 as vendas, v.total, v.comissao,
                    0 as acoes, 0::numeric as bonus_acoes, 0 as metas, 0::numeric as bonus_p1 from v
             union all select ap.chave, ap.vendedor_id, ap.discord_id, ap.nome, 0, 0, 0, 1, ap.parte, 0, 0 from ap
-            union all select mp.vendedor_id::text, mp.vendedor_id, null, mp.vendedor_nome, 0, 0, 0, 0, 0, 1, mp.bonus from mp
+            union all select mpp.chave, mpp.vendedor_id, mpp.discord_id, mpp.nome, 0, 0, 0, 0, 0, 1, mpp.parte from mpp
           ) g left join public.vendedores vd on vd.id = g.vendedor_id
           group by g.chave
         ) s
@@ -5745,7 +5760,7 @@ declare
   b jsonb;
   m jsonb;
 begin
-  if not public.tem_permissao('registrar_acao') then raise exception 'Seu perfil não registra ações.'; end if;
+  if not (public.tem_permissao('registrar_acao') or public.tem_permissao('registrar_p1')) then raise exception 'Seu perfil não registra ações nem metas de P1.'; end if;
   if v_q = '' or v_srv is null or public._token_bot() is null or not exists (select 1 from pg_extension where extname = 'http') then
     return '[]'::jsonb;
   end if;
@@ -5780,7 +5795,7 @@ as $$
 declare
   v_em timestamptz := (select em from public.discord_estado where chave = 'membros_em');
 begin
-  if not public.tem_permissao('registrar_acao') then raise exception 'Seu perfil não registra ações.'; end if;
+  if not (public.tem_permissao('registrar_acao') or public.tem_permissao('registrar_p1')) then raise exception 'Seu perfil não registra ações nem metas de P1.'; end if;
   return jsonb_build_object(
     'membros', coalesce((
       select jsonb_agg(jsonb_build_object('id', x.id, 'nome', x.nome, 'usuario', x.usuario, 'cadastrado', x.cadastrado) order by lower(x.nome))
@@ -5869,8 +5884,14 @@ begin
     select discord_id into v_discord from public.vendedores where id = m.vendedor_id;
     v_pct := replace(trim_scale(round(m.percentual * 100, 2))::text, '.', ',') || '%';
     v_campos := jsonb_build_array(
-      jsonb_build_object('name', '📦 Itens pegos', 'value', left(coalesce(m.itens_pegos, '—'), 1024)),
-      jsonb_build_object('name', '❌ Itens perdidos', 'value', left(coalesce(m.itens_perdidos, '—'), 1024)),
+      jsonb_build_object('name', '🎯 P1', 'value', coalesce('<@' || nullif(m.p1_discord_id, '') || '>' || E'\n', '') || coalesce(m.p1_nome, m.vendedor_nome), 'inline', true));
+    if m.itens_pegos is not null then
+      v_campos := v_campos || jsonb_build_object('name', '📦 Itens pegos', 'value', left(m.itens_pegos, 1024));
+    end if;
+    if m.itens_perdidos is not null then
+      v_campos := v_campos || jsonb_build_object('name', '❌ Itens perdidos', 'value', left(m.itens_perdidos, 1024));
+    end if;
+    v_campos := v_campos || jsonb_build_array(
       jsonb_build_object('name', '💵 Dinheiro sujo', 'value', '**' || public._formatar_valor(m.valor) || '**', 'inline', true),
       jsonb_build_object('name', '🎁 Bônus (' || v_pct || ')', 'value', public._formatar_valor(m.bonus), 'inline', true),
       jsonb_build_object('name', '👤 Registrado por', 'value', coalesce('<@' || nullif(v_discord, '') || '>' || E'\n', '') || m.vendedor_nome, 'inline', true));
@@ -5878,7 +5899,7 @@ begin
       v_campos := v_campos || jsonb_build_object('name', '📝 Observação', 'value', left(m.observacao, 1024));
     end if;
     v_corpo := jsonb_build_object(
-      'title', '🎯 Meta P1 #' || m.numero,
+      'title', left('🎯 Meta P1 #' || m.numero || coalesce(' — ' || m.p1_nome, ''), 256),
       'color', 15774258,
       'fields', v_campos,
       'timestamp', to_char(m.criado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
@@ -5932,7 +5953,10 @@ end;
 $$;
 
 -- Registra uma entrada da meta de P1 (itens pegos, itens perdidos e dinheiro sujo ganho) em nome de quem registra.
-create or replace function public.registrar_meta_p1(p_itens_pegos text, p_itens_perdidos text, p_valor numeric, p_observacao text default null)
+drop function if exists public.registrar_meta_p1(text, text, numeric, text);
+-- p_p1: o P1 da entrada, {id (Discord, opcional), nome}; o bônus vai para ele. Itens pegos e perdidos são opcionais.
+create or replace function public.registrar_meta_p1(p_itens_pegos text, p_itens_perdidos text, p_valor numeric, p_observacao text default null,
+                                                    p_p1 jsonb default null)
 returns jsonb
 language plpgsql volatile security definer
 set search_path = public
@@ -5943,20 +5967,19 @@ declare
   v_perdidos text := nullif(left(btrim(coalesce(p_itens_perdidos, '')), 500), '');
   v_valor numeric := round(coalesce(p_valor, 0)); -- sem centavos
   v_pct numeric := coalesce((select percentual_bonus_p1 from public.configuracoes where id = 1), 0);
+  v_p1 jsonb := public._participantes_limpos(jsonb_build_array(coalesce(p_p1, '{}'::jsonb)))->0;
   m public.metas_p1;
 begin
   v_vendedor := public._exigir_vendedor();
   if not public.tem_permissao('registrar_p1') then raise exception 'Seu perfil não registra metas de P1.'; end if;
-  if v_valor < 0 or v_valor > 99999999999999 then raise exception 'Dinheiro sujo inválido.'; end if;
-  if v_pegos is null and v_perdidos is null and v_valor = 0 then
-    raise exception 'Informe os itens pegos, os itens perdidos ou o dinheiro sujo ganho.';
-  end if;
-  insert into public.metas_p1 (itens_pegos, itens_perdidos, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome)
+  if v_p1 is null then raise exception 'Informe o P1 (o membro que fez a entrada).'; end if;
+  if v_valor <= 0 or v_valor > 99999999999999 then raise exception 'Informe o dinheiro sujo ganho.'; end if;
+  insert into public.metas_p1 (itens_pegos, itens_perdidos, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, p1_discord_id, p1_nome)
   values (v_pegos, v_perdidos, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct),
-          v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
+          v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome), v_p1->>'id', v_p1->>'nome')
   returning * into m;
   perform public._notificar_registro('p1', m.id);
-  return jsonb_build_object('id', m.id, 'numero', m.numero, 'bonus', m.bonus, 'percentual', m.percentual);
+  return jsonb_build_object('id', m.id, 'numero', m.numero, 'bonus', m.bonus, 'percentual', m.percentual, 'p1', m.p1_nome);
 end;
 $$;
 
@@ -6005,7 +6028,19 @@ begin
     order by pg2.pago_em desc limit 1;
     if pg.id is not null then v_nome := pg.vendedor_nome; end if;
   else
-    select * into pg from public.pagamentos where vendedor_id = v_vendedor and semana_inicio = v_ini order by pago_em desc limit 1;
+    -- Meta de P1: bloqueia se quem recebeu o bônus (o P1, ou quem registrou nas antigas) já foi pago na semana.
+    select pg2.* into pg
+    from public.metas_p1 m
+    cross join lateral public._acao_partes(
+      case when m.p1_nome is null then m.vendedor_id end, case when m.p1_nome is null then m.vendedor_nome end,
+      case when m.p1_nome is null then '[]'::jsonb else jsonb_build_array(jsonb_build_object('id', m.p1_discord_id, 'nome', m.p1_nome)) end,
+      m.bonus) pt
+    join public.pagamentos pg2 on pg2.semana_inicio = v_ini
+      and (pg2.chave = pt.chave or (pt.vendedor_id is not null and pg2.vendedor_id = pt.vendedor_id)
+           or (pt.discord_id is not null and pg2.discord_id = pt.discord_id))
+    where m.id = p_id
+    order by pg2.pago_em desc limit 1;
+    if pg.id is not null then v_nome := pg.vendedor_nome; end if;
   end if;
   if pg.id is not null then
     raise exception 'Não é possível cancelar o registro #%: o pagamento de % da semana de % a % já foi feito em % por %. O valor pago já inclui este bônus.',
@@ -6033,11 +6068,11 @@ $$;
 
 revoke execute on function public._notificar_registro(text, uuid) from public, anon, authenticated;
 revoke execute on function public.registrar_acao(text, boolean, numeric, text, jsonb) from public, anon;
-revoke execute on function public.registrar_meta_p1(text, text, numeric, text) from public, anon;
+revoke execute on function public.registrar_meta_p1(text, text, numeric, text, jsonb) from public, anon;
 revoke execute on function public.cancelar_registro(text, uuid, text) from public, anon;
 revoke execute on function public.registros_config() from public, anon;
 grant execute on function public.registrar_acao(text, boolean, numeric, text, jsonb) to authenticated;
-grant execute on function public.registrar_meta_p1(text, text, numeric, text) to authenticated;
+grant execute on function public.registrar_meta_p1(text, text, numeric, text, jsonb) to authenticated;
 grant execute on function public.cancelar_registro(text, uuid, text) to authenticated;
 grant execute on function public.registros_config() to authenticated;
 

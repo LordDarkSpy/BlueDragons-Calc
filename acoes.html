@@ -85,16 +85,27 @@
       <form id="form-p1" class="cartao" novalidate>
         <h2>🎯 Registrar entrada de P1</h2>
         <p class="dica" id="p1-regra"></p>
-        <label class="rotulo" for="p1-pegos">Itens pegos</label>
+        <div class="participantes">
+          <label class="rotulo" for="p1-membro-busca">🎯 P1 <span class="obrigatorio">*</span> <span class="opcional">(quem fez a entrada; o bônus vai para ele)</span></label>
+          <div id="p1-membros" class="participantes-escolhidos"></div>
+          <div class="participantes-busca">
+            <input id="p1-membro-busca" type="search" maxlength="60" autocomplete="off" placeholder="Digite para buscar o P1 no Discord…"
+              role="combobox" aria-expanded="false" aria-controls="p1-membro-opcoes">
+            <ul id="p1-membro-opcoes" class="participantes-opcoes" role="listbox" hidden></ul>
+          </div>
+          <p class="dica"><span id="p1-membros-fonte"></span> <button id="p1-membros-atualizar" type="button" class="botao botao-pequeno">🔄 Atualizar lista</button></p>
+        </div>
+        <label class="rotulo" for="p1-pegos">Itens pegos <span class="opcional">(opcional)</span></label>
         <textarea id="p1-pegos" maxlength="500" rows="2" placeholder="Ex.: 3 Pendrive, 1 Colete…"></textarea>
-        <label class="rotulo" for="p1-perdidos">Itens perdidos</label>
+        <label class="rotulo" for="p1-perdidos">Itens perdidos <span class="opcional">(opcional)</span></label>
         <textarea id="p1-perdidos" maxlength="500" rows="2" placeholder="Ex.: 1 Pistola…"></textarea>
         <div class="grade-form">
-          <div><label class="rotulo" for="p1-valor">Dinheiro sujo ganho</label>
+          <div><label class="rotulo" for="p1-valor">Dinheiro sujo ganho <span class="obrigatorio">*</span></label>
             <input id="p1-valor" type="text" inputmode="numeric" maxlength="22" autocomplete="off" placeholder="0"></div>
         </div>
         <label class="rotulo" for="p1-observacao">Observação <span class="opcional">(opcional)</span></label>
         <textarea id="p1-observacao" maxlength="300" rows="2"></textarea>
+        <p id="p1-divisao" class="acao-divisao"></p>
         <p id="p1-erro" class="status erro" hidden></p>
         <button id="p1-salvar" type="submit" class="botao-primario botao-bloco">✅ Registrar entrada</button>
       </form>
@@ -137,6 +148,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/acoes.js?v=5"></script>
+<script src="js/acoes.js?v=6"></script>
 </body>
 </html>

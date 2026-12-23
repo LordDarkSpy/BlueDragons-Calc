@@ -17,8 +17,7 @@
   const registros = { acao: [], p1: [] };
   let cancelando = null;
   let membros = [];        // opções: [{ id, nome, usuario, cadastrado }]
-  let participantes = [];  // escolhidos: [{ id, nome }] (id nulo = nome digitado)
-  let opcaoAtiva = -1;
+
   const pode = (p) => BD.pode(perfil, p);
   const permissaoDe = { acao: 'registrar_acao', p1: 'registrar_p1' };
   const tabelaDe = { acao: 'acoes', p1: 'metas_p1' };
@@ -32,6 +31,7 @@
     return Number.isFinite(n) ? n : NaN;
   }
   $('acao-valor').addEventListener('input', () => desenharParticipantes());
+  $('p1-valor').addEventListener('input', () => seletorP1.desenhar());
   ['acao-valor', 'p1-valor'].forEach((id) => $(id).addEventListener('blur', (e) => {
     const n = lerValor(e.target.value);
     if (n > 0) e.target.value = n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
@@ -87,8 +87,9 @@
     const { data } = await db.rpc('registros_config');
     if (data) cfg = data;
     $('acao-regra').textContent = `Registre cada ação feita. Quem registra é o responsável pela ação. Bônus de ${pctTexto(cfg.percentual_acao)} sobre o dinheiro ganho, dividido igualmente entre o responsável e os participantes, no pagamento da semana.`;
-    $('p1-regra').textContent = `Registre cada entrada da meta de P1. Bônus de ${pctTexto(cfg.percentual_p1)} sobre o dinheiro sujo, para quem registra, no pagamento da semana.`;
-    if (abas.includes('acao')) { carregarMembros(false); desenharParticipantes(); }
+    $('p1-regra').textContent = `Registre cada entrada da meta de P1, com o P1 que a fez. Bônus de ${pctTexto(cfg.percentual_p1)} sobre o dinheiro sujo, para o P1 informado, no pagamento da semana.`;
+    carregarMembros();
+    desenharParticipantes();
     const pedida = location.hash.replace('#', '');
     mostrarAba(abas.includes(pedida) ? pedida : abas[0]);
     BD.novidades(perfil);
@@ -131,7 +132,7 @@
       ? `<button type="button" class="botao-perigo botao-pequeno" data-cancelar="${esc(r.id)}">✖ Cancelar</button>` : '';
     const linhas = tipo === 'acao'
       ? `<strong>${esc(r.nome)}</strong> ${r.vitoria ? '<span class="etiqueta ativo">🏆 Vitória</span>' : '<span class="etiqueta inativo">💀 Derrota</span>'}`
-      : `<strong>Entrada de P1</strong>`;
+      : `<strong>Entrada de P1</strong>${r.p1_nome ? ` — 🎯 ${esc(r.p1_nome)}` : ''}`;
     // O responsável (quem registrou) entra na divisão; nos registros novos ele já é o primeiro da lista.
     const part = (r.participantes || []).slice();
     if (tipo === 'acao' && !part.some((x) => semAcento(x.nome) === semAcento(r.vendedor_nome))) part.unshift({ nome: r.vendedor_nome });
@@ -147,7 +148,8 @@
       ${corpo}
       <p>💰 ${tipo === 'acao' ? 'Ganho' : 'Dinheiro sujo'}: <strong>${formatarValor(r.valor)}</strong> · 🎁 bônus ${formatarValor(r.bonus)} (${pctTexto(r.percentual)})${tipo === 'acao' && part.length > 1 ? ` ÷ ${part.length} = <strong>${formatarValor(parte)}</strong> cada` : ''}</p>
       ${r.observacao ? `<p class="dica">📝 ${esc(r.observacao)}</p>` : ''}
-      <p class="dica">${tipo === 'acao' ? '👑 Responsável' : '👤'} ${esc(r.vendedor_nome)} · ${esc(BD.dataHoraBR(r.criado_em))}${r.cancelada ? ` · ✖ cancelado${r.cancelada_por ? ' por ' + esc(r.cancelada_por) : ''}${r.cancelada_motivo ? ': ' + esc(r.cancelada_motivo) : ''}` : ''}</p>
+      ${tipo === 'p1' ? `<p class="dica">🎁 Bônus para ${esc(r.p1_nome || r.vendedor_nome)}</p>` : ''}
+      <p class="dica">${tipo === 'acao' ? '👑 Responsável' : '👤 Registrado por'} ${esc(r.vendedor_nome)} · ${esc(BD.dataHoraBR(r.criado_em))}${r.cancelada ? ` · ✖ cancelado${r.cancelada_por ? ' por ' + esc(r.cancelada_por) : ''}${r.cancelada_motivo ? ': ' + esc(r.cancelada_motivo) : ''}` : ''}</p>
     </article>`;
   }
 
@@ -183,13 +185,12 @@
     $('acao-salvar').disabled = true;
     const { data, error } = await db.rpc('registrar_acao', {
       p_nome: nome, p_vitoria: resultado.value === 'vitoria', p_valor: valor, p_observacao: $('acao-observacao').value.trim() || null,
-      p_participantes: participantes,
+      p_participantes: seletorParticipantes.lista,
     });
     $('acao-salvar').disabled = false;
     if (error) return erro('acao-erro', BD.mensagemErro(error));
     $('form-acao').reset();
-    participantes = [];
-    desenharParticipantes();
+    seletorParticipantes.limpar();
     BD.toast(`⚔️ Ação #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}${Number(data.participantes) > 1 ? ` ÷ ${data.participantes} = ${formatarValor(data.parte)} cada` : ''}` : ''}.`, 'ok');
     carregar();
   });
@@ -199,141 +200,184 @@
     const pegos = $('p1-pegos').value.trim();
     const perdidos = $('p1-perdidos').value.trim();
     const valor = lerValor($('p1-valor').value);
-    if (!(valor >= 0)) return erro('p1-erro', 'Dinheiro sujo inválido.');
-    if (!pegos && !perdidos && !valor) return erro('p1-erro', 'Informe os itens pegos, os itens perdidos ou o dinheiro sujo ganho.');
+    const p1 = seletorP1.lista[0];
+    if (!p1) return erro('p1-erro', 'Informe o P1 (o membro que fez a entrada).');
+    if (!(valor > 0)) return erro('p1-erro', 'Informe o dinheiro sujo ganho.');
     erro('p1-erro', '');
     $('p1-salvar').disabled = true;
     const { data, error } = await db.rpc('registrar_meta_p1', {
       p_itens_pegos: pegos || null, p_itens_perdidos: perdidos || null, p_valor: valor, p_observacao: $('p1-observacao').value.trim() || null,
+      p_p1: p1,
     });
     $('p1-salvar').disabled = false;
     if (error) return erro('p1-erro', BD.mensagemErro(error));
     $('form-p1').reset();
-    BD.toast(`🎯 Entrada de P1 #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}` : ''}.`, 'ok');
+    seletorP1.limpar();
+    BD.toast(`🎯 Entrada de P1 #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)} para ${data.p1}` : ''}.`, 'ok');
     carregar();
   });
 
-  // ---------------------------------------------------------------- participantes
-  // Lista: membros do servidor do Discord (lidos pelo bot) + cadastrados no site. Dá para digitar um nome fora da lista.
+  // ---------------------------------------------------------------- membros do Discord
+  // Lista: membros do servidor do Discord (pelo apelido no servidor, lidos pelo bot) + cadastrados no site; ao digitar,
+  // busca também direto no Discord. Dá para digitar um nome fora da lista. Um seletor por campo: os participantes da
+  // ação (vários) e o P1 da meta (um só).
 
-  const semAcento = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-
-  async function carregarMembros(atualizar) {
-    const botao = $('acao-participantes-atualizar');
-    botao.disabled = true;
-    const { data, error } = await db.rpc('participantes_opcoes', { p_atualizar: !!atualizar });
-    botao.disabled = false;
-    if (error) { $('acao-participantes-fonte').textContent = BD.mensagemErro(error); return; }
-    membros = data.membros || [];
-    $('acao-participantes-fonte').textContent = data.discord
-      ? `${membros.length} membros do Discord, pelo apelido no servidor${data.atualizado_em ? ` (lista de ${BD.dataHoraBR(data.atualizado_em)})` : ''}. Não achou? Digite o nome e tecle Enter.`
-      : `Lista do Discord indisponível${data.erro ? ': ' + data.erro : ''}. Digite para buscar no Discord, ou o nome e tecle Enter.`;
-    filtrarOpcoes();
-  }
-  $('acao-participantes-atualizar').addEventListener('click', () => carregarMembros(false));
-
+  const semAcento = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
   const meuId = () => (perfil && perfil.discord_id) || null;
-  function desenharParticipantes() {
-    const eu = `<span class="participante-chip participante-responsavel" title="Quem registra é o responsável e sempre entra na divisão do bônus">👑 ${esc((perfil && (perfil.nome || perfil.apelido)) || 'Você')} (responsável)</span>`;
-    $('acao-participantes').innerHTML = eu + participantes.map((x, i) => `<span class="participante-chip" title="${esc(x.id ? 'Membro do Discord' : 'Nome digitado')}">
-      ${x.id ? '' : '✍️ '}${esc(x.nome)}<button type="button" data-tirar="${i}" aria-label="Tirar ${esc(x.nome)}">✕</button></span>`).join('');
-    const total = participantes.length + 1;
-    $('acao-participantes-qtd').hidden = false;
-    $('acao-participantes-qtd').textContent = total;
-    // Prévia da divisão do bônus.
-    const valor = lerValor($('acao-valor').value);
-    const bonus = Math.round(Math.round(valor > 0 ? valor : 0) * Number(cfg.percentual_acao || 0));
-    $('acao-divisao').textContent = bonus > 0
-      ? `🎁 Bônus ${formatarValor(bonus)} ÷ ${total} = ${formatarValor(Math.round(bonus / total))} para cada`
-      : '';
-  }
-  $('acao-participantes').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-tirar]');
-    if (!b) return;
-    participantes.splice(Number(b.dataset.tirar), 1);
-    desenharParticipantes();
-    filtrarOpcoes();
-  });
+  const seletores = [];
+  let membrosInfo = '';
 
-  let visiveis = [];
-  function filtrarOpcoes() {
-    const busca = $('acao-participante-busca');
-    const ul = $('acao-participante-opcoes');
-    const q = semAcento(busca.value.trim());
-    const ja = new Set(participantes.map((x) => x.id || semAcento(x.nome)));
-    if (meuId()) ja.add(meuId());
-    visiveis = q && document.activeElement === busca
-      ? membros.filter((m) => !ja.has(m.id) && (semAcento(m.nome).includes(q) || semAcento(m.usuario).includes(q))).slice(0, 30)
-      : [];
-    opcaoAtiva = visiveis.length ? 0 : -1;
-    ul.innerHTML = visiveis.map((m, i) => `<li role="option" data-opcao="${i}" aria-selected="${i === opcaoAtiva}">${esc(m.nome)}${m.usuario && semAcento(m.usuario) !== semAcento(m.nome) ? `<small>@${esc(m.usuario)}</small>` : ''}${m.cadastrado ? '<small>· cadastrado</small>' : ''}</li>`).join('')
-      + (q && document.activeElement === busca && !ja.has(q) ? `<li role="option" data-opcao="novo" aria-selected="${opcaoAtiva === -1}">✍️ Adicionar "${esc(busca.value.trim())}" (fora da lista)</li>` : '');
-    ul.hidden = !ul.children.length;
-    busca.setAttribute('aria-expanded', String(!ul.hidden));
+  async function carregarMembros() {
+    const { data, error } = await db.rpc('participantes_opcoes', { p_atualizar: false });
+    membrosInfo = error ? BD.mensagemErro(error)
+      : data.discord
+        ? `${(data.membros || []).length} membros do Discord, pelo apelido no servidor${data.atualizado_em ? ` (lista de ${BD.dataHoraBR(data.atualizado_em)})` : ''}. Não achou? Digite o nome e tecle Enter.`
+        : `Lista do Discord indisponível${data.erro ? ': ' + data.erro : ''}. Digite para buscar no Discord, ou o nome e tecle Enter.`;
+    if (!error) membros = data.membros || [];
+    seletores.forEach((x) => x.atualizar());
   }
 
-  function escolher(op) {
-    const busca = $('acao-participante-busca');
-    if (participantes.length >= 100) return BD.toast('No máximo 100 participantes.', 'erro');
-    if (op === 'novo') {
-      const nome = busca.value.replace(/\s+/g, ' ').trim().slice(0, 60);
-      if (nome && !participantes.some((x) => !x.id && semAcento(x.nome) === semAcento(nome))) participantes.push({ id: null, nome });
-    } else if (visiveis[op]) {
-      participantes.push({ id: visiveis[op].id, nome: visiveis[op].nome });
+  function juntarMembros(lista) {
+    const porId = new Map(membros.map((m) => [m.id, m]));
+    lista.forEach((m) => porId.set(m.id, { ...porId.get(m.id), ...m }));
+    membros = [...porId.values()].sort((a, b) => semAcento(a.nome).localeCompare(semAcento(b.nome)));
+  }
+
+  // o: { prefixo (ids: <prefixo>s, <prefixo>-busca, <prefixo>-opcoes, <prefixo>s-fonte, <prefixo>s-atualizar),
+  //      unico (um só), fixo (html do chip fixo, ex.: o responsável), excluir (ids que não aparecem), aoMudar }
+  function criarSeletor(o) {
+    const busca = $(`${o.prefixo}-busca`);
+    const ul = $(`${o.prefixo}-opcoes`);
+    const caixa = $(`${o.prefixo}s`);
+    const fonte = $(`${o.prefixo}s-fonte`);
+    const sel = { lista: [] };
+    let visiveis = [];
+
+    function desenhar() {
+      caixa.innerHTML = (o.fixo ? o.fixo() : '') + sel.lista.map((x, i) => `<span class="participante-chip" title="${esc(x.id ? 'Membro do Discord' : 'Nome digitado')}">
+        ${x.id ? '' : '✍️ '}${esc(x.nome)}<button type="button" data-tirar="${i}" aria-label="Tirar ${esc(x.nome)}">✕</button></span>`).join('');
+      // Um só (P1): escolhido, o campo de busca some até tirar.
+      busca.closest('.participantes-busca').hidden = !!(o.unico && sel.lista.length);
+      if (o.aoMudar) o.aoMudar(sel);
     }
-    busca.value = '';
-    desenharParticipantes();
-    filtrarOpcoes();
-    busca.focus();
+    function filtrar() {
+      const q = semAcento(busca.value.trim());
+      const ja = new Set(sel.lista.map((x) => x.id || semAcento(x.nome)));
+      (o.excluir ? o.excluir() : []).forEach((id) => id && ja.add(id));
+      const aberto = q && document.activeElement === busca;
+      visiveis = aberto
+        ? membros.filter((m) => !ja.has(m.id) && (semAcento(m.nome).includes(q) || semAcento(m.usuario).includes(q))).slice(0, 30)
+        : [];
+      ul.innerHTML = visiveis.map((m, i) => `<li role="option" data-opcao="${i}" aria-selected="${i === 0}">${esc(m.nome)}${m.usuario && semAcento(m.usuario) !== semAcento(m.nome) ? `<small>@${esc(m.usuario)}</small>` : ''}${m.cadastrado ? '<small>· cadastrado</small>' : ''}</li>`).join('')
+        + (aberto ? `<li role="option" data-opcao="novo" aria-selected="${!visiveis.length}">✍️ Adicionar "${esc(busca.value.trim())}" (fora da lista)</li>` : '');
+      ul.hidden = !ul.children.length;
+      busca.setAttribute('aria-expanded', String(!ul.hidden));
+    }
+    function escolher(op) {
+      if (!o.unico && sel.lista.length >= 100) return BD.toast('No máximo 100 participantes.', 'erro');
+      let novo = null;
+      if (op === 'novo') {
+        const nome = busca.value.replace(/\s+/g, ' ').trim().slice(0, 60);
+        if (nome && !sel.lista.some((x) => !x.id && semAcento(x.nome) === semAcento(nome))) novo = { id: null, nome };
+      } else if (visiveis[op]) {
+        novo = { id: visiveis[op].id, nome: visiveis[op].nome };
+      }
+      if (novo) sel.lista = o.unico ? [novo] : sel.lista.concat(novo);
+      busca.value = '';
+      desenhar();
+      filtrar();
+      if (!o.unico) busca.focus();
+    }
+
+    caixa.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-tirar]');
+      if (!b) return;
+      sel.lista.splice(Number(b.dataset.tirar), 1);
+      desenhar();
+      filtrar();
+      if (o.unico) busca.focus();
+    });
+    let timer = null;
+    let seq = 0;
+    busca.addEventListener('input', () => {
+      filtrar();
+      clearTimeout(timer);
+      const q = busca.value.trim();
+      if (q.length < 2) return;
+      timer = setTimeout(async () => {
+        const n = ++seq;
+        const { data } = await db.rpc('buscar_membros_discord', { p_texto: q });
+        if (n !== seq || !Array.isArray(data) || !data.length) return;
+        juntarMembros(data);
+        filtrar();
+      }, 350);
+    });
+    busca.addEventListener('focus', filtrar);
+    busca.addEventListener('blur', () => setTimeout(filtrar, 150));
+    busca.addEventListener('keydown', (e) => {
+      const itens = ul.querySelectorAll('li');
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (!itens.length) return;
+        e.preventDefault();
+        const atual = [...itens].findIndex((li) => li.getAttribute('aria-selected') === 'true');
+        const prox = (atual + (e.key === 'ArrowDown' ? 1 : -1) + itens.length) % itens.length;
+        itens.forEach((li, i) => li.setAttribute('aria-selected', String(i === prox)));
+        itens[prox].scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        e.preventDefault(); // não envia o formulário
+        const li = [...itens].find((x) => x.getAttribute('aria-selected') === 'true');
+        if (li) escolher(li.dataset.opcao === 'novo' ? 'novo' : Number(li.dataset.opcao));
+      } else if (e.key === 'Backspace' && !busca.value && sel.lista.length && !o.unico) {
+        sel.lista.pop();
+        desenhar();
+      } else if (e.key === 'Escape') {
+        busca.value = '';
+        filtrar();
+      }
+    });
+    ul.addEventListener('mousedown', (e) => {
+      const li = e.target.closest('[data-opcao]');
+      if (!li) return;
+      e.preventDefault(); // mantém o foco no campo
+      escolher(li.dataset.opcao === 'novo' ? 'novo' : Number(li.dataset.opcao));
+    });
+    $(`${o.prefixo}s-atualizar`).addEventListener('click', carregarMembros);
+
+    sel.atualizar = () => { fonte.textContent = membrosInfo; filtrar(); };
+    sel.limpar = () => { sel.lista = []; busca.value = ''; desenhar(); };
+    sel.desenhar = desenhar;
+    seletores.push(sel);
+    desenhar();
+    return sel;
   }
 
-  // Ao digitar, busca também direto no Discord (pelo começo do apelido / usuário) e junta à lista.
-  let buscaTimer = null;
-  let buscaSeq = 0;
-  $('acao-participante-busca').addEventListener('input', () => {
-    filtrarOpcoes();
-    clearTimeout(buscaTimer);
-    const q = $('acao-participante-busca').value.trim();
-    if (q.length < 2) return;
-    buscaTimer = setTimeout(async () => {
-      const seq = ++buscaSeq;
-      const { data } = await db.rpc('buscar_membros_discord', { p_texto: q });
-      if (seq !== buscaSeq || !Array.isArray(data) || !data.length) return;
-      const porId = new Map(membros.map((m) => [m.id, m]));
-      data.forEach((m) => porId.set(m.id, { ...porId.get(m.id), ...m }));
-      membros = [...porId.values()].sort((a, b) => semAcento(a.nome).localeCompare(semAcento(b.nome)));
-      filtrarOpcoes();
-    }, 350);
+  // Participantes da ação: o responsável (quem registra) fica fixo e sempre entra na divisão do bônus.
+  const seletorParticipantes = criarSeletor({
+    prefixo: 'acao-participante',
+    fixo: () => `<span class="participante-chip participante-responsavel" title="Quem registra é o responsável e sempre entra na divisão do bônus">👑 ${esc((perfil && (perfil.nome || perfil.apelido)) || 'Você')} (responsável)</span>`,
+    excluir: () => [meuId()],
+    aoMudar: (sel) => {
+      const total = sel.lista.length + 1;
+      $('acao-participantes-qtd').hidden = false;
+      $('acao-participantes-qtd').textContent = total;
+      const valor = lerValor($('acao-valor').value);
+      const bonus = Math.round(Math.round(valor > 0 ? valor : 0) * Number(cfg.percentual_acao || 0));
+      $('acao-divisao').textContent = bonus > 0
+        ? `🎁 Bônus ${formatarValor(bonus)} ÷ ${total} = ${formatarValor(Math.round(bonus / total))} para cada` : '';
+    },
   });
-  $('acao-participante-busca').addEventListener('focus', filtrarOpcoes);
-  $('acao-participante-busca').addEventListener('blur', () => setTimeout(filtrarOpcoes, 150));
-  $('acao-participante-busca').addEventListener('keydown', (e) => {
-    const itens = $('acao-participante-opcoes').querySelectorAll('li');
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      if (!itens.length) return;
-      e.preventDefault();
-      const total = itens.length;
-      const atual = [...itens].findIndex((li) => li.getAttribute('aria-selected') === 'true');
-      const prox = (atual + (e.key === 'ArrowDown' ? 1 : -1) + total) % total;
-      itens.forEach((li, i) => li.setAttribute('aria-selected', String(i === prox)));
-      itens[prox].scrollIntoView({ block: 'nearest' });
-    } else if (e.key === 'Enter') {
-      e.preventDefault(); // não envia o formulário
-      const sel = [...itens].find((li) => li.getAttribute('aria-selected') === 'true');
-      if (sel) escolher(sel.dataset.opcao === 'novo' ? 'novo' : Number(sel.dataset.opcao));
-    } else if (e.key === 'Backspace' && !e.target.value && participantes.length) {
-      participantes.pop();
-      desenharParticipantes();
-    } else if (e.key === 'Escape') {
-      e.target.value = '';
-      filtrarOpcoes();
-    }
-  });
-  $('acao-participante-opcoes').addEventListener('mousedown', (e) => {
-    const li = e.target.closest('[data-opcao]');
-    if (!li) return;
-    e.preventDefault(); // mantém o foco no campo
-    escolher(li.dataset.opcao === 'novo' ? 'novo' : Number(li.dataset.opcao));
+  const desenharParticipantes = () => seletorParticipantes.desenhar();
+
+  // P1 da meta: um só; o bônus da entrada vai para ele.
+  const seletorP1 = criarSeletor({
+    prefixo: 'p1-membro',
+    unico: true,
+    aoMudar: (sel) => {
+      const valor = lerValor($('p1-valor').value);
+      const bonus = Math.round(Math.round(valor > 0 ? valor : 0) * Number(cfg.percentual_p1 || 0));
+      const p1 = sel.lista[0];
+      $('p1-divisao').textContent = bonus > 0 && p1 ? `🎁 Bônus ${formatarValor(bonus)} para ${p1.nome}` : '';
+    },
   });
 
   // ---------------------------------------------------------------- cancelar
