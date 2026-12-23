@@ -5884,7 +5884,7 @@ begin
     select discord_id into v_discord from public.vendedores where id = m.vendedor_id;
     v_pct := replace(trim_scale(round(m.percentual * 100, 2))::text, '.', ',') || '%';
     v_campos := jsonb_build_array(
-      jsonb_build_object('name', '🎯 P1', 'value', coalesce('<@' || nullif(m.p1_discord_id, '') || '>' || E'\n', '') || coalesce(m.p1_nome, m.vendedor_nome), 'inline', true));
+      jsonb_build_object('name', '🎯 P1', 'value', coalesce('<@' || nullif(m.p1_discord_id, '') || '>', m.p1_nome, m.vendedor_nome), 'inline', true));
     if m.itens_pegos is not null then
       v_campos := v_campos || jsonb_build_object('name', '📦 Itens pegos', 'value', left(m.itens_pegos, 1024));
     end if;
@@ -5899,7 +5899,7 @@ begin
       v_campos := v_campos || jsonb_build_object('name', '📝 Observação', 'value', left(m.observacao, 1024));
     end if;
     v_corpo := jsonb_build_object(
-      'title', left('🎯 Meta P1 #' || m.numero || coalesce(' — ' || m.p1_nome, ''), 256),
+      'title', '🎯 Meta P1 #' || m.numero,
       'color', 15774258,
       'fields', v_campos,
       'timestamp', to_char(m.criado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
