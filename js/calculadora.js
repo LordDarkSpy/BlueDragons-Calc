@@ -38,6 +38,7 @@
   let parcerias = [];
   let sessao = null; // { id, nome, registra } do usuário logado
   let comParceria = false;
+  let seletorMembro = null; // membro do Discord (cliente da venda para membro)
   let membro = false; // venda para membro (só lavagem): taxa de membro e sem comissão
   let totalAtual = 0;
   let totalSucesso = 0;
@@ -435,13 +436,16 @@
   function dadosLavagem() {
     const servico = selecionados().find((p) => p.servico);
     if (!servico) return null;
+    const escolhido = membro ? seletorMembro.valor() : null;
     return {
       produto_id: servico.id,
       valor: contaServico(servico).bruto,
       com_parceria: comParceria,
       membro,
       parceria_id: comParceria ? els.selectParceria.value || null : null,
-      nome: comParceria ? (els.selectParceria.value ? els.selectParceria.selectedOptions[0].textContent : '') : els.cliente.value.trim(),
+      membro_discord_id: escolhido ? escolhido.id : null,
+      nome: comParceria ? (els.selectParceria.value ? els.selectParceria.selectedOptions[0].textContent : '')
+        : membro ? (escolhido ? escolhido.nome : '') : els.cliente.value.trim(),
     };
   }
 
@@ -467,6 +471,12 @@
       els.selectParceria.classList.add('invalido');
       els.selectParceria.focus();
       return mostrarStatus('Selecione o parceiro (cliente da venda) antes de adicionar à fila.', 'erro');
+    }
+    // Venda para membro: o cliente é um membro do Discord, escolhido na lista.
+    if (membro && !seletorMembro.valor()) {
+      seletorMembro.busca.classList.add('invalido');
+      seletorMembro.focar();
+      return mostrarStatus('Selecione o membro do Discord (cliente da venda) antes de adicionar à fila.', 'erro');
     }
     const tipo = {
       comParceria,
@@ -596,10 +606,16 @@
     produtos.forEach((p) => { quantidades[p.id] = 0; atualizarLinha(p); });
     els.observacao.value = '';
     els.cliente.value = '';
+    seletorMembro.definir(null);
     atualizarResumo();
   }
 
   // ---------------------------------------------------------------- eventos
+
+  $('campo-membro-seletor').innerHTML = BD.htmlSeletorMembro('venda');
+  seletorMembro = BD.seletorMembro($('campo-membro'), 'venda', { aoEscolher: () => mostrarStatus('', ''), aoErro: (t) => mostrarStatus(t, 'erro') });
+  // a lista exige login e permissão de agendar lavagem
+  seletorMembro.busca.addEventListener('focus', () => { if (sessao && podeAgendarLavagem()) seletorMembro.carregar(); });
 
   els.radios.forEach((radio) => {
     radio.addEventListener('change', () => {
@@ -607,7 +623,10 @@
       membro = document.querySelector('input[name="parceria"]:checked').value === 'membro';
       // Na parceria, o parceiro é o cliente; na pista, o cliente é opcional.
       els.campoParceria.hidden = !comParceria;
-      els.campoCliente.hidden = comParceria;
+      els.campoCliente.hidden = comParceria || membro;
+      // Para membro, o cliente é escolhido na lista do Discord.
+      $('campo-membro').hidden = !membro;
+      if (membro && sessao && podeAgendarLavagem()) seletorMembro.carregar();
       els.selectParceria.classList.remove('invalido');
       produtos.forEach(atualizarLinha);
       atualizarResumo();
