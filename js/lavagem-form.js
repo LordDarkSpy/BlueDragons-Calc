@@ -124,7 +124,14 @@
           <select id="lavagem-servico"></select>
         </div>
         <div class="grade-form">
-          <div><label class="rotulo" for="lavagem-nome">Nome <span class="obrigatorio">*</span></label>
+          <div id="lavagem-membro-bloco" hidden><label class="rotulo" for="lavagem-membro-busca">Membro do Discord <span class="obrigatorio">*</span></label>
+            <div id="lavagem-membro-escolhido" class="participantes-escolhidos"></div>
+            <div class="participantes-busca">
+              <input id="lavagem-membro-busca" type="search" maxlength="60" autocomplete="off" placeholder="Digite para buscar o membro…"
+                role="combobox" aria-expanded="false" aria-controls="lavagem-membro-opcoes" aria-autocomplete="list">
+              <ul id="lavagem-membro-opcoes" class="participantes-opcoes" role="listbox" hidden></ul>
+            </div></div>
+          <div id="lavagem-nome-bloco"><label class="rotulo" for="lavagem-nome">Nome <span class="obrigatorio">*</span></label>
             <input id="lavagem-nome" type="text" maxlength="60" autocomplete="off" placeholder="Nome do cliente"></div>
           <div><label class="rotulo" for="lavagem-id">ID <span class="obrigatorio">*</span></label>
             <input id="lavagem-id" type="text" maxlength="30" autocomplete="off" placeholder="Passaporte (ex.: 10234)"></div>
@@ -162,6 +169,7 @@
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.hidden) BD.fecharModal(modal); });
     modal.querySelectorAll('input[name="lavagem-tipo"]').forEach((r) => r.addEventListener('change', () => {
       $('lavagem-parceria-bloco').hidden = !comParceria() || !opcoes.parcerias.length;
+      ajustarMembro();
       atualizarPrevia();
     }));
     ['lavagem-servico', 'lavagem-valor'].forEach((id) => $(id).addEventListener('input', atualizarPrevia));
@@ -182,6 +190,112 @@
       if ($('lavagem-parceria').value && !$('lavagem-nome').value.trim()) $('lavagem-nome').value = p.textContent;
     });
     modal.querySelector('form').addEventListener('submit', salvar);
+    prepararMembro();
+  }
+
+  // ---------------------------------------------------------------- membro do Discord (lavagem para membro)
+  // Só vale quem está na lista (servidor do Discord + cadastrados); ao digitar, busca também direto no Discord.
+  let membros = null;       // [{ id, nome, usuario, cadastrado }]; nulo = ainda não carregou
+  let membroEscolhido = null; // { id, nome }
+  let membrosVisiveis = [];
+  const semAcento = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+  function juntarMembros(lista) {
+    const porId = new Map((membros || []).map((m) => [m.id, m]));
+    lista.forEach((m) => { if (m.id) porId.set(m.id, { ...porId.get(m.id), ...m }); });
+    membros = [...porId.values()].sort((a, b) => semAcento(a.nome).localeCompare(semAcento(b.nome)));
+  }
+
+  // Mostra o seletor de membro no lugar do nome quando o tipo é Membro.
+  function ajustarMembro() {
+    const m = ehMembro();
+    campo('lavagem-membro-bloco').hidden = !m;
+    campo('lavagem-nome-bloco').hidden = m;
+    if (!m) return;
+    campo('lavagem-membro-escolhido').innerHTML = membroEscolhido
+      ? `<span class="participante-chip" title="Membro do Discord">🐉 ${esc(membroEscolhido.nome)}<button type="button" data-tirar-membro aria-label="Trocar o membro">✕</button></span>` : '';
+    campo('lavagem-membro-busca').closest('.participantes-busca').hidden = !!membroEscolhido;
+    if (!membros) {
+      membros = [];
+      BD.db.rpc('participantes_opcoes', { p_atualizar: false }).then(({ data, error }) => {
+        if (error) { membros = null; return mostrarErro(BD.mensagemErro(error)); }
+        juntarMembros(data.membros || []);
+        filtrarMembros();
+      });
+    }
+  }
+
+  function filtrarMembros() {
+    const busca = campo('lavagem-membro-busca');
+    const ul = campo('lavagem-membro-opcoes');
+    const q = semAcento(busca.value.trim());
+    const aberto = !!q && document.activeElement === busca;
+    membrosVisiveis = aberto ? (membros || []).filter((m) => semAcento(m.nome).includes(q) || semAcento(m.usuario).includes(q)).slice(0, 30) : [];
+    ul.innerHTML = membrosVisiveis.map((m, i) => `<li role="option" data-membro="${i}" aria-selected="${i === 0}">${esc(m.nome)}${m.usuario && semAcento(m.usuario) !== semAcento(m.nome) ? `<small>@${esc(m.usuario)}</small>` : ''}</li>`).join('')
+      + (aberto && !membrosVisiveis.length ? '<li aria-disabled="true">Nenhum membro com esse nome no Discord</li>' : '');
+    ul.hidden = !aberto;
+    busca.setAttribute('aria-expanded', String(aberto));
+  }
+
+  function escolherMembro(i) {
+    const m = membrosVisiveis[i];
+    if (!m) return;
+    membroEscolhido = { id: m.id, nome: m.nome };
+    campo('lavagem-membro-busca').value = '';
+    campo('lavagem-membro-busca').classList.remove('invalido');
+    filtrarMembros();
+    ajustarMembro();
+    campo('lavagem-id').focus();
+  }
+
+  function prepararMembro() {
+    const busca = campo('lavagem-membro-busca');
+    const ul = campo('lavagem-membro-opcoes');
+    let timer = null;
+    let seq = 0;
+    busca.addEventListener('input', () => {
+      filtrarMembros();
+      clearTimeout(timer);
+      const n = ++seq;
+      const q = busca.value.trim();
+      if (q.length < 2) return;
+      timer = setTimeout(async () => {
+        const { data } = await BD.db.rpc('buscar_membros_discord', { p_texto: q });
+        if (n !== seq || !Array.isArray(data) || !data.length) return;
+        juntarMembros(data);
+        filtrarMembros();
+      }, 350);
+    });
+    busca.addEventListener('focus', filtrarMembros);
+    busca.addEventListener('blur', () => setTimeout(filtrarMembros, 150));
+    busca.addEventListener('keydown', (e) => {
+      const itens = [...ul.querySelectorAll('[data-membro]')];
+      const atual = itens.findIndex((li) => li.getAttribute('aria-selected') === 'true');
+      if (e.key === 'Enter') {
+        e.preventDefault(); // não envia o formulário
+        if (atual >= 0) escolherMembro(atual);
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && itens.length) {
+        e.preventDefault();
+        const prox = (atual + (e.key === 'ArrowDown' ? 1 : -1) + itens.length) % itens.length;
+        itens.forEach((li, i) => li.setAttribute('aria-selected', String(i === prox)));
+        itens[prox].scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Escape' && busca.value) {
+        e.stopPropagation(); // limpa a busca sem fechar o formulário
+        busca.value = '';
+        filtrarMembros();
+      }
+    });
+    ul.addEventListener('mousedown', (e) => {
+      e.preventDefault(); // mantém o foco no campo
+      const li = e.target.closest('[data-membro]');
+      if (li) escolherMembro(Number(li.dataset.membro));
+    });
+    campo('lavagem-membro-escolhido').addEventListener('click', (e) => {
+      if (!e.target.closest('[data-tirar-membro]')) return;
+      membroEscolhido = null;
+      ajustarMembro();
+      campo('lavagem-membro-busca').focus();
+    });
   }
 
   const campo = (id) => modal.querySelector('#' + id);
@@ -255,6 +369,10 @@
       : ini.membro ? '🐉 <strong>Membro</strong> <span class="dica">(da calculadora; sem comissão)</span>'
         : '🛣️ <strong>Pista</strong> <span class="dica">(da calculadora)</span>';
     campo('lavagem-nome').value = ini.nome || '';
+    // Membro: o já escolhido (ao editar) ou, vindo da calculadora, o nome digitado vira a busca.
+    membroEscolhido = ini.membro && ini.membro_discord_id ? { id: ini.membro_discord_id, nome: ini.nome } : null;
+    campo('lavagem-membro-busca').value = ini.membro && !membroEscolhido ? ini.nome || '' : '';
+    ajustarMembro();
     campo('lavagem-id').value = ini.id_cliente || '';
     campo('lavagem-contato').value = ini.contato || '';
     campo('lavagem-valor').value = valorCampo(ini.valor);
@@ -267,8 +385,9 @@
     campo('lavagem-salvar').disabled = false;
     mostrarErro('');
     atualizarPrevia();
-    const primeiro = ['lavagem-nome', 'lavagem-id', 'lavagem-valor'].map(campo).find((c) => !c.value.trim());
-    BD.abrirModal(modal, primeiro || campo('lavagem-nome'));
+    const primeiro = ini.membro && !membroEscolhido ? campo('lavagem-membro-busca')
+      : [ini.membro ? null : 'lavagem-nome', 'lavagem-id', 'lavagem-valor'].filter(Boolean).map(campo).find((c) => !c.value.trim());
+    BD.abrirModal(modal, primeiro || campo('lavagem-id'));
   };
 
   async function salvar(e) {
@@ -276,12 +395,12 @@
     const l = opcoes.lavagem || null;
     const ini = l || opcoes.inicial || {};
     const dados = {
-      nome: campo('lavagem-nome').value.trim(),
+      nome: ehMembro() ? (membroEscolhido ? membroEscolhido.nome : '') : campo('lavagem-nome').value.trim(),
       id_cliente: campo('lavagem-id').value.trim(),
       contato: campo('lavagem-contato').value.trim(),
       valor: lerValor(campo('lavagem-valor').value),
     };
-    const faltando = [['lavagem-nome', dados.nome.length < 2, 'o nome'], ['lavagem-id', !dados.id_cliente, 'o ID'], ['lavagem-valor', !(dados.valor > 0), 'o valor a lavar']].filter((x) => x[1]);
+    const faltando = [ehMembro() ? ['lavagem-membro-busca', !membroEscolhido, 'o membro do Discord (selecione na lista)'] : ['lavagem-nome', dados.nome.length < 2, 'o nome'], ['lavagem-id', !dados.id_cliente, 'o ID'], ['lavagem-valor', !(dados.valor > 0), 'o valor a lavar']].filter((x) => x[1]);
     modal.querySelectorAll('.invalido').forEach((c) => c.classList.remove('invalido'));
     if (faltando.length) {
       faltando.forEach(([id]) => campo(id).classList.add('invalido'));
@@ -303,6 +422,7 @@
       p_observacao: campo('lavagem-observacao').value.trim() || null,
       p_venda_id: l ? null : (ini.venda_id || null),
       p_membro: ehMembro(),
+      p_membro_discord_id: ehMembro() ? membroEscolhido.id : null,
       p_pago_antecipado: campo('lavagem-pago').disabled ? null : campo('lavagem-pago').checked,
     });
     botao.disabled = false;

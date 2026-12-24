@@ -4830,6 +4830,8 @@ begin
 end $$;
 -- Lavagem para membro: o membro paga só a taxa de membro do serviço e a venda não tem comissão.
 alter table public.lavagens add column if not exists membro boolean not null default false;
+-- O membro é escolhido na lista do Discord (obrigatório ao agendar ou editar); nulo só nas lavagens antigas.
+alter table public.lavagens add column if not exists membro_discord_id text;
 -- Lavagens de membro ainda sem venda: refaz a conta (membro paga só o custo; nada fica para a organização).
 update public.lavagens l set valor_organizacao = s.valor_organizacao, valor_cliente = s.valor_cliente,
   taxa_cliente = public._taxa_custo(l.valor, s.valor_maquina, s.valor_secagem), discord_ok = false
@@ -4999,7 +5001,7 @@ begin
       'description', left(
         '👤 **' || l.nome || '**' || E'\n'
         || '🆔 `' || l.id_cliente || '`' || coalesce('  ·  📞 `' || l.contato || '`', '') || E'\n'
-        || case when l.membro then '🐉 Membro' when l.com_parceria then '🤝 Parceria' || coalesce(' — ' || l.parceria_nome, '') else '🛣️ Pista' end
+        || case when l.membro then '🐉 Membro' || coalesce(' — <@' || l.membro_discord_id || '>', '') when l.com_parceria then '🤝 Parceria' || coalesce(' — ' || l.parceria_nome, '') else '🛣️ Pista' end
         || case when l.pago_antecipado then E'\n💵 **PAGO** ao cliente (antecipado)' else '' end
         || E'\n\n' || v_situacao, 4000),
       'fields', jsonb_build_array(
@@ -5158,6 +5160,7 @@ revoke execute on function public._lavagens_discord_tentar() from public, anon, 
 -- p_venda_id: venda da calculadora que originou a lavagem (opcional). p_membro: lavagem para membro (sem parceria).
 drop function if exists public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid);
 drop function if exists public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid, boolean);
+drop function if exists public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid, boolean, boolean);
 create or replace function public.salvar_lavagem(
   p_id uuid,
   p_produto_id uuid,
@@ -5170,7 +5173,8 @@ create or replace function public.salvar_lavagem(
   p_observacao text default null,
   p_venda_id uuid default null,
   p_membro boolean default false,
-  p_pago_antecipado boolean default null   -- cliente pago antecipado (null = não muda)
+  p_pago_antecipado boolean default null,  -- cliente pago antecipado (null = não muda)
+  p_membro_discord_id text default null    -- lavagem para membro: quem é, no Discord (obrigatório; o nome vem de lá)
 )
 returns jsonb
 language plpgsql volatile security definer
@@ -5190,6 +5194,8 @@ declare
   v_id_cliente text := left(regexp_replace(btrim(coalesce(p_id_cliente, '')), '\s+', ' ', 'g'), 30);
   v_com boolean := coalesce(p_com_parceria, false);
   v_membro boolean := coalesce(p_membro, false) and not coalesce(p_com_parceria, false);
+  v_membro_id text := nullif(btrim(coalesce(p_membro_discord_id, '')), '');
+  v_membro_nome text;
   v_plano jsonb;
   v_taxa_lav numeric;
   v_minutos numeric;
@@ -5208,6 +5214,19 @@ begin
 
   select * into p from public.produtos where id = p_produto_id and servico;
   if p.id is null or (not p.ativo and p.id is distinct from l.produto_id) then raise exception 'Escolha o serviço de lavagem.'; end if;
+  -- Membro: tem de ser alguém do servidor do Discord (ou cadastrado); o nome da lavagem é o dele.
+  if v_membro then
+    if v_membro_id is null then raise exception 'Selecione o membro do Discord na lista. Se o campo não aparecer, recarregue a página.'; end if;
+    v_membro_nome := coalesce(
+      (select d.nome from public.discord_membros d where d.discord_id = v_membro_id),
+      (select coalesce(v.nome_discord, v.nome) from public.vendedores v where v.discord_id = v_membro_id and v.ativo limit 1),
+      case when v_membro_id = l.membro_discord_id then l.nome end);
+    if v_membro_nome is null then raise exception 'Membro não encontrado no Discord. Selecione um nome da lista.'; end if;
+    v_nome := left(regexp_replace(btrim(v_membro_nome), '\s+', ' ', 'g'), 60);
+    if length(v_nome) < 2 then v_nome := v_nome || ' (membro)'; end if;
+  else
+    v_membro_id := null;
+  end if;
   if length(v_nome) < 2 then raise exception 'Informe o nome do cliente.'; end if;
   if v_id_cliente = '' then raise exception 'Informe o ID do cliente.'; end if;
   if v_valor <= 0 then raise exception 'Informe o valor a lavar.'; end if;
@@ -5233,10 +5252,10 @@ begin
   if v_membro then v_taxa := public._taxa_custo(v_valor, s.valor_maquina, s.valor_secagem); end if;
 
   if p_id is null then
-    insert into public.lavagens (produto_id, produto_nome, nome, contato, id_cliente, valor, com_parceria, membro, parceria_id, parceria_nome,
+    insert into public.lavagens (produto_id, produto_nome, nome, contato, id_cliente, valor, com_parceria, membro, membro_discord_id, parceria_id, parceria_nome,
                                  observacao, taxa_lavagem, taxa_secagem, taxa_cliente, valor_lavagem, valor_secagem,
                                  valor_organizacao, valor_cliente, minutos, lotes, materiais, posicao, venda_id, venda_numero, criado_por_id, criado_por_nome)
-    values (p.id, p.nome, v_nome, v_contato, v_id_cliente, v_valor, v_com, v_membro, v_parceria.id, v_parceria.nome,
+    values (p.id, p.nome, v_nome, v_contato, v_id_cliente, v_valor, v_com, v_membro, v_membro_id, v_parceria.id, v_parceria.nome,
             nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), round(v_taxa_lav, 2), p.taxa_secagem, v_taxa,
             s.valor_maquina, s.valor_secagem, s.valor_organizacao, s.valor_cliente,
             v_minutos, v_lotes, public._craft_total(p.craft, round(v_valor / nullif(v_preco, 0))),
@@ -5246,7 +5265,7 @@ begin
   else
     update public.lavagens set
       produto_id = p.id, produto_nome = p.nome, nome = v_nome, contato = v_contato, id_cliente = v_id_cliente, valor = v_valor,
-      com_parceria = v_com, membro = v_membro, parceria_id = v_parceria.id, parceria_nome = v_parceria.nome,
+      com_parceria = v_com, membro = v_membro, membro_discord_id = v_membro_id, parceria_id = v_parceria.id, parceria_nome = v_parceria.nome,
       observacao = nullif(left(btrim(coalesce(p_observacao, '')), 300), ''),
       taxa_lavagem = round(v_taxa_lav, 2), taxa_secagem = p.taxa_secagem, taxa_cliente = v_taxa,
       valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem, valor_organizacao = s.valor_organizacao,
@@ -5432,9 +5451,9 @@ $$;
 revoke execute on function public.registrar_venda_lavagem(uuid, uuid) from public, anon;
 grant execute on function public.registrar_venda_lavagem(uuid, uuid) to authenticated;
 
-revoke execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid, boolean, boolean) from public, anon;
+revoke execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid, boolean, boolean, text) from public, anon;
 revoke execute on function public.lavagem_acao(uuid, text, text) from public, anon;
-grant execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid, boolean, boolean) to authenticated;
+grant execute on function public.salvar_lavagem(uuid, uuid, text, text, text, numeric, boolean, uuid, text, uuid, boolean, boolean, text) to authenticated;
 grant execute on function public.lavagem_acao(uuid, text, text) to authenticated;
 
 -- -----------------------------------------------------------------------------
@@ -5885,7 +5904,10 @@ declare
   b jsonb;
   m jsonb;
 begin
-  if not (public.tem_permissao('registrar_acao') or public.tem_permissao('registrar_p1')) then raise exception 'Seu perfil não registra ações nem metas de P1.'; end if;
+  if not (public.tem_permissao('registrar_acao') or public.tem_permissao('registrar_p1')
+          or public.tem_permissao('agendar_lavagem') or public.tem_permissao('gerenciar_lavagens')) then
+    raise exception 'Seu perfil não consulta os membros do Discord.';
+  end if;
   if v_q = '' or v_srv is null or public._token_bot() is null or not exists (select 1 from pg_extension where extname = 'http') then
     return '[]'::jsonb;
   end if;
@@ -5920,7 +5942,10 @@ as $$
 declare
   v_em timestamptz := (select em from public.discord_estado where chave = 'membros_em');
 begin
-  if not (public.tem_permissao('registrar_acao') or public.tem_permissao('registrar_p1')) then raise exception 'Seu perfil não registra ações nem metas de P1.'; end if;
+  if not (public.tem_permissao('registrar_acao') or public.tem_permissao('registrar_p1')
+          or public.tem_permissao('agendar_lavagem') or public.tem_permissao('gerenciar_lavagens')) then
+    raise exception 'Seu perfil não consulta os membros do Discord.';
+  end if;
   return jsonb_build_object(
     'membros', coalesce((
       select jsonb_agg(jsonb_build_object('id', x.id, 'nome', x.nome, 'usuario', x.usuario, 'cadastrado', x.cadastrado) order by lower(x.nome))
