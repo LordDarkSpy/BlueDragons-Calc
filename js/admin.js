@@ -1725,12 +1725,29 @@
   let novaMaquinaSeq = 0;
   const numBR = (n) => (n == null || n === '' ? '' : Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 2 }));
 
+  // Velocidade da lavagem na tela em mm:ss (ex.: 00:42 a cada 10.000); no banco, em minutos (0,70).
+  const minParaMMSS = (min) => {
+    if (min == null || min === '') return '';
+    const s = Math.round(Number(min) * 60);
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  };
+  const mmssParaMin = (texto) => {
+    const p = /^(\d{1,3}):([0-5]\d)$/.exec(String(texto).trim());
+    return p ? Math.round((Number(p[1]) * 60 + Number(p[2])) / 60 * 100) / 100 : null;
+  };
+  // Só os dígitos contam, e os dois últimos são os segundos: digitar 42 vira 00:42; 130 vira 01:30.
+  const mascaraMMSS = (texto) => {
+    const d = texto.replace(/\D/g, '').replace(/^0+/, '').slice(0, 5);
+    return d ? `${d.slice(0, -2).padStart(2, '0')}:${d.slice(-2).padStart(2, '0')}` : '';
+  };
+
   function linhaMaquina(m) {
     const lav = m.tipo === 'lavagem';
     return `<div class="maquina-linha" data-maquina="${esc(m.id)}" data-tipo="${esc(m.tipo)}">
       <div class="maquina-nome"><label class="rotulo">Nome</label><input class="maq-nome" type="text" maxlength="40" value="${esc(m.nome || '')}" placeholder="${lav ? 'Ex.: Máquina 1' : 'Ex.: Impressora 1'}"></div>
-      <div><label class="rotulo">⏱ ${lav ? 'Min a cada 10.000' : 'Segundos por rodada'}</label>
-        <input class="maq-tempo" type="number" min="${lav ? '0.01' : '1'}" step="${lav ? 'any' : '1'}" value="${esc(m.tempo ?? '')}"></div>
+      <div><label class="rotulo">⏱ ${lav ? 'Tempo a cada 10.000 (min:seg)' : 'Segundos por rodada'}</label>
+        ${lav ? `<input class="maq-tempo" type="text" inputmode="numeric" maxlength="7" value="${esc(minParaMMSS(m.tempo))}" placeholder="00:42">`
+    : `<input class="maq-tempo" type="number" min="1" step="1" value="${esc(m.tempo ?? '')}">`}</div>
       ${lav ? `<div><label class="rotulo">💸 Lavagem (%)</label><input class="maq-taxa" type="number" min="0" max="99.99" step="any" value="${esc(m.taxa ?? '')}"></div>` : ''}
       <div><label class="rotulo">📦 ${lav ? 'Quantia por vez' : 'Itens por rodada'}</label>
         <input class="maq-capacidade" type="text" inputmode="numeric" maxlength="22" value="${esc(numBR(m.capacidade))}" placeholder="${lav ? 'sem limite' : 'Ex.: 5'}"></div>
@@ -1766,7 +1783,7 @@
     const base = anterior ? lerMaquina(anterior) : {};
     el.insertAdjacentHTML('beforeend', linhaMaquina({
       id: `nova-${++novaMaquinaSeq}`, tipo, nome: `${tipo === 'lavagem' ? 'Máquina' : 'Impressora'} ${n}`,
-      tempo: base.tempo ?? (tipo === 'lavagem' ? 1 : 5), taxa: base.taxa ?? 10, capacidade: base.capacidade ?? (tipo === 'lavagem' ? null : 5),
+      tempo: base.tempo ?? (tipo === 'lavagem' ? 0.7 : 5), taxa: base.taxa ?? 10, capacidade: base.capacidade ?? (tipo === 'lavagem' ? null : 5),
     }));
     el.lastElementChild.querySelector('.maq-nome').focus();
   }));
@@ -1775,14 +1792,19 @@
     if (b) b.closest('[data-maquina]').remove();
   }));
 
+  $('maquinas-lavagem').addEventListener('input', (e) => {
+    if (e.target.matches('.maq-tempo')) e.target.value = mascaraMMSS(e.target.value);
+  });
+
   function lerMaquina(linha) {
     const lav = linha.dataset.tipo === 'lavagem';
+    const tempo = linha.querySelector('.maq-tempo').value;
     const cap = linha.querySelector('.maq-capacidade').value.trim();
     return {
       id: linha.dataset.maquina,
       tipo: linha.dataset.tipo,
       nome: linha.querySelector('.maq-nome').value.replace(/\s+/g, ' ').trim(),
-      tempo: linha.querySelector('.maq-tempo').value === '' ? null : Number(linha.querySelector('.maq-tempo').value),
+      tempo: lav ? mmssParaMin(tempo) : (tempo === '' ? null : Number(tempo)),
       taxa: lav ? (linha.querySelector('.maq-taxa').value === '' ? null : Number(linha.querySelector('.maq-taxa').value)) : null,
       capacidade: cap ? lerValorBR(cap) : null,
       ativo: linha.querySelector('.maq-ativo').checked,
@@ -1796,7 +1818,7 @@
       const lav = tipo === 'lavagem';
       const quem = m.nome || (lav ? 'máquina sem nome' : 'impressora sem nome');
       if (!m.nome) throw new Error(`Dê um nome a cada ${lav ? 'máquina de lavagem' : 'impressora'}.`);
-      if (!(m.tempo > 0)) throw new Error(`${quem}: informe ${lav ? 'os minutos a cada 10.000' : 'os segundos por rodada'} (maior que zero).`);
+      if (!(m.tempo > 0)) throw new Error(`${quem}: informe ${lav ? 'o tempo a cada 10.000 em minutos:segundos (ex.: 00:42)' : 'os segundos por rodada (maior que zero)'}.`);
       if (!lav && !Number.isInteger(m.tempo)) throw new Error(`${quem}: os segundos por rodada devem ser inteiros.`);
       if (lav && !(m.taxa >= 0 && m.taxa < 100)) throw new Error(`${quem}: o percentual da lavagem deve ser de 0 a menos de 100.`);
       if (lav && m.capacidade != null && !(m.capacidade > 0)) throw new Error(`${quem}: quantia por vez inválida (ex.: 500.000, ou vazio para sem limite).`);
