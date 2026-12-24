@@ -55,8 +55,9 @@
             <input id="acao-valor" type="text" inputmode="numeric" maxlength="22" autocomplete="off" placeholder="0"></div>
         </div>
         <span class="rotulo">Resultado <span class="obrigatorio">*</span></span>
-        <div class="seletor-parceria" role="radiogroup" aria-label="Vitória ou derrota">
+        <div class="seletor-parceria" role="radiogroup" aria-label="Vitória, empate ou derrota">
           <label><input type="radio" name="acao-resultado" value="vitoria"><span>🏆 Vitória</span></label>
+          <label><input type="radio" name="acao-resultado" value="empate"><span>🤝 Empate</span></label>
           <label><input type="radio" name="acao-resultado" value="derrota"><span>💀 Derrota</span></label>
         </div>
         <div class="participantes">
@@ -157,6 +158,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/acoes.js?v=9"></script>
+<script src="js/acoes.js?v=10"></script>
 </body>
 </html>

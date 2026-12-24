@@ -1,4 +1,4 @@
-// Página ⚔️ Ações e P1: registro das ações dos Elites (nome, vitória ou derrota, dinheiro ganho) e das entradas da meta
+// Página ⚔️ Ações e P1: registro das ações dos Elites (nome, vitória, empate ou derrota, dinheiro ganho) e das entradas da meta
 // de P1 (itens pegos, itens perdidos, dinheiro sujo). Cada aba só aparece para quem tem a permissão dela
 // (registrar_acao / registrar_p1, ex.: perfil ligado ao cargo do Discord); cancelar exige também gerenciar_registros.
 // O bônus (percentual da Gestão) vai para quem registrou, no pagamento semanal. O banco confere tudo.
@@ -134,7 +134,7 @@
     const cancelar = !r.cancelada && pode('gerenciar_registros')
       ? `<button type="button" class="botao-perigo botao-pequeno" data-cancelar="${esc(r.id)}">✖ Cancelar</button>` : '';
     const linhas = tipo === 'acao'
-      ? `<strong>${esc(r.nome)}</strong> ${r.vitoria ? '<span class="etiqueta ativo">🏆 Vitória</span>' : '<span class="etiqueta inativo">💀 Derrota</span>'}`
+      ? `<strong>${esc(r.nome)}</strong> ${r.vitoria ? '<span class="etiqueta ativo">🏆 Vitória</span>' : r.empate ? '<span class="etiqueta pendente">🤝 Empate</span>' : '<span class="etiqueta inativo">💀 Derrota</span>'}`
       : `<strong>Entrada de P1</strong>${r.p1_nome ? ` — 🎯 ${esc(r.p1_nome)}` : ''}`;
     // O responsável (o indicado, ou quem registrou) entra na divisão; nos registros novos ele já é o primeiro da lista.
     const resp = r.responsavel_nome || r.vendedor_nome;
@@ -163,7 +163,7 @@
     const validos = lista.filter((r) => !r.cancelada);
     const soma = (k) => validos.reduce((s, r) => s + Number(r[k] || 0), 0);
     $(`${tipo}-resumo`).textContent = validos.length
-      ? `· ${validos.length} registro(s)${tipo === 'acao' ? ` · ${validos.filter((r) => r.vitoria).length} vitória(s)` : ''} · ${formatarValor(soma('valor'))} · bônus ${formatarValor(soma('bonus'))}`
+      ? `· ${validos.length} registro(s)${tipo === 'acao' ? ` · ${validos.filter((r) => r.vitoria).length} vitória(s) · ${validos.filter((r) => r.empate).length} empate(s)` : ''} · ${formatarValor(soma('valor'))} · bônus ${formatarValor(soma('bonus'))}`
       : '';
   }
 
@@ -183,12 +183,12 @@
     const resultado = document.querySelector('input[name="acao-resultado"]:checked');
     const valor = lerValor($('acao-valor').value);
     if (nome.length < 2) return erro('acao-erro', 'Informe o nome da ação.');
-    if (!resultado) return erro('acao-erro', 'Informe se foi vitória ou derrota.');
+    if (!resultado) return erro('acao-erro', 'Informe se foi vitória, empate ou derrota.');
     if (!(valor >= 0)) return erro('acao-erro', 'Dinheiro ganho inválido.');
     erro('acao-erro', '');
     $('acao-salvar').disabled = true;
     const { data, error } = await db.rpc('registrar_acao', {
-      p_nome: nome, p_vitoria: resultado.value === 'vitoria', p_valor: valor, p_observacao: $('acao-observacao').value.trim() || null,
+      p_nome: nome, p_vitoria: resultado.value === 'vitoria', p_empate: resultado.value === 'empate', p_valor: valor, p_observacao: $('acao-observacao').value.trim() || null,
       p_participantes: seletorParticipantes.lista,
       p_responsavel: responsavel(),
     });

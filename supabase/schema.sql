@@ -289,6 +289,8 @@ create index if not exists acoes_data_idx on public.acoes (criado_em);
 -- Participantes: [{id (Discord, opcional), nome}]. O bônus da ação é dividido igualmente entre eles e o responsável
 -- (quem registrou), que sempre entra na divisão.
 alter table public.acoes add column if not exists participantes jsonb not null default '[]'::jsonb;
+-- Resultado: vitoria = true, vitória; empate = true, empate (com vitoria = false); os dois false, derrota.
+alter table public.acoes add column if not exists empate boolean not null default false;
 -- Responsável indicado (membro do Discord); nulo = quem registrou (registros antigos). Ele vai primeiro em participantes.
 alter table public.acoes add column if not exists responsavel_discord_id text;
 alter table public.acoes add column if not exists responsavel_nome text check (responsavel_nome is null or length(responsavel_nome) <= 60);
@@ -2754,6 +2756,7 @@ as $$
     'percentual_comissao', (select percentual_comissao from public.configuracoes where id = 1),
     -- Ações (Elites) e metas de P1: quantidade, dinheiro ganho e bônus; a_pagar = comissões + bônus.
     'acoes', (select jsonb_build_object('quantidade', count(*), 'vitorias', count(*) filter (where vitoria),
+                                        'empates', count(*) filter (where empate),
                                         'valor', coalesce(sum(valor), 0), 'bonus_previsto', coalesce(sum(bonus), 0),
                                         'bonus', (select coalesce(sum(parte), 0) from ap)) from a),
     'meta_acao', (select meta_acao from public.configuracoes where id = 1),
@@ -2992,7 +2995,8 @@ begin
   if coalesce((r->'acoes'->>'quantidade')::int, 0) > 0 then
     v_campos := v_campos || jsonb_build_array(
       jsonb_build_object('name', '⚔️ Ações', 'value', '**' || (r->'acoes'->>'quantidade') || '** · 🏆 ' || (r->'acoes'->>'vitorias') || ' vitória'
-        || case when (r->'acoes'->>'vitorias')::int = 1 then '' else 's' end, 'inline', true),
+        || case when (r->'acoes'->>'vitorias')::int = 1 then '' else 's' end
+        || case coalesce((r->'acoes'->>'empates')::int, 0) when 0 then '' when 1 then ' · 🤝 1 empate' else ' · 🤝 ' || (r->'acoes'->>'empates') || ' empates' end, 'inline', true),
       jsonb_build_object('name', '💰 Ações · Ganho', 'value', public._formatar_valor((r->'acoes'->>'valor')::numeric), 'inline', true),
       jsonb_build_object('name', '🎁 Ações · Bônus', 'value', public._formatar_valor((r->'acoes'->>'bonus')::numeric), 'inline', true));
   end if;
@@ -4693,6 +4697,7 @@ begin
     'taxa', case when p_tipo = 'lavagem' and v_taxa_ok and p_total > 0 then v_custo / p_total * 100 end);
 end;
 $$;
+revoke execute on function public._plano_maquinas(text, numeric, uuid[], text) from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
 -- Fila de lavagem
@@ -5981,7 +5986,7 @@ begin
     select discord_id into v_discord from public.vendedores where id = a.vendedor_id;
     v_pct := replace(trim_scale(round(a.percentual * 100, 2))::text, '.', ',') || '%';
     v_campos := jsonb_build_array(
-      jsonb_build_object('name', 'Resultado', 'value', case when a.vitoria then '🏆 **Vitória**' else '💀 **Derrota**' end, 'inline', true),
+      jsonb_build_object('name', 'Resultado', 'value', case when a.vitoria then '🏆 **Vitória**' when a.empate then '🤝 **Empate**' else '💀 **Derrota**' end, 'inline', true),
       jsonb_build_object('name', '💰 Dinheiro ganho', 'value', '**' || public._formatar_valor(a.valor) || '**', 'inline', true),
       jsonb_build_object('name', '🎁 Bônus (' || v_pct || ')', 'value', public._formatar_valor(a.bonus)
         || (select case when count(*) > 1 then E'\n÷ ' || count(*) || ' = **' || public._formatar_valor(min(parte)) || '** cada' else '' end
@@ -6002,7 +6007,7 @@ begin
     end if;
     v_corpo := jsonb_build_object(
       'title', left('⚔️ Ação #' || a.numero || ' — ' || a.nome, 256),
-      'color', case when a.vitoria then 3066993 else 16735086 end,
+      'color', case when a.vitoria then 3066993 when a.empate then 15774258 else 16735086 end,
       'fields', v_campos,
       'timestamp', to_char(a.criado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
   else
@@ -6043,13 +6048,15 @@ exception when others then
 end;
 $$;
 
--- Registra uma ação feita (nome, vitória ou derrota, dinheiro ganho) em nome de quem registra.
+-- Registra uma ação feita (nome, vitória, empate ou derrota, dinheiro ganho) em nome de quem registra.
 drop function if exists public.registrar_acao(text, boolean, numeric, text);
 drop function if exists public.registrar_acao(text, boolean, numeric, text, jsonb);
+drop function if exists public.registrar_acao(text, boolean, numeric, text, jsonb, jsonb);
 -- p_responsavel: o responsável pela ação, {id (Discord, opcional), nome}; nulo = quem registra. Quem registra outro
 -- responsável só aparece como "registrado por" (só entra na divisão se estiver entre os participantes).
 create or replace function public.registrar_acao(p_nome text, p_vitoria boolean, p_valor numeric, p_observacao text default null,
-                                                 p_participantes jsonb default '[]'::jsonb, p_responsavel jsonb default null)
+                                                 p_participantes jsonb default '[]'::jsonb, p_responsavel jsonb default null,
+                                                 p_empate boolean default false)
 returns jsonb
 language plpgsql volatile security definer
 set search_path = public
@@ -6066,7 +6073,8 @@ begin
   v_vendedor := public._exigir_vendedor();
   if not public.tem_permissao('registrar_acao') then raise exception 'Seu perfil não registra ações.'; end if;
   if length(v_nome) < 2 then raise exception 'Informe o nome da ação.'; end if;
-  if p_vitoria is null then raise exception 'Informe se a ação foi vitória ou derrota.'; end if;
+  if p_vitoria is null then raise exception 'Informe se a ação foi vitória, empate ou derrota.'; end if;
+  if p_vitoria and p_empate then raise exception 'A ação não pode ser vitória e empate ao mesmo tempo.'; end if;
   if v_valor < 0 or v_valor > 99999999999999 then raise exception 'Dinheiro ganho inválido.'; end if;
   -- O responsável (o indicado, ou quem registra) sempre entra na divisão do bônus: vai primeiro na lista.
   if v_vendedor.discord_id is not null and nullif(v_resp->>'id', '') = v_vendedor.discord_id then
@@ -6075,9 +6083,9 @@ begin
   v_part := public._participantes_limpos(jsonb_build_array(coalesce(v_resp, jsonb_build_object(
     'id', v_vendedor.discord_id, 'nome', coalesce(v_vendedor.nome_discord, v_vendedor.nome)))) || v_part);
   if jsonb_array_length(v_part) > 101 then raise exception 'Informe no máximo 100 participantes.'; end if;
-  insert into public.acoes (nome, vitoria, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, participantes,
+  insert into public.acoes (nome, vitoria, empate, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, participantes,
                             responsavel_discord_id, responsavel_nome)
-  values (v_nome, p_vitoria, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct),
+  values (v_nome, p_vitoria, coalesce(p_empate, false), v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct),
           v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome), v_part, nullif(v_resp->>'id', ''), v_resp->>'nome')
   returning * into a;
   perform public._notificar_registro('acao', a.id);
@@ -6204,11 +6212,11 @@ as $$
 $$;
 
 revoke execute on function public._notificar_registro(text, uuid) from public, anon, authenticated;
-revoke execute on function public.registrar_acao(text, boolean, numeric, text, jsonb, jsonb) from public, anon;
+revoke execute on function public.registrar_acao(text, boolean, numeric, text, jsonb, jsonb, boolean) from public, anon;
 revoke execute on function public.registrar_meta_p1(text, text, numeric, text, jsonb) from public, anon;
 revoke execute on function public.cancelar_registro(text, uuid, text) from public, anon;
 revoke execute on function public.registros_config() from public, anon;
-grant execute on function public.registrar_acao(text, boolean, numeric, text, jsonb, jsonb) to authenticated;
+grant execute on function public.registrar_acao(text, boolean, numeric, text, jsonb, jsonb, boolean) to authenticated;
 grant execute on function public.registrar_meta_p1(text, text, numeric, text, jsonb) to authenticated;
 grant execute on function public.cancelar_registro(text, uuid, text) to authenticated;
 grant execute on function public.registros_config() to authenticated;

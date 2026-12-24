@@ -280,7 +280,7 @@
     const p1 = r.metas_p1 || {};
     const pctTexto = (x) => `${Math.round(Number(x || 0) * 1000) / 10}%`;
     $('kpi-acoes').textContent = formatarValor(ac.valor);
-    $('kpi-acoes-detalhe').textContent = `${Number(ac.quantidade) || 0} ação(ões) · ${Number(ac.vitorias) || 0} vitória(s) · bônus ${formatarValor(ac.bonus)} (${pctTexto(r.percentual_bonus_acao)})`
+    $('kpi-acoes-detalhe').textContent = `${Number(ac.quantidade) || 0} ação(ões) · ${Number(ac.vitorias) || 0} vitória(s) · ${Number(ac.empates) || 0} empate(s) · bônus ${formatarValor(ac.bonus)} (${pctTexto(r.percentual_bonus_acao)})`
       + (Number(r.meta_acao) > 0 ? ` · meta ${formatarValor(r.meta_acao)}` : '');
     $('kpi-p1').textContent = formatarValor(p1.valor);
     $('kpi-p1-detalhe').textContent = `${Number(p1.quantidade) || 0} entrada(s) · bônus ${formatarValor(p1.bonus)} (${pctTexto(r.percentual_bonus_p1)})`
