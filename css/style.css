@@ -1273,6 +1273,11 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 .maquina-linha .rotulo { margin-top: 0; }
 .maquina-linha .maquina-ativa { margin: 0 0 8px; white-space: nowrap; }
 .maquina-linha [data-remover-maquina] { justify-self: end; margin-bottom: 6px; }
+.maquina-melhorias { grid-column: 1 / -1; display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--borda); }
+.maquina-melhoria { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.maquina-melhoria strong { flex: 0 0 150px; overflow-wrap: anywhere; }
+.maquina-melhoria label { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; }
+.maquina-melhoria input { width: 96px; }
 .cartao h2 [data-nova-maquina] { margin-left: 8px; vertical-align: middle; }
 
 /* Página Ações e P1 */

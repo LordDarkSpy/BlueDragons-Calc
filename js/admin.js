@@ -1741,18 +1741,38 @@
     return d ? `${d.slice(0, -2).padStart(2, '0')}:${d.slice(-2).padStart(2, '0')}` : '';
   };
 
+  // Categorias dos produtos ativos ou da fila (menos serviços) + as que já têm melhoria gravada.
+  function categoriasImpressora() {
+    const nomes = cache.produtos.filter((p) => (p.ativo || p.vai_fila) && !p.servico).map((p) => p.categoria)
+      .concat(maquinasOriginais.flatMap((m) => Object.keys(m.melhorias || {})));
+    return [...new Set(nomes)].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }
+  // Uma linha por categoria: vazio = usa o padrão da impressora.
+  function melhoriasImpressora(m) {
+    const cats = categoriasImpressora();
+    if (!cats.length) return '';
+    return `<div class="maquina-melhorias"><span class="rotulo">⬆️ Melhorias por tipo de item (vazio = padrão da impressora)</span>
+      ${cats.map((c) => {
+    const v = (m.melhorias || {})[c] || {};
+    return `<div class="maquina-melhoria" data-categoria="${esc(c)}"><strong>${esc(c)}</strong>
+        <label>⏱ Segundos por rodada <input class="mel-tempo" type="number" min="1" step="1" value="${esc(v.tempo ?? '')}" placeholder="padrão"></label>
+        <label>📦 Itens por rodada <input class="mel-capacidade" type="number" min="1" step="1" value="${esc(v.capacidade ?? '')}" placeholder="padrão"></label></div>`;
+  }).join('')}</div>`;
+  }
+
   function linhaMaquina(m) {
     const lav = m.tipo === 'lavagem';
     return `<div class="maquina-linha" data-maquina="${esc(m.id)}" data-tipo="${esc(m.tipo)}">
       <div class="maquina-nome"><label class="rotulo">Nome</label><input class="maq-nome" type="text" maxlength="40" value="${esc(m.nome || '')}" placeholder="${lav ? 'Ex.: Máquina 1' : 'Ex.: Impressora 1'}"></div>
-      <div><label class="rotulo">⏱ ${lav ? 'Tempo a cada 10.000 (min:seg)' : 'Segundos por rodada'}</label>
+      <div><label class="rotulo">⏱ ${lav ? 'Tempo a cada 10.000 (min:seg)' : 'Segundos por rodada (padrão)'}</label>
         ${lav ? `<input class="maq-tempo" type="text" inputmode="numeric" maxlength="7" value="${esc(minParaMMSS(m.tempo))}" placeholder="00:42">`
     : `<input class="maq-tempo" type="number" min="1" step="1" value="${esc(m.tempo ?? '')}">`}</div>
       ${lav ? `<div><label class="rotulo">💸 Lavagem (%)</label><input class="maq-taxa" type="number" min="0" max="99.99" step="any" value="${esc(m.taxa ?? '')}"></div>` : ''}
-      <div><label class="rotulo">📦 ${lav ? 'Quantia por vez' : 'Itens por rodada'}</label>
+      <div><label class="rotulo">📦 ${lav ? 'Quantia por vez' : 'Itens por rodada (padrão)'}</label>
         <input class="maq-capacidade" type="text" inputmode="numeric" maxlength="22" value="${esc(numBR(m.capacidade))}" placeholder="${lav ? 'sem limite' : 'Ex.: 5'}"></div>
       <label class="checkbox maquina-ativa"><input class="maq-ativo" type="checkbox" ${m.ativo !== false ? 'checked' : ''}> Ativa</label>
       <button type="button" class="botao-perigo botao-pequeno" data-remover-maquina aria-label="Remover">✕</button>
+      ${lav ? '' : melhoriasImpressora(m)}
     </div>`;
   }
 
@@ -1783,7 +1803,7 @@
     const base = anterior ? lerMaquina(anterior) : {};
     el.insertAdjacentHTML('beforeend', linhaMaquina({
       id: `nova-${++novaMaquinaSeq}`, tipo, nome: `${tipo === 'lavagem' ? 'Máquina' : 'Impressora'} ${n}`,
-      tempo: base.tempo ?? (tipo === 'lavagem' ? 0.7 : 5), taxa: base.taxa ?? 10, capacidade: base.capacidade ?? (tipo === 'lavagem' ? null : 5),
+      tempo: base.tempo ?? (tipo === 'lavagem' ? 0.7 : 5), taxa: base.taxa ?? 10, capacidade: base.capacidade ?? (tipo === 'lavagem' ? null : 5), melhorias: base.melhorias,
     }));
     el.lastElementChild.querySelector('.maq-nome').focus();
   }));
@@ -1799,6 +1819,15 @@
   function lerMaquina(linha) {
     const lav = linha.dataset.tipo === 'lavagem';
     const tempo = linha.querySelector('.maq-tempo').value;
+    const melhorias = {};
+    linha.querySelectorAll('.maquina-melhoria').forEach((d) => {
+      const v = {};
+      [['tempo', '.mel-tempo'], ['capacidade', '.mel-capacidade']].forEach(([campo, sel]) => {
+        const i = d.querySelector(sel);
+        if (i.value !== '' || i.validity.badInput) v[campo] = i.validity.badInput ? NaN : Number(i.value);
+      });
+      if (Object.keys(v).length) melhorias[d.dataset.categoria] = v;
+    });
     const cap = linha.querySelector('.maq-capacidade').value.trim();
     return {
       id: linha.dataset.maquina,
@@ -1808,6 +1837,7 @@
       taxa: lav ? (linha.querySelector('.maq-taxa').value === '' ? null : Number(linha.querySelector('.maq-taxa').value)) : null,
       capacidade: cap ? lerValorBR(cap) : null,
       ativo: linha.querySelector('.maq-ativo').checked,
+      melhorias,
     };
   }
 
@@ -1823,19 +1853,26 @@
       if (lav && !(m.taxa >= 0 && m.taxa < 100)) throw new Error(`${quem}: o percentual da lavagem deve ser de 0 a menos de 100.`);
       if (lav && m.capacidade != null && !(m.capacidade > 0)) throw new Error(`${quem}: quantia por vez inválida (ex.: 500.000, ou vazio para sem limite).`);
       if (!lav && !(Number.isInteger(m.capacidade) && m.capacidade >= 1)) throw new Error(`${quem}: informe os itens por rodada (número inteiro).`);
+      Object.entries(m.melhorias).forEach(([c, v]) => {
+        if (Object.values(v).some((n) => !(Number.isInteger(n) && n >= 1 && n < 1e7))) throw new Error(`${quem}, ${c}: use números inteiros maiores que zero (ou vazio para o padrão).`);
+      });
       return m;
     }));
   }
+
+  // Compara as melhorias sem depender da ordem das chaves (o banco as reordena).
+  const chaveMelhorias = (mel) => JSON.stringify(Object.keys(mel || {}).sort().map((c) => [c, mel[c].tempo ?? null, mel[c].capacidade ?? null]));
 
   async function salvarMaquinas(lista) {
     const ficam = new Set(lista.map((m) => m.id));
     for (const m of maquinasOriginais.filter((o) => !ficam.has(o.id))) falhou(await db.from('maquinas').delete().eq('id', m.id));
     for (const m of lista) {
-      const dados = { tipo: m.tipo, nome: m.nome, tempo: m.tempo, taxa: m.taxa, capacidade: m.capacidade, ativo: m.ativo, ordem: m.ordem };
+      const dados = { tipo: m.tipo, nome: m.nome, tempo: m.tempo, taxa: m.taxa, capacidade: m.capacidade, ativo: m.ativo, ordem: m.ordem, melhorias: m.melhorias };
       if (m.id.startsWith('nova-')) { falhou(await db.from('maquinas').insert(dados)); continue; }
       const o = maquinasOriginais.find((x) => x.id === m.id);
       const igual = o && o.nome === m.nome && Number(o.tempo) === m.tempo && (o.taxa == null ? null : Number(o.taxa)) === m.taxa
-        && (o.capacidade == null ? null : Number(o.capacidade)) === m.capacidade && o.ativo === m.ativo && o.ordem === m.ordem;
+        && (o.capacidade == null ? null : Number(o.capacidade)) === m.capacidade && o.ativo === m.ativo && o.ordem === m.ordem
+        && chaveMelhorias(o.melhorias) === chaveMelhorias(m.melhorias);
       if (!igual) falhou(await db.from('maquinas').update(dados).eq('id', m.id));
     }
   }
@@ -1843,7 +1880,8 @@
   async function carregarGestao() {
     const el = $('perfis-lista');
     el.innerHTML = '<p class="carregando">Carregando…</p>';
-    await Promise.all([carregarCargos(), carregarListasBase(), carregarMaquinas()]);
+    await Promise.all([carregarCargos(), carregarListasBase()]);
+    await carregarMaquinas(); // depois dos produtos: as melhorias são por categoria
     perfisOriginais = JSON.parse(JSON.stringify(cache.perfis));
     el.innerHTML = cache.perfis.length ? cache.perfis.map(cartaoPerfil).join('') : '<p class="vazio">Nenhum perfil ainda. Clique em "+ Novo perfil".</p>';
     // Quem só vê a gestão (sem ser líder) não altera nada.

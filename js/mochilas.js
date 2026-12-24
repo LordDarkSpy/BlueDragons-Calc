@@ -30,7 +30,14 @@
 
   // ---------------------------------------------------------------- conta (mesma do banco)
   // Plano do pedido (s) nas impressoras dadas (padrão: todas).
-  const plano = (qtd, lista = cfg.lista) => BD.planoMaquinas('impressora', qtd, lista);
+  // Cada impressora usa a melhoria dela para a categoria do produto; sem melhoria, o tempo e a quantidade padrão.
+  const categoriaDe = (m) => (produtos.find((p) => p.id === m.produto_id) || {}).categoria;
+  function plano(qtd, categoria, lista = cfg.lista) {
+    return BD.planoMaquinas('impressora', qtd, lista.map((i) => {
+      const mel = (i.melhorias || {})[categoria] || {};
+      return { ...i, tempo: mel.tempo ?? i.tempo, capacidade: mel.capacidade ?? i.capacidade };
+    }));
+  }
   // Duração gravada (s): "duracao" (plano); pedidos antigos, a conta antiga.
   const duracaoDe = (m) => (m.duracao != null ? Number(m.duracao) : (Number(m.segundos) || 0) * (Number(m.lotes) || 1));
   // Materiais de outro total: os do pedido divididos pela quantidade dele (o craft por unidade) × a nova quantidade.
@@ -67,7 +74,7 @@
     ativas.filter((m) => m.status === 'fila').forEach((m) => {
       if (!cfg.lista.length) return;
       const inicio = Math.min(...Object.values(livreEm));
-      const p = plano(m.quantidade, cfg.lista.filter((i) => livreEm[i.id] <= inicio));
+      const p = plano(m.quantidade, categoriaDe(m), cfg.lista.filter((i) => livreEm[i.id] <= inicio));
       const fim = inicio + p.duracao * 1000;
       mapa[m.id] = { inicio, fim, impressoras: p.maquinas.length, lotes: p.lotes };
       p.maquinas.forEach((i) => { livreEm[i.id] = fim; });
@@ -191,7 +198,7 @@
   function textoRegra() {
     $('mochilas-regra').textContent = 'Para agendar, monte o pedido na calculadora com os produtos marcados "Vai para a fila de fabricação" e use '
       + `🏭 Adicionar à fila de fabricação. Cada unidade gasta o craft do produto. ${plural(cfg.impressoras, 'impressora 3D', 'impressoras 3D')}`
-      + (cfg.lista.length ? ` (${cfg.lista.map((i) => `${i.nome}: ${num(i.capacidade)} a cada ${tempoTexto(i.tempo)}`).join(' · ')})` : '')
+      + (cfg.lista.length ? ` (${cfg.lista.map((i) => `${i.nome}: ${num(i.capacidade)} a cada ${tempoTexto(i.tempo)}${Object.entries(i.melhorias || {}).map(([c, v]) => `; ${c}: ${num(v.capacidade ?? i.capacidade)} a cada ${tempoTexto(v.tempo ?? i.tempo)}`).join('')}`).join(' · ')})` : '')
       + '; o pedido é dividido em lotes entre as impressoras livres, e as mais rápidas pegam mais (aba Gestão do painel). Ao concluir, registre a venda.';
   }
 
@@ -275,7 +282,7 @@
   function atualizarPrevia() {
     const qtd = Math.floor(Number($('mochila-quantidade').value) || 0);
     if (qtd < 1 || !editando) { $('mochila-previa').innerHTML = ''; return; }
-    const p = plano(qtd);
+    const p = plano(qtd, categoriaDe(editando));
     const mats = materiaisDe(editando, qtd);
     $('mochila-previa').innerHTML = `
       ${mats.length ? `<li><span>🧵 Materiais</span><strong>${materiaisTexto(mats.map((x) => ({ ...x, quantidade: Math.round(x.quantidade * 100) / 100 })))}</strong></li>` : ''}
@@ -486,7 +493,7 @@
 
   async function carregarCatalogo() {
     const [pr, pa] = await Promise.all([
-      db.from('produtos').select('id, nome, icone, imagem, permite_parceria, preco_sem_parceria, preco_com_parceria'),
+      db.from('produtos').select('id, nome, icone, imagem, categoria, permite_parceria, preco_sem_parceria, preco_com_parceria'),
       db.from('parcerias').select('id, nome').eq('ativo', true).order('nome'),
     ]);
     produtos = pr.data || [];

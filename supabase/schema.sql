@@ -4552,6 +4552,10 @@ begin
   end if;
 end $$;
 
+-- Melhorias da impressora por categoria de produto: {"Mochilas": {"tempo": 4, "capacidade": 10}}. O que não estiver
+-- informado (a categoria toda ou um dos dois valores) usa o tempo e a capacidade padrão da impressora.
+alter table public.maquinas add column if not exists melhorias jsonb not null default '{}'::jsonb;
+
 -- Leitura: qualquer usuário logado (calculadora e página Fabricação mostram tempo e custo). Gravação: só o líder.
 alter table public.maquinas enable row level security;
 revoke all on public.maquinas from anon, authenticated;
@@ -4567,16 +4571,30 @@ create or replace function public._maquina_antes()
 returns trigger
 language plpgsql
 as $$
+declare
+  r record;
+  v_campo text;
 begin
   new.nome := regexp_replace(btrim(coalesce(new.nome, '')), '\s+', ' ', 'g');
   if new.tipo = 'lavagem' then
     if new.taxa is null then raise exception 'Informe o percentual da lavagem da máquina %.', new.nome; end if;
+    new.melhorias := '{}';
   else
     new.taxa := null;
     if new.capacidade is null or new.capacidade <> trunc(new.capacidade) then
       raise exception 'Informe quantos itens a impressora % faz por rodada (número inteiro).', new.nome;
     end if;
     if new.tempo <> trunc(new.tempo) then raise exception 'O tempo da impressora % é em segundos inteiros.', new.nome; end if;
+    new.melhorias := coalesce(new.melhorias, '{}');
+    if jsonb_typeof(new.melhorias) <> 'object' then raise exception 'Melhorias inválidas na impressora %.', new.nome; end if;
+    for r in select key, value from jsonb_each(new.melhorias) loop
+      if jsonb_typeof(r.value) <> 'object' then raise exception 'Melhoria inválida em % (impressora %).', r.key, new.nome; end if;
+      foreach v_campo in array array['tempo', 'capacidade'] loop
+        if r.value ? v_campo and coalesce(r.value->>v_campo, '') !~ '^[1-9][0-9]{0,6}$' then
+          raise exception 'Impressora %, %: use números inteiros maiores que zero.', new.nome, r.key;
+        end if;
+      end loop;
+    end loop;
   end if;
   return new;
 end;
@@ -4588,7 +4606,9 @@ create trigger maquina_antes before insert or update on public.maquinas
 -- Plano de uma lavagem (p_tipo 'lavagem', p_total = valor) ou pedido ('impressora', p_total = itens) nas máquinas p_ids
 -- (nulo = todas as ativas do tipo). Devolve {duracao (min na lavagem, s na impressora), lotes, taxa (% efetivo da lavagem),
 -- maquinas: [{id, nome, quantidade, duracao}]}, ou nulo sem máquinas. A mesma conta está em js/lavagem-form.js (BD.planoMaquinas).
-create or replace function public._plano_maquinas(p_tipo text, p_total numeric, p_ids uuid[] default null)
+-- p_categoria: categoria do produto do pedido (a impressora usa a melhoria dela para essa categoria, se houver).
+drop function if exists public._plano_maquinas(text, numeric, uuid[]);
+create or replace function public._plano_maquinas(p_tipo text, p_total numeric, p_ids uuid[] default null, p_categoria text default null)
 returns jsonb
 language plpgsql stable
 set search_path = public
@@ -4622,7 +4642,9 @@ begin
   for m in select * from public.maquinas
            where tipo = p_tipo and ativo and (p_ids is null or id = any (p_ids)) order by ordem, nome, id loop
     n := n + 1;
-    v_id[n] := m.id; v_nome[n] := m.nome; v_tempo[n] := m.tempo; v_cap[n] := m.capacidade; v_taxa[n] := m.taxa;
+    v_id[n] := m.id; v_nome[n] := m.nome; v_taxa[n] := m.taxa;
+    v_tempo[n] := coalesce((m.melhorias->p_categoria->>'tempo')::numeric, m.tempo);
+    v_cap[n] := coalesce((m.melhorias->p_categoria->>'capacidade')::numeric, m.capacidade);
     v_t[n] := 0; v_aloc[n] := 0;
   end loop;
   if n = 0 then return null; end if;
@@ -5508,7 +5530,7 @@ language sql stable security definer
 set search_path = public
 as $$
   select jsonb_build_object('impressoras', count(*), 'lista', coalesce(jsonb_agg(jsonb_build_object(
-           'id', m.id, 'nome', m.nome, 'tempo', m.tempo, 'capacidade', m.capacidade) order by m.ordem, m.nome, m.id), '[]'::jsonb))
+           'id', m.id, 'nome', m.nome, 'tempo', m.tempo, 'capacidade', m.capacidade, 'melhorias', m.melhorias) order by m.ordem, m.nome, m.id), '[]'::jsonb))
   from public.maquinas m where m.tipo = 'impressora' and m.ativo;
 $$;
 revoke execute on function public.fabricacao_config() from public, anon;
@@ -5584,7 +5606,7 @@ begin
 
   v_mat := public._craft_total(v_produto.craft, p_quantidade);
   -- Estimativa com todas as impressoras: lotes e duração (o pedido é dividido entre elas ao iniciar).
-  v_plano := public._plano_maquinas('impressora', p_quantidade);
+  v_plano := public._plano_maquinas('impressora', p_quantidade, null, v_produto.categoria);
   if v_plano is null then raise exception 'Cadastre as impressoras 3D na aba Gestão do painel.'; end if;
 
   if p_id is null then
@@ -5633,7 +5655,8 @@ begin
       raise exception 'Todas as impressoras estão ocupadas (ou não há impressoras cadastradas na Gestão). Conclua um pedido para iniciar o próximo.';
     end if;
     -- Divide entre as impressoras livres (plano por impressora): ocupa as que recebem lote.
-    v_plano := public._plano_maquinas('impressora', m.quantidade, v_livres);
+    v_plano := public._plano_maquinas('impressora', m.quantidade, v_livres,
+      (select categoria from public.produtos where id = m.produto_id));
     update public.mochilas set status = 'fabricando', iniciada_em = now(),
       impressoras_ids = array(select (e->>'id')::uuid from jsonb_array_elements(v_plano->'maquinas') e),
       impressoras = jsonb_array_length(v_plano->'maquinas'),
@@ -5644,7 +5667,8 @@ begin
     update public.mochilas set status = 'concluida', concluida_em = now() where id = m.id;
   elsif p_acao = 'voltar' then
     if m.status = 'fabricando' then
-      v_plano := public._plano_maquinas('impressora', m.quantidade);
+      v_plano := public._plano_maquinas('impressora', m.quantidade, null,
+        (select categoria from public.produtos where id = m.produto_id));
       update public.mochilas set status = 'fila', iniciada_em = null, impressoras = null, impressoras_ids = null,
         lotes = coalesce((v_plano->>'lotes')::int, lotes), duracao = coalesce((v_plano->>'duracao')::numeric, duracao) where id = m.id;
     elsif m.status = 'concluida' then
