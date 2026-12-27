@@ -45,21 +45,21 @@
     };
   };
 
-  // Máquinas de lavagem ativas (Gestão), com os valores de cada uma. Lidas uma vez.
+  // Máquinas de lavagem ativas (Gestão), com os valores de cada uma, e o percentual de membro. Lidos uma vez.
   let configLavagem = null;
   BD.configLavagem = async function () {
     if (!configLavagem) {
       const { data } = await BD.db.rpc('lavagem_config');
       const lista = (data && data.lista) || [];
-      configLavagem = { maquinas: lista.length, lista };
+      configLavagem = { maquinas: lista.length, lista, percentualMembro: Number((data && data.percentual_membro) || 0) };
     }
     return configLavagem;
   };
-  BD.configLavagemAtual = () => configLavagem || { maquinas: 0, lista: [] };
+  BD.configLavagemAtual = () => configLavagem || { maquinas: 0, lista: [], percentualMembro: 0 };
   // Plano da lavagem com as máquinas dadas (padrão: todas, como se estivessem livres).
   BD.planoLavagem = (valor, lista = BD.configLavagemAtual().lista) => BD.planoMaquinas('lavagem', valor, lista);
 
-  // Taxa cobrada do cliente: parceria ou pista. O membro paga só o custo (lavagem + secagem), calculado na conta.
+  // Taxa cobrada do cliente: parceria ou pista. O membro paga o percentual da Gestão, no mínimo o custo (na conta).
   BD.taxaClienteServico = (produto, tipo) => Number((tipo === 'parceria' && produto.permite_parceria !== false ? produto.taxa_parceria : produto.taxa_pista) || 0);
 
   // Mesma conta do banco (_calculo_servico): bruto − lavagem = molhado; − secagem = limpo;
@@ -75,9 +75,13 @@
     // Valores finais em reais inteiros (mesma conta do banco, _calculo_servico).
     const lavagem = inteiro(bruto * taxaLavagem / 100);
     const secagem = inteiro((bruto - lavagem) * Number(produto.taxa_secagem || 0) / 100);
-    // Membro: recebe todo o dinheiro limpo; nada fica para a organização.
-    const cliente = tipo === 'membro' ? bruto - lavagem - secagem : inteiro(bruto - bruto * taxa / 100);
-    if (tipo === 'membro') taxa = bruto > 0 ? Math.round((lavagem + secagem) / bruto * 10000) / 100 : 0;
+    // Membro: desconta o percentual da Gestão, nunca menos que o custo (lavagem + secagem).
+    if (tipo === 'membro') taxa = BD.configLavagemAtual().percentualMembro;
+    let cliente = inteiro(bruto - bruto * taxa / 100);
+    if (tipo === 'membro') {
+      cliente = Math.min(bruto - lavagem - secagem, cliente);
+      taxa = Math.max(taxa, bruto > 0 ? Math.round((lavagem + secagem) / bruto * 10000) / 100 : 0);
+    }
     const minutos = p ? p.duracao : Number(produto.minutos_por_10mil) > 0 ? bruto / 10000 * Number(produto.minutos_por_10mil) : null;
     return { bruto, taxa, lavagem, secagem, cliente, organizacao: inteiro(bruto - lavagem - secagem - cliente), minutos, plano: p };
   };

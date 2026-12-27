@@ -1524,7 +1524,7 @@
           <td>${esc(p.categoria)}</td>
           ${p.servico
             ? `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
-          <td class="num">${formatarValor(p.preco_sem_parceria)}<br><span class="dica">Lavagem ${pct(p.taxa_maquina)} · Secagem ${pct(p.taxa_secagem)}<br>Cliente paga: pista ${pct(p.taxa_pista)}${p.permite_parceria === false ? '' : ` · parceria ${pct(p.taxa_parceria)}`} · membro: só o custo${p.minutos_por_10mil ? `<br>⏱ ${String(p.minutos_por_10mil).replace('.', ',')} min a cada 10 mil` : ''}</span></td>`
+          <td class="num">${formatarValor(p.preco_sem_parceria)}<br><span class="dica">Lavagem ${pct(p.taxa_maquina)} · Secagem ${pct(p.taxa_secagem)}<br>Cliente paga: pista ${pct(p.taxa_pista)}${p.permite_parceria === false ? '' : ` · parceria ${pct(p.taxa_parceria)}`} · membro: % da Gestão${p.minutos_por_10mil ? `<br>⏱ ${String(p.minutos_por_10mil).replace('.', ',')} min a cada 10 mil` : ''}</span></td>`
             : `<td class="num">${p.permite_parceria === false ? '<span class="dica" title="Sem preço de parceria: cobra o de pista">usa pista</span>' : formatarValor(p.preco_com_parceria)}</td>
           <td class="num">${formatarValor(p.preco_sem_parceria)}</td>`}
           <td class="dica">${esc(textoCraft(p.craft)) || '—'}</td>
@@ -1882,6 +1882,7 @@
     el.innerHTML = '<p class="carregando">Carregando…</p>';
     await Promise.all([carregarCargos(), carregarListasBase()]);
     await carregarMaquinas(); // depois dos produtos: as melhorias são por categoria
+    mostrarMinimoMembro();
     perfisOriginais = JSON.parse(JSON.stringify(cache.perfis));
     el.innerHTML = cache.perfis.length ? cache.perfis.map(cartaoPerfil).join('') : '<p class="vazio">Nenhum perfil ainda. Clique em "+ Novo perfil".</p>';
     // Quem só vê a gestão (sem ser líder) não altera nada.
@@ -1991,6 +1992,25 @@
     if (n) e.target.value = n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
   });
 
+  // Lavagem para membro: o desconto mínimo é o custo (máquina ativa mais cara + secagem do serviço), em %.
+  function custoMinimoMembro() {
+    const servicos = cache.produtos.filter((p) => p.servico && p.ativo);
+    const taxas = [...document.querySelectorAll('#maquinas-lavagem [data-maquina]')]
+      .filter((l) => l.querySelector('.maq-ativo').checked).map((l) => Number(l.querySelector('.maq-taxa').value) || 0);
+    const maquina = Math.max(0, ...(taxas.length ? taxas : servicos.map((p) => Number(p.taxa_maquina) || 0)));
+    const secagem = Math.max(0, ...servicos.map((p) => Number(p.taxa_secagem) || 0));
+    return Math.ceil((100 - (100 - maquina) * (100 - secagem) / 100) * 100 - 1e-6) / 100;
+  }
+  function mostrarMinimoMembro() {
+    const minimo = custoMinimoMembro();
+    const valor = $('cfg-membro').value;
+    $('cfg-membro-minimo').textContent = `Mínimo: ${pct(minimo)} (custo da máquina + secagem).`;
+    $('cfg-membro').classList.toggle('invalido', valor !== '' && Number(valor) < minimo);
+  }
+  $('aba-gestao').addEventListener('input', (e) => {
+    if (e.target.matches('#cfg-membro, .maq-taxa, .maq-ativo')) mostrarMinimoMembro();
+  });
+
   $('permissoes-salvar').addEventListener('click', async () => {
     const pct = Number($('cfg-comissao').value);
     if (!(pct >= 0 && pct <= 100)) return BD.toast('A comissão deve ficar entre 0 e 100%.', 'erro');
@@ -2004,6 +2024,13 @@
     // Máquinas de lavagem e impressoras: cada uma com os seus valores.
     let maquinas;
     try { maquinas = lerMaquinas(); } catch (erro) { return BD.toast(erro.message, 'erro'); }
+    // Lavagem para membro: vazio = só o custo; informado, não pode ficar abaixo dele.
+    const membro = $('cfg-membro').value === '' ? 0 : Number($('cfg-membro').value);
+    const minimoMembro = custoMinimoMembro();
+    if ($('cfg-membro').validity.badInput || !(membro >= 0 && membro <= 100) || ($('cfg-membro').value !== '' && membro < minimoMembro)) {
+      $('cfg-membro').focus();
+      return BD.toast(`O desconto da lavagem para membro deve ficar entre ${String(minimoMembro).replace('.', ',')}% (o custo da máquina + secagem) e 100%.`, 'erro');
+    }
     const perfis = lerPerfis();
     const semNome = perfis.find((p) => p.nome.length < 2);
     if (semNome) return BD.toast('Dê um nome (2 letras ou mais) a cada perfil.', 'erro');
@@ -2035,6 +2062,7 @@
         nome_organizacao: $('cfg-nome').value.trim() || 'Blue Dragons',
         moeda: $('cfg-moeda').value || 'R$ ',
         percentual_comissao: pct / 100,
+        percentual_membro: membro,
         relatorio_automatico: $('cfg-automatico').checked,
         relatorio_dia: Number($('cfg-relatorio-dia').value),
         relatorio_hora: $('cfg-relatorio-hora').value || '09:00',
@@ -2091,6 +2119,8 @@
     $('cfg-nome').value = data.nome_organizacao;
     $('cfg-moeda').value = data.moeda;
     $('cfg-comissao').value = Math.round(Number(data.percentual_comissao) * 1000) / 10;
+    $('cfg-membro').value = Number(data.percentual_membro) || '';
+    if (cache.produtos.length) mostrarMinimoMembro();
     $('cfg-bonus-acao').value = Math.round(Number(data.percentual_bonus_acao || 0) * 1000) / 10;
     $('cfg-bonus-p1').value = Math.round(Number(data.percentual_bonus_p1 || 0) * 1000) / 10;
     $('cfg-meta-acao').value = Number(data.meta_acao) ? Number(data.meta_acao).toLocaleString('pt-BR') : '';

@@ -466,6 +466,10 @@ alter table public.configuracoes add column if not exists webhook_pagamentos tex
 alter table public.configuracoes add column if not exists webhook_lavagens text;
 -- Máquinas de lavagem (gestão): quantas há e quanto cada uma lava por vez (vazio = sem limite).
 -- Uma lavagem acima do máximo é dividida em lotes; cada lavagem em andamento ocupa até uma máquina por lote.
+-- Lavagem para membro (Gestão → Organização): percentual descontado do valor bruto lavado. Nunca desconta menos que o custo
+-- da lavagem (máquinas + secagem); 0 = só o custo. O que passar do custo fica para a organização.
+alter table public.configuracoes add column if not exists percentual_membro numeric(5, 2) not null default 0
+  check (percentual_membro between 0 and 100);
 alter table public.configuracoes add column if not exists lavagem_maquinas int not null default 1 check (lavagem_maquinas between 1 and 50);
 alter table public.configuracoes add column if not exists lavagem_max_maquina numeric(16, 2) check (lavagem_max_maquina is null or lavagem_max_maquina > 0);
 -- Impressoras 3D da fabricação de mochilas (gestão): quantas há, quantas mochilas cada uma faz por vez e o tempo de cada
@@ -643,8 +647,8 @@ alter table public.pagamentos alter column valor type numeric(16, 2);
 alter table public.venda_itens add column if not exists taxa_secagem numeric(5, 2);
 alter table public.venda_itens add column if not exists valor_secagem numeric(16, 2);
 alter table public.venda_itens add column if not exists taxa_cliente numeric(5, 2);
--- Venda para membro (só no serviço de lavagem): o membro paga só a taxa de membro do serviço (o custo da máquina,
--- padrão 15%) e o vendedor não ganha comissão. O bruto é o preço de pista.
+-- Venda para membro (só no serviço de lavagem): o membro paga o percentual da Gestão (configuracoes.percentual_membro),
+-- no mínimo o custo (produtos.taxa_membro é antiga e não é usada), e o vendedor não ganha comissão. O bruto é o preço de pista.
 alter table public.produtos add column if not exists taxa_membro numeric(5, 2) not null default 15
   check (taxa_membro >= 0 and taxa_membro <= 100);
 alter table public.vendas add column if not exists membro boolean not null default false;
@@ -664,7 +668,8 @@ drop function if exists public._calculo_servico(numeric, numeric, numeric);
 -- Conta do serviço (lavagem): bruto − lavagem (% do bruto) = dinheiro molhado; − secagem (% do molhado) = dinheiro limpo.
 -- O cliente recebe bruto − taxa cobrada (% do bruto); a organização fica com o dinheiro limpo − o do cliente.
 -- Os valores finais (lavagem, secagem, cliente e organização) são arredondados para reais inteiros, sem centavos.
--- Membro (p_membro): paga só o custo (lavagem + secagem) e recebe todo o dinheiro limpo; a organização fica com zero.
+-- Membro (p_membro): p_taxa_cliente é o percentual de membro da Gestão, mas o desconto nunca é menor que o custo
+-- (lavagem + secagem): se for, o membro recebe todo o dinheiro limpo e a organização fica com zero.
 drop function if exists public._calculo_servico(numeric, numeric, numeric, numeric);
 create or replace function public._calculo_servico(p_bruto numeric, p_taxa_lavagem numeric, p_taxa_secagem numeric, p_taxa_cliente numeric,
                                                    p_membro boolean default false)
@@ -674,11 +679,11 @@ as $$
   select l.v, s.v, round(p_bruto - l.v - s.v - c.v), c.v
   from (select round(p_bruto * coalesce(p_taxa_lavagem, 0) / 100) as v) l
   cross join lateral (select round((p_bruto - l.v) * coalesce(p_taxa_secagem, 0) / 100) as v) s
-  cross join lateral (select case when coalesce(p_membro, false) then p_bruto - l.v - s.v
+  cross join lateral (select case when coalesce(p_membro, false) then least(p_bruto - l.v - s.v, round(p_bruto - p_bruto * coalesce(p_taxa_cliente, 0) / 100))
                                   else round(p_bruto - p_bruto * coalesce(p_taxa_cliente, 0) / 100) end as v) c;
 $$;
 
--- Taxa cobrada do membro (para mostrar): o custo da lavagem + secagem sobre o bruto, em %.
+-- Custo da lavagem + secagem sobre o bruto, em %: o mínimo cobrado do membro.
 create or replace function public._taxa_custo(p_bruto numeric, p_maquina numeric, p_secagem numeric)
 returns numeric
 language sql immutable
@@ -1201,8 +1206,8 @@ as $$
 begin
   -- Pelo site (usuário logado): fora a gestão (permissões, cargos de acesso, nome, moeda, comissão e agendamento do relatório), tudo é do DEV. (Jobs do banco não têm usuário.)
   if auth.uid() is not null and not public._e_dev()
-     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'meta_p1', 'meta_acao', 'atualizado_em'])
-       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'meta_p1', 'meta_acao', 'atualizado_em']) then
+     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'meta_p1', 'meta_acao', 'percentual_membro', 'atualizado_em'])
+       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'meta_p1', 'meta_acao', 'percentual_membro', 'atualizado_em']) then
     raise exception 'Só o DEV pode alterar as configurações do Discord e do site.';
   end if;
   -- Gestão (líder): permissões, cargos que acessam o painel, nome da organização, moeda, comissão e agendamento do relatório.
@@ -1218,6 +1223,7 @@ begin
        or new.fabricacao_produto_id is distinct from old.fabricacao_produto_id
        or new.percentual_bonus_acao is distinct from old.percentual_bonus_acao
        or new.percentual_bonus_p1 is distinct from old.percentual_bonus_p1
+       or new.percentual_membro is distinct from old.percentual_membro
        or new.meta_p1 is distinct from old.meta_p1 or new.meta_acao is distinct from old.meta_acao)
      and not public._e_lider() then
     raise exception 'Só o líder pode alterar a gestão de acessos e permissões.';
@@ -1737,6 +1743,8 @@ declare
   v_pct numeric := coalesce((select percentual_comissao from public.configuracoes where id = 1), 0.15);
   -- Venda para membro (só pela venda da lavagem, registrar_venda_lavagem): taxa de membro e sem comissão.
   v_membro boolean := coalesce(current_setting('bd.venda_membro', true), '') = 'on';
+  -- Percentual de membro combinado na lavagem (nunca cobra menos que o custo).
+  v_taxa_membro numeric := coalesce(nullif(current_setting('bd.taxa_membro', true), '')::numeric, 0);
   -- Percentual da lavagem das máquinas que lavaram (registrar_venda_lavagem); sem ele, o do cadastro do serviço.
   v_taxa_lav numeric := nullif(current_setting('bd.taxa_lavagem', true), '')::numeric;
   v_id uuid;
@@ -1799,7 +1807,7 @@ begin
            p.craft as craft_un,
            case when p.servico then q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end as valor_bruto,
            case when p.servico then round(coalesce(v_taxa_lav, p.taxa_maquina), 2) end as taxa_maquina, p.taxa_secagem,
-           case when p.servico then (case when v_membro then public._taxa_custo(q.quantidade * p.preco_sem_parceria, s.valor_maquina, s.valor_secagem)
+           case when p.servico then (case when v_membro then greatest(v_taxa_membro, public._taxa_custo(q.quantidade * p.preco_sem_parceria, s.valor_maquina, s.valor_secagem))
                                           when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) end as taxa_cliente,
            s.valor_maquina, s.valor_secagem, s.valor_cliente
     from (select i.produto_id, sum(i.quantidade)::int as quantidade
@@ -1808,7 +1816,7 @@ begin
     join public.produtos p on p.id = q.produto_id and p.ativo
     left join lateral public._calculo_servico(q.quantidade * (case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end),
                                               coalesce(v_taxa_lav, p.taxa_maquina), p.taxa_secagem,
-                                              case when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end, v_membro) s on p.servico
+                                              case when v_membro then v_taxa_membro when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end, v_membro) s on p.servico
     ) y
   ) x;
 
@@ -2320,6 +2328,7 @@ declare
   v_id uuid;
   v_numero bigint;
   v_pct numeric := coalesce((select percentual_comissao from public.configuracoes where id = 1), 0.15);
+  v_taxa_membro numeric := coalesce((select percentual_membro from public.configuracoes where id = 1), 0);
   v_parceria public.parcerias;
   v_fora text;
   v_total numeric(16, 2);
@@ -2362,14 +2371,14 @@ begin
          public._craft_total(p.craft, i.quantidade),
          case when p.servico then i.quantidade * (case when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end) end,
          case when p.servico then coalesce(i.taxa_maquina, p.taxa_maquina) end, p.taxa_secagem,
-         case when p.servico then (case when v.membro then public._taxa_custo(i.quantidade * p.preco_sem_parceria, s.valor_maquina, s.valor_secagem)
+         case when p.servico then (case when v.membro then greatest(v_taxa_membro, public._taxa_custo(i.quantidade * p.preco_sem_parceria, s.valor_maquina, s.valor_secagem))
                                         when v.com_parceria and p.permite_parceria then p.taxa_parceria else p.taxa_pista end) end,
          s.valor_maquina, s.valor_secagem, s.valor_cliente
   from public.venda_itens i
   join public.produtos p on p.id = i.produto_id
   left join lateral public._calculo_servico(i.quantidade * (case when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end),
                                             coalesce(i.taxa_maquina, p.taxa_maquina), p.taxa_secagem,
-                                            case when v.com_parceria and p.permite_parceria then p.taxa_parceria else p.taxa_pista end, v.membro) s on p.servico
+                                            case when v.membro then v_taxa_membro when v.com_parceria and p.permite_parceria then p.taxa_parceria else p.taxa_pista end, v.membro) s on p.servico
   cross join lateral (select case when p.servico then round(s.valor_organizacao / i.quantidade, 2)
                                   when v.com_parceria and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end as preco) x
   where i.venda_id = v.id
@@ -4828,29 +4837,28 @@ begin
     end loop;
   end if;
 end $$;
--- Lavagem para membro: o membro paga só a taxa de membro do serviço e a venda não tem comissão.
+-- Lavagem para membro: o membro paga o percentual da Gestão (no mínimo o custo) e a venda não tem comissão.
 alter table public.lavagens add column if not exists membro boolean not null default false;
 -- O membro é escolhido na lista do Discord (obrigatório ao agendar ou editar); nulo só nas lavagens antigas.
 alter table public.lavagens add column if not exists membro_discord_id text;
--- Lavagens de membro ainda sem venda: refaz a conta (membro paga só o custo; nada fica para a organização).
-update public.lavagens l set valor_organizacao = s.valor_organizacao, valor_cliente = s.valor_cliente,
-  taxa_cliente = public._taxa_custo(l.valor, s.valor_maquina, s.valor_secagem), discord_ok = false
-from public.lavagens x cross join lateral public._calculo_servico(x.valor, x.taxa_lavagem, x.taxa_secagem, x.taxa_cliente, true) s
-where x.id = l.id and l.membro and l.venda_id is null and l.status <> 'cancelada' and l.valor_organizacao <> 0;
+-- Percentual de membro da Gestão gravado ao agendar ou editar (nulo = lavagem antiga, só o custo). taxa_cliente é a taxa
+-- efetiva: este percentual ou o custo, o que for maior.
+alter table public.lavagens add column if not exists taxa_membro numeric(5, 2);
 -- Pagamento antecipado: o valor do cliente sai do caixa da organização antes de a lavagem terminar; ao concluir,
 -- deposita-se no painel a parte da organização + a do cliente, de uma vez. A fila mostra PAGO.
 alter table public.lavagens add column if not exists pago_antecipado boolean not null default false;
 alter table public.lavagens add column if not exists pago_em timestamptz;
 alter table public.lavagens add column if not exists pago_por text;
 
--- Máquinas de lavagem ativas (com os valores de cada uma), para as páginas.
+-- Máquinas de lavagem ativas (com os valores de cada uma) e o percentual de membro, para as páginas.
 create or replace function public.lavagem_config()
 returns jsonb
 language sql stable security definer
 set search_path = public
 as $$
   select jsonb_build_object('maquinas', count(*), 'lista', coalesce(jsonb_agg(jsonb_build_object(
-           'id', m.id, 'nome', m.nome, 'tempo', m.tempo, 'capacidade', m.capacidade, 'taxa', m.taxa) order by m.ordem, m.nome, m.id), '[]'::jsonb))
+           'id', m.id, 'nome', m.nome, 'tempo', m.tempo, 'capacidade', m.capacidade, 'taxa', m.taxa) order by m.ordem, m.nome, m.id), '[]'::jsonb),
+         'percentual_membro', coalesce((select percentual_membro from public.configuracoes where id = 1), 0))
   from public.maquinas m where m.tipo = 'lavagem' and m.ativo;
 $$;
 revoke execute on function public.lavagem_config() from public, anon;
@@ -4905,10 +4913,10 @@ begin
   v_plano := public._plano_maquinas('lavagem', l.valor, p_ids);
   if v_plano is null then return null; end if;
   v_taxa := coalesce((v_plano->>'taxa')::numeric, l.taxa_lavagem);
-  select * into s from public._calculo_servico(l.valor, v_taxa, l.taxa_secagem, l.taxa_cliente, l.membro);
+  select * into s from public._calculo_servico(l.valor, v_taxa, l.taxa_secagem, case when l.membro then coalesce(l.taxa_membro, 0) else l.taxa_cliente end, l.membro);
   update public.lavagens set
     minutos = (v_plano->>'duracao')::numeric, lotes = (v_plano->>'lotes')::int,
-    taxa_cliente = case when l.membro then public._taxa_custo(l.valor, s.valor_maquina, s.valor_secagem) else taxa_cliente end,
+    taxa_cliente = case when l.membro then greatest(coalesce(l.taxa_membro, 0), public._taxa_custo(l.valor, s.valor_maquina, s.valor_secagem)) else taxa_cliente end,
     taxa_lavagem = round(v_taxa, 2), valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem,
     valor_organizacao = s.valor_organizacao, valor_cliente = s.valor_cliente
   where id = p_id;
@@ -5187,6 +5195,7 @@ declare
   v_parceria public.parcerias;
   v_venda public.vendas;
   v_taxa numeric;
+  v_taxa_membro numeric; -- percentual de membro da Gestão (nulo se não for membro)
   v_preco numeric;
   v_valor numeric := round(coalesce(p_valor, 0)); -- dinheiro sem centavos
   v_nome text := left(regexp_replace(btrim(coalesce(p_nome, '')), '\s+', ' ', 'g'), 60);
@@ -5239,7 +5248,10 @@ begin
     select * into v_venda from public.vendas where id = p_venda_id;
   end if;
 
-  v_taxa := case when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end;
+  if v_membro then
+    v_taxa_membro := coalesce((select percentual_membro from public.configuracoes where id = 1), 0);
+  end if;
+  v_taxa := case when v_membro then v_taxa_membro when v_com and p.permite_parceria then p.taxa_parceria else p.taxa_pista end;
   -- preço bruto por unidade (unidades = valor ÷ preço, como na venda): base do craft
   v_preco := case when v_com and p.permite_parceria then p.preco_com_parceria else p.preco_sem_parceria end;
   -- Máquinas: estimativa com todas (ou, já lavando, com as que ela ocupa): tempo, lotes e percentual da lavagem.
@@ -5249,13 +5261,13 @@ begin
   v_minutos := coalesce((v_plano->>'duracao')::numeric, case when p.minutos_por_10mil > 0 then round(v_valor / 10000 * p.minutos_por_10mil, 2) end);
   v_lotes := coalesce((v_plano->>'lotes')::int, 1);
   select * into s from public._calculo_servico(v_valor, v_taxa_lav, p.taxa_secagem, v_taxa, v_membro);
-  if v_membro then v_taxa := public._taxa_custo(v_valor, s.valor_maquina, s.valor_secagem); end if;
+  if v_membro then v_taxa := greatest(v_taxa_membro, public._taxa_custo(v_valor, s.valor_maquina, s.valor_secagem)); end if;
 
   if p_id is null then
-    insert into public.lavagens (produto_id, produto_nome, nome, contato, id_cliente, valor, com_parceria, membro, membro_discord_id, parceria_id, parceria_nome,
+    insert into public.lavagens (produto_id, produto_nome, nome, contato, id_cliente, valor, com_parceria, membro, membro_discord_id, taxa_membro, parceria_id, parceria_nome,
                                  observacao, taxa_lavagem, taxa_secagem, taxa_cliente, valor_lavagem, valor_secagem,
                                  valor_organizacao, valor_cliente, minutos, lotes, materiais, posicao, venda_id, venda_numero, criado_por_id, criado_por_nome)
-    values (p.id, p.nome, v_nome, v_contato, v_id_cliente, v_valor, v_com, v_membro, v_membro_id, v_parceria.id, v_parceria.nome,
+    values (p.id, p.nome, v_nome, v_contato, v_id_cliente, v_valor, v_com, v_membro, v_membro_id, v_taxa_membro, v_parceria.id, v_parceria.nome,
             nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), round(v_taxa_lav, 2), p.taxa_secagem, v_taxa,
             s.valor_maquina, s.valor_secagem, s.valor_organizacao, s.valor_cliente,
             v_minutos, v_lotes, public._craft_total(p.craft, round(v_valor / nullif(v_preco, 0))),
@@ -5265,7 +5277,7 @@ begin
   else
     update public.lavagens set
       produto_id = p.id, produto_nome = p.nome, nome = v_nome, contato = v_contato, id_cliente = v_id_cliente, valor = v_valor,
-      com_parceria = v_com, membro = v_membro, membro_discord_id = v_membro_id, parceria_id = v_parceria.id, parceria_nome = v_parceria.nome,
+      com_parceria = v_com, membro = v_membro, membro_discord_id = v_membro_id, taxa_membro = v_taxa_membro, parceria_id = v_parceria.id, parceria_nome = v_parceria.nome,
       observacao = nullif(left(btrim(coalesce(p_observacao, '')), 300), ''),
       taxa_lavagem = round(v_taxa_lav, 2), taxa_secagem = p.taxa_secagem, taxa_cliente = v_taxa,
       valor_lavagem = s.valor_maquina, valor_secagem = s.valor_secagem, valor_organizacao = s.valor_organizacao,
@@ -5419,9 +5431,10 @@ begin
   if v_qtd < 1 then raise exception 'Valor da lavagem pequeno demais para o preço do serviço.'; end if;
 
   perform set_config('bd.venda_lavagem', 'on', true);
-  -- Membro: taxa de membro e sem comissão. O percentual da lavagem é o gravado na lavagem (o das máquinas que lavaram),
+  -- Membro: o percentual de membro gravado na lavagem e sem comissão. O percentual da lavagem é o gravado na lavagem (o das máquinas que lavaram),
   -- com a precisão do valor gravado, para a venda bater com o que a fila mostrou.
   perform set_config('bd.venda_membro', case when l.membro then 'on' else '' end, true);
+  perform set_config('bd.taxa_membro', case when l.membro then coalesce(l.taxa_membro, 0)::text else '' end, true);
   perform set_config('bd.taxa_lavagem', coalesce(case when l.valor > 0 and l.valor_lavagem is not null
                                                      then (l.valor_lavagem / l.valor * 100)::text end, ''), true);
   v_venda := public.registrar_venda(
@@ -5432,6 +5445,7 @@ begin
          || case when l.pago_antecipado then ' · cliente pago antecipado' else '' end || coalesce(' · ' || l.observacao, ''), 300));
   perform set_config('bd.venda_lavagem', 'off', true);
   perform set_config('bd.venda_membro', '', true);
+  perform set_config('bd.taxa_membro', '', true);
   perform set_config('bd.taxa_lavagem', '', true);
 
   -- a lavagem fica com os valores da venda (inteiros, sem centavos), para o que se mostra bater com o que se deposita

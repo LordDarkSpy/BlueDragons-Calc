@@ -68,13 +68,15 @@
   // ---------------------------------------------------------------- filtros
 
   async function carregarBase() {
-    const [filtros, prod, cfg] = await Promise.all([
+    const [filtros, prod, cfg, lav] = await Promise.all([
       db.rpc('vendas_filtros'),
       db.from('produtos').select('id, nome, icone, imagem, ativo, preco_com_parceria, preco_sem_parceria, permite_parceria, servico, taxa_maquina, taxa_secagem, taxa_pista, taxa_parceria'),
       db.from('configuracoes').select('moeda, percentual_comissao').eq('id', 1).maybeSingle(),
+      db.rpc('lavagem_config'),
     ]);
     if (cfg.data && cfg.data.moeda) BD.moeda = cfg.data.moeda;
     if (cfg.data && cfg.data.percentual_comissao != null) percentualComissao = Number(cfg.data.percentual_comissao);
+    percentualMembro = Number((lav.data && lav.data.percentual_membro) || 0);
     produtos = prod.data || [];
     const f = filtros.data || { vendedores: [], parcerias: [] };
     $('vendas-vendedor').innerHTML = '<option value="">Todos</option>'
@@ -174,6 +176,7 @@
   // Reativar não é permitido: explica o motivo e oferece refazer a venda na semana atual (com os preços atuais).
   let vendaRefazendo = null;
   let percentualComissao = 0.15;
+  let percentualMembro = 0; // % descontado na lavagem para membro (no mínimo o custo)
   function abrirRefazer(id) {
     const v = vendas.find((x) => x.id === id);
     if (!v) return;
@@ -194,7 +197,9 @@
         const bruto = Math.round(i.quantidade * Number(parceria ? p.preco_com_parceria : p.preco_sem_parceria) * 100) / 100;
         const lavagem = Math.round(bruto * Number(p.taxa_maquina || 0)) / 100;
         const secagem = Math.round((bruto - lavagem) * Number(p.taxa_secagem || 0)) / 100;
-        const cliente = bruto - Math.round(bruto * Number((parceria ? p.taxa_parceria : p.taxa_pista) || 0)) / 100;
+        const taxa = v.membro ? percentualMembro : Number((parceria ? p.taxa_parceria : p.taxa_pista) || 0);
+        let cliente = bruto - Math.round(bruto * taxa) / 100;
+        if (v.membro) cliente = Math.min(cliente, bruto - lavagem - secagem); // membro paga no mínimo o custo
         sub = Math.round((bruto - lavagem - secagem - cliente) * 100) / 100;
         comissao += v.membro ? 0 : Math.round(sub * percentualComissao); // sem centavos; membro não tem comissão
       } else {

@@ -1329,3 +1329,6 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 .participante-trocar:hover { background: rgba(241, 196, 15, 0.12); }
 .acao-divisao { margin: 6px 0 0; font-weight: 600; color: var(--verde); }
 .acao-divisao:empty { display: none; }
+
+/* Botão Salvar das páginas longas do painel: acompanha a rolagem, preso ao rodapé da tela. */
+.salvar-fixo { position: sticky; bottom: 12px; z-index: 30; box-shadow: 0 0 0 6px var(--cartao), 0 -6px 24px 6px rgba(0, 0, 0, 0.6); }

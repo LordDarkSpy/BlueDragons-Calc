@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Painel — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=50">
+<link rel="stylesheet" href="css/style.css?v=51">
 </head>
 <body>
 
@@ -172,6 +172,7 @@
           <div><label class="rotulo" for="cfg-nome">Nome da organização</label><input id="cfg-nome" type="text" maxlength="40"></div>
           <div><label class="rotulo" for="cfg-moeda">Símbolo da moeda</label><input id="cfg-moeda" type="text" maxlength="5"></div>
           <div><label class="rotulo" for="cfg-comissao">Comissão do vendedor (%)</label><input id="cfg-comissao" type="number" min="0" max="100" step="0.5"><p class="dica">Sobre o valor vendido: preço de pista na pista, de parceria na parceria; na lavagem, sobre a parte da organização. Venda para membro não tem comissão. Vale para as próximas vendas.</p></div>
+          <div><label class="rotulo" for="cfg-membro">Desconto da lavagem para membro (%)</label><input id="cfg-membro" type="number" min="0" max="100" step="any" placeholder="Vazio = só o custo"><p class="dica">Descontado do valor bruto lavado. Paga o custo da lavagem e o que sobrar fica para a organização. <strong id="cfg-membro-minimo"></strong> Vale para as próximas lavagens.</p></div>
         </div>
       </div>
       <div class="cartao">
@@ -218,7 +219,7 @@
         <p id="gestao-somente-leitura" class="aviso-visualizacao" hidden>👁️ Você está vendo a gestão. Só o líder pode alterar.</p>
         <div id="perfis-lista"><p class="carregando">Carregando…</p></div>
       </div>
-      <button id="permissoes-salvar" type="button" class="botao-primario">💾 Salvar gestão</button>
+      <button id="permissoes-salvar" type="button" class="botao-primario salvar-fixo">💾 Salvar gestão</button>
     </section>
 
     <section id="aba-dev" class="painel" role="tabpanel" hidden>
@@ -315,7 +316,7 @@
         </div>
         <div id="cfg-forum-lista" class="chips" style="margin-top:8px"></div>
 
-        <button id="cfg-salvar" type="submit" class="botao-primario botao-bloco">💾 Salvar configurações</button>
+        <button id="cfg-salvar" type="submit" class="botao-primario botao-bloco salvar-fixo">💾 Salvar configurações</button>
       </form>
 
       <div class="cartao">
@@ -526,6 +527,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/admin.js?v=58"></script>
+<script src="js/admin.js?v=59"></script>
 </body>
 </html>
