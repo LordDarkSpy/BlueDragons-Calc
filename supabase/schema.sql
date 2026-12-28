@@ -6295,8 +6295,10 @@ begin
 end;
 $$;
 
--- Mensagem da escalação. p_marcar: marca @everyone (só ao postar).
-create or replace function public._escalacao_corpo(a public.acoes_agendadas, p_marcar boolean default false)
+-- Mensagem da escalação. O @everyone fica no texto também nas edições (sem ele, a marcação some da mensagem); o Discord só
+-- notifica ao postar, editar não avisa de novo.
+drop function if exists public._escalacao_corpo(public.acoes_agendadas, boolean);
+create or replace function public._escalacao_corpo(a public.acoes_agendadas)
 returns jsonb
 language plpgsql stable security definer
 set search_path = public
@@ -6329,8 +6331,8 @@ begin
   if a.observacao is not null then v_campos := v_campos || jsonb_build_array(public._campo('📝 Observação', a.observacao, false)); end if;
 
   return jsonb_build_object(
-    'content', case when p_marcar then '@everyone' else '' end,
-    'allowed_mentions', jsonb_build_object('parse', case when p_marcar then '["everyone"]'::jsonb else '[]'::jsonb end),
+    'content', '@everyone',
+    'allowed_mentions', jsonb_build_object('parse', '["everyone"]'::jsonb),
     'embeds', jsonb_build_array(jsonb_build_object(
       'title', left('⚔️ Escalação #' || a.numero || ' — ' || a.nome, 256),
       'color', case a.status when 'aberta' then 2001125 when 'andamento' then 15774258
@@ -6378,7 +6380,7 @@ begin
       if a.discord_msg_id is null then
         -- nonce: se a resposta se perder, a nova tentativa não duplica a mensagem (nem o @everyone)
         select d.status, d.corpo into s, b from public._discord_api('POST', '/channels/' || v_canal || '/messages',
-          public._escalacao_corpo(a, true) || jsonb_build_object('nonce', 'esc-' || a.numero || '-' || left(a.id::text, 8), 'enforce_nonce', true)) d;
+          public._escalacao_corpo(a) || jsonb_build_object('nonce', 'esc-' || a.numero || '-' || left(a.id::text, 8), 'enforce_nonce', true)) d;
       else
         select d.status, d.corpo into s, b from public._discord_api('PATCH', '/channels/' || a.discord_canal_id || '/messages/' || a.discord_msg_id,
           public._escalacao_corpo(a)) d;
@@ -6780,7 +6782,7 @@ end;
 $$;
 
 revoke execute on function public._acao_itens_limpos(jsonb) from public, anon, authenticated;
-revoke execute on function public._escalacao_corpo(public.acoes_agendadas, boolean) from public, anon, authenticated;
+revoke execute on function public._escalacao_corpo(public.acoes_agendadas) from public, anon, authenticated;
 revoke execute on function public._escalacoes_discord_sincronizar(uuid) from public, anon, authenticated;
 revoke execute on function public._escalacao_discord_tentar(uuid) from public, anon, authenticated;
 revoke execute on function public._agendamento_pode(public.acoes_agendadas) from public, anon, authenticated;
