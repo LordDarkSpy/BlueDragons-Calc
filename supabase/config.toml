@@ -1,0 +1,3 @@
+# Quem chama é o Discord (sem login do Supabase): a função confere a assinatura de cada clique.
+[functions.discord-escalacao]
+verify_jwt = false

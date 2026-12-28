@@ -280,7 +280,7 @@
     const p1 = r.metas_p1 || {};
     const pctTexto = (x) => `${Math.round(Number(x || 0) * 1000) / 10}%`;
     $('kpi-acoes').textContent = formatarValor(ac.valor);
-    $('kpi-acoes-detalhe').textContent = `${Number(ac.quantidade) || 0} ação(ões) · ${Number(ac.vitorias) || 0} vitória(s) · ${Number(ac.empates) || 0} empate(s) · bônus ${formatarValor(ac.bonus)} (${pctTexto(r.percentual_bonus_acao)})`
+    $('kpi-acoes-detalhe').textContent = `${Number(ac.quantidade) || 0} ação(ões) · ${Number(ac.vitorias) || 0} vitória(s) · ${Number(ac.empates) || 0} empate(s) · custo ${formatarValor(ac.custo)} · ${Number(ac.lucro) < 0 ? 'prejuízo' : 'lucro'} ${formatarValor(Math.abs(Number(ac.lucro) || 0))} · bônus ${formatarValor(ac.bonus)} (${pctTexto(r.percentual_bonus_acao)})`
       + (Number(r.meta_acao) > 0 ? ` · meta ${formatarValor(r.meta_acao)}` : '');
     $('kpi-p1').textContent = formatarValor(p1.valor);
     $('kpi-p1-detalhe').textContent = `${Number(p1.quantidade) || 0} entrada(s) · bônus ${formatarValor(p1.bonus)} (${pctTexto(r.percentual_bonus_p1)})`
@@ -506,7 +506,7 @@
       [`Relatório semanal ${BD.dataBR(r.inicio)} a ${BD.dataBR(r.fim)}`],
       ['Total vendido', r.total], ['Vendas', r.quantidade],
       ['Com parceria', r.total_com_parceria], ['Pista', r.total_sem_parceria], ['Comissões', r.comissao],
-      ['Ações (ganho)', r.acoes?.valor || 0], ['Bônus de ações', r.acoes?.bonus || 0],
+      ['Ações (ganho)', r.acoes?.valor || 0], ['Custo dos itens das ações', r.acoes?.custo || 0], ['Lucro das ações (ganho - custo)', r.acoes?.lucro || 0], ['Bônus de ações', r.acoes?.bonus || 0],
       ['Metas P1 (dinheiro sujo)', r.metas_p1?.valor || 0], ['Bônus de P1', r.metas_p1?.bonus || 0], ['A pagar (comissões + bônus)', r.a_pagar ?? r.comissao], [],
       ['Vendedor', 'Vendas', 'Total', 'Comissão'],
       ...r.por_vendedor.filter((x) => Number(x.quantidade) > 0).map((x) => [x.nome, x.quantidade, x.total, x.comissao]), [],
@@ -2138,6 +2138,9 @@
     $('cfg-meta-p1').value = Number(data.meta_p1) ? Number(data.meta_p1).toLocaleString('pt-BR') : '';
     $('cfg-webhook-acoes').value = data.webhook_acoes || '';
     $('cfg-webhook-p1').value = data.webhook_p1 || '';
+    $('cfg-canal-escalacoes').value = data.discord_canal_escalacoes || '';
+    $('cfg-botoes-status').textContent = data.discord_chave_publica ? 'Chave do bot gravada. Se os botões não responderem, clique em Ativar botões de novo.'
+      : '⚠️ Os botões Participar / Sair ainda não foram ativados.';
     $('cfg-servidor').value = data.discord_servidor_id || '';
     if (meuPerfil.dev) { atualizarStatusBot().then(carregarAparenciaBot); atualizarStatusForum(); }
     BD.moeda = data.moeda || BD.moeda;
@@ -2155,6 +2158,8 @@
     for (const url of [vendas, relatorios, pagamentos, prints, lavagens, acoes, p1]) {
       if (url && !REGEX_WEBHOOK.test(url)) return BD.toast('URL de webhook do Discord inválida.', 'erro');
     }
+    const escalacoes = $('cfg-canal-escalacoes').value.trim();
+    if (escalacoes && !/^\d{17,20}$/.test(escalacoes)) return BD.toast('ID do canal de escalações inválido: deve ter de 17 a 20 números.', 'erro');
     const categoria = $('cfg-categoria').value.trim();
     if (categoria && !/^\d{17,20}$/.test(categoria)) return BD.toast('ID da categoria inválido: deve ter de 17 a 20 números.', 'erro');
     let site = $('cfg-site-url').value.trim() || 'https://lorddarkspy.github.io/BlueDragons-Calc/';
@@ -2170,6 +2175,7 @@
       webhook_lavagens: lavagens || null,
       webhook_acoes: acoes || null,
       webhook_p1: p1 || null,
+      discord_canal_escalacoes: escalacoes || null,
       notificar_vendas: $('cfg-notificar').checked,
       site_url: site,
       discord_categoria_parceiros: categoria || null,
@@ -2306,6 +2312,23 @@
     b.disabled = false;
     BD.toast(error ? BD.mensagemErro(error) : 'Mensagem de teste enviada. Confira o canal no Discord.', error ? 'erro' : 'ok');
   }));
+
+  $('cfg-testar-escalacoes').addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    const { error } = await db.rpc('testar_canal_escalacoes', { p_canal: $('cfg-canal-escalacoes').value.trim() });
+    e.target.disabled = false;
+    BD.toast(error ? BD.mensagemErro(error) : 'Mensagem de teste enviada. Confira o canal no Discord.', error ? 'erro' : 'ok');
+  });
+
+  // Dois passos: grava a chave do bot e depois cadastra o endereço (o Discord testa a função na hora).
+  $('cfg-ativar-botoes').addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    let { error } = await db.rpc('ativar_botoes_escalacao', { p_passo: 1 });
+    if (!error) ({ error } = await db.rpc('ativar_botoes_escalacao', { p_passo: 2 }));
+    e.target.disabled = false;
+    if (!error) $('cfg-botoes-status').textContent = '✅ Botões ativados.';
+    BD.toast(error ? BD.mensagemErro(error) : 'Botões das escalações ativados.', error ? 'erro' : 'ok');
+  });
 
   $('cfg-simulado').addEventListener('click', async () => {
     const botao = $('cfg-simulado');

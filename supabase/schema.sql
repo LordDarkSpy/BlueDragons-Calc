@@ -295,6 +295,71 @@ alter table public.acoes add column if not exists empate boolean not null defaul
 alter table public.acoes add column if not exists responsavel_discord_id text;
 alter table public.acoes add column if not exists responsavel_nome text check (responsavel_nome is null or length(responsavel_nome) <= 60);
 
+-- Itens usados na ação: [{nome, produto_id, quantidade, custo (por unidade), craft: [{material, quantidade}]}]. O custo só
+-- aparece no relatório (lucro ou prejuízo); não entra no bônus. O craft é o do produto na hora do fechamento.
+alter table public.acoes add column if not exists itens jsonb not null default '[]'::jsonb;
+alter table public.acoes add column if not exists custo numeric(16, 2) not null default 0 check (custo >= 0);
+
+-- Agendamento das ações: toda ação nasce aqui; ao fechar, vira um registro em public.acoes.
+create table if not exists public.acoes_agendadas (
+  id uuid primary key default gen_random_uuid(),
+  numero bigint generated always as identity,
+  nome text not null check (length(nome) between 2 and 60),
+  status text not null default 'aberta' check (status in ('aberta', 'andamento', 'fechada', 'cancelada')),
+  vagas int not null check (vagas between 1 and 100),
+  agora boolean not null default false,                      -- agendada para "agora"
+  inicio_em timestamptz not null default now(),
+  itens jsonb not null default '[]'::jsonb,                  -- [{nome, produto_id, quantidade, custo}]
+  observacao text check (observacao is null or length(observacao) <= 300),
+  vendedor_id uuid references public.vendedores (id) on delete set null, -- quem agendou
+  vendedor_nome text not null,
+  vendedor_discord_id text,
+  responsavel_discord_id text,
+  responsavel_nome text not null,
+  criado_em timestamptz not null default now(),
+  iniciada_em timestamptz,
+  encerrada_em timestamptz,
+  encerrada_por text,
+  cancelada_motivo text,
+  -- Mensagem no Discord: "versao" sobe a cada mudança; discord_versao é a última enviada.
+  versao int not null default 1,
+  discord_versao int,
+  discord_canal_id text,
+  discord_msg_id text,
+  discord_erro text
+);
+create index if not exists acoes_agendadas_status_idx on public.acoes_agendadas (status, inicio_em);
+-- Escalados, por ordem de chegada (o responsável vem primeiro).
+create table if not exists public.acoes_escalados (
+  id bigint generated always as identity primary key,
+  agendamento_id uuid not null references public.acoes_agendadas (id) on delete cascade,
+  discord_id text,
+  nome text not null check (length(nome) between 1 and 60),
+  responsavel boolean not null default false,
+  criado_em timestamptz not null default now()
+);
+create unique index if not exists acoes_escalados_discord_idx on public.acoes_escalados (agendamento_id, discord_id) where discord_id is not null;
+create unique index if not exists acoes_escalados_nome_idx on public.acoes_escalados (agendamento_id, lower(nome)) where discord_id is null;
+-- Itens já informados, com o último custo (sugestões do agendamento).
+create table if not exists public.acoes_itens (
+  chave text primary key,
+  nome text not null check (length(nome) between 1 and 60),
+  custo numeric(16, 2) not null default 0 check (custo >= 0),
+  atualizado_em timestamptz not null default now()
+);
+alter table public.acoes add column if not exists agendamento_id uuid references public.acoes_agendadas (id) on delete set null;
+create unique index if not exists acoes_agendamento_idx on public.acoes (agendamento_id) where agendamento_id is not null;
+-- Só pelas funções (a página lê por agendamentos_lista).
+alter table public.acoes_agendadas enable row level security;
+alter table public.acoes_escalados enable row level security;
+alter table public.acoes_itens enable row level security;
+revoke all on public.acoes_agendadas, public.acoes_escalados, public.acoes_itens from anon, authenticated;
+-- Canal onde o bot posta as escalações e a chave pública do bot (confere a assinatura dos cliques nos botões).
+alter table public.configuracoes add column if not exists discord_canal_escalacoes text
+  check (discord_canal_escalacoes is null or discord_canal_escalacoes ~ '^\d{17,20}$');
+alter table public.configuracoes add column if not exists discord_chave_publica text
+  check (discord_chave_publica is null or discord_chave_publica ~ '^[0-9a-f]{64}$');
+
 -- Pagamento semanal por pessoa: "chave" = id do cadastro (vendedores.id) ou, para participante de ação sem cadastro,
 -- 'd:<id do Discord>' (ou 'n:<nome>' para nome digitado). Quem se cadastra depois passa a receber pelo cadastro.
 alter table public.pagamentos alter column vendedor_id drop not null;
@@ -1232,7 +1297,9 @@ begin
   -- Troca de servidor: recomeça do zero. Apaga as vendas (ranking e relatórios saem delas), os pagamentos,
   -- as notificações (🔔), os webhooks e tudo do Discord antigo. Ficam produtos, parcerias, usuários e perfis.
   if new.discord_servidor_id is distinct from old.discord_servidor_id then
-    truncate public.venda_itens, public.vendas, public.pagamentos, public.novidades, public.acoes, public.metas_p1 restart identity;
+    truncate public.venda_itens, public.vendas, public.pagamentos, public.novidades, public.acoes, public.metas_p1,
+      public.acoes_agendadas, public.acoes_escalados restart identity;
+    new.discord_canal_escalacoes := null;
     new.webhook_vendas := null;
     new.webhook_acoes := null;
     new.webhook_p1 := null;
@@ -2767,6 +2834,7 @@ as $$
     'acoes', (select jsonb_build_object('quantidade', count(*), 'vitorias', count(*) filter (where vitoria),
                                         'empates', count(*) filter (where empate),
                                         'valor', coalesce(sum(valor), 0), 'bonus_previsto', coalesce(sum(bonus), 0),
+                                        'custo', coalesce(sum(custo), 0), 'lucro', coalesce(sum(valor - custo), 0),
                                         'bonus', (select coalesce(sum(parte), 0) from ap)) from a),
     'meta_acao', (select meta_acao from public.configuracoes where id = 1),
     -- quanto cada pessoa somou em ações na semana e se atingiu a meta
@@ -2844,7 +2912,12 @@ as $$
       ) x), '[]'::jsonb),
     'craft', coalesce((
       select jsonb_agg(x order by x.nome) from (
-        select ic.material as nome, sum(ic.quantidade) as quantidade from ic group by ic.material having sum(ic.quantidade) > 0
+        select u.material as nome, sum(u.quantidade) as quantidade
+        from (select ic.material, ic.quantidade from ic
+              union all -- itens de fabricação própria usados nas ações
+              select m->>'material', (m->>'quantidade')::numeric
+              from a, jsonb_array_elements(a.itens) i, jsonb_array_elements(coalesce(i->'craft', '[]'::jsonb)) m) u
+        group by u.material having sum(u.quantidade) > 0
       ) x), '[]'::jsonb)
   );
 $$;
@@ -3077,7 +3150,10 @@ begin
           || case when (r->'acoes'->>'vitorias')::int = 1 then '' else 's' end
           || case coalesce((r->'acoes'->>'empates')::int, 0) when 0 then '' when 1 then ' · 🤝 1 empate' else ' · 🤝 ' || (r->'acoes'->>'empates') || ' empates' end),
         public._campo('💰 Ganho', '**' || public._formatar_valor((r->'acoes'->>'valor')::numeric) || '**'),
-        public._campo('🎁 Bônus', public._formatar_valor((r->'acoes'->>'bonus')::numeric)))
+        public._campo('🎁 Bônus', public._formatar_valor((r->'acoes'->>'bonus')::numeric)),
+        public._campo('🎒 Custo dos itens', public._formatar_valor((r->'acoes'->>'custo')::numeric)),
+        public._campo(case when coalesce((r->'acoes'->>'lucro')::numeric, 0) < 0 then '📉 Prejuízo' else '📈 Lucro' end,
+          '**' || public._formatar_valor(abs((r->'acoes'->>'lucro')::numeric)) || '**'))
         || public._campo_tabela('👥 Participantes', public._tabela_metas(r->'acao_metas', (r->>'meta_acao')::numeric))));
   end if;
 
@@ -3237,7 +3313,7 @@ begin
     'total_com_parceria', round(v_total * 0.62), 'total_sem_parceria', v_total - round(v_total * 0.62),
     'comissao', round(v_total * v_pct * 0.9), 'percentual_comissao', v_pct,
     'por_vendedor', v_vend,
-    'acoes', jsonb_build_object('quantidade', 4, 'vitorias', 2, 'empates', 1, 'valor', 240000, 'bonus', 12000),
+    'acoes', jsonb_build_object('quantidade', 4, 'vitorias', 2, 'empates', 1, 'valor', 240000, 'bonus', 12000, 'custo', 35000, 'lucro', 205000),
     'meta_acao', 100000, 'percentual_bonus_acao', 0.05,
     'acao_metas', jsonb_build_array(
       jsonb_build_object('nome', 'Elite Exemplo 1', 'quantidade', 3, 'entregue', 240000, 'atingiu', true, 'bonus', 12000),
@@ -4563,6 +4639,7 @@ begin
   if 'acoes' = any (v_itens) then
     delete from public.acoes where true;
     get diagnostics n = row_count;
+    delete from public.acoes_agendadas where true; -- os escalados saem por cascade
     v_apagados := v_apagados || jsonb_build_object('acoes', n);
   end if;
 
@@ -6107,6 +6184,12 @@ begin
       select jsonb_build_object('name', '👥 Participantes (' || count(*) || ')',
         'value', left(string_agg(coalesce('<@' || pt.discord_id || '>', pt.nome) || case when pt.responsavel then ' 👑' else '' end, ', '), 1024))
       from public._acao_partes_de(a) pt);
+    if jsonb_array_length(a.itens) > 0 then
+      v_campos := v_campos || jsonb_build_array(
+        public._campo('🎒 Itens usados', (select string_agg(e->>'quantidade' || '× ' || (e->>'nome'), E'\n' order by o) from jsonb_array_elements(a.itens) with ordinality t(e, o)), false),
+        public._campo('💸 Custo', public._formatar_valor(a.custo)),
+        public._campo(case when a.valor < a.custo then '📉 Prejuízo' else '📈 Lucro' end, '**' || public._formatar_valor(abs(a.valor - a.custo)) || '**'));
+    end if;
     if a.observacao is not null then
       v_campos := v_campos || jsonb_build_object('name', '📝 Observação', 'value', left(a.observacao, 1024));
     end if;
@@ -6153,53 +6236,579 @@ exception when others then
 end;
 $$;
 
--- Registra uma ação feita (nome, vitória, empate ou derrota, dinheiro ganho) em nome de quem registra.
+-- ---- Agendamento de ações, com escalação pelo Discord (botões Participar / Sair)
+-- O registro direto deixou de existir: a ação nasce de um agendamento e é registrada ao fechar.
 drop function if exists public.registrar_acao(text, boolean, numeric, text);
 drop function if exists public.registrar_acao(text, boolean, numeric, text, jsonb);
 drop function if exists public.registrar_acao(text, boolean, numeric, text, jsonb, jsonb);
--- p_responsavel: o responsável pela ação, {id (Discord, opcional), nome}; nulo = quem registra. Quem registra outro
--- responsável só aparece como "registrado por" (só entra na divisão se estiver entre os participantes).
-create or replace function public.registrar_acao(p_nome text, p_vitoria boolean, p_valor numeric, p_observacao text default null,
-                                                 p_participantes jsonb default '[]'::jsonb, p_responsavel jsonb default null,
-                                                 p_empate boolean default false)
+drop function if exists public.registrar_acao(text, boolean, numeric, text, jsonb, jsonb, boolean);
+
+-- Itens informados → lista limpa [{nome, produto_id, quantidade, custo}]. Reaproveita a grafia do produto ou do item já
+-- informado (ignora maiúsculas e acentos) e guarda o item, com o custo, para as próximas vezes.
+create or replace function public._acao_itens_limpos(p jsonb)
 returns jsonb
 language plpgsql volatile security definer
 set search_path = public
 as $$
 declare
-  v_vendedor public.vendedores;
-  v_nome text := left(regexp_replace(btrim(coalesce(p_nome, '')), '\s+', ' ', 'g'), 60);
-  v_valor numeric := round(coalesce(p_valor, 0)); -- sem centavos
-  v_pct numeric := coalesce((select percentual_bonus_acao from public.configuracoes where id = 1), 0);
-  v_part jsonb := public._participantes_limpos(p_participantes);
-  v_resp jsonb := public._participantes_limpos(jsonb_build_array(coalesce(p_responsavel, '{}'::jsonb)))->0;
-  a public.acoes;
+  e jsonb;
+  v_nome text;
+  v_chave text;
+  v_qtd numeric;
+  v_custo numeric;
+  v_produto uuid;
+  v_igual text;
+  v_chaves text[] := '{}';
+  v_lista jsonb := '[]'::jsonb;
 begin
-  v_vendedor := public._exigir_vendedor();
-  if not public.tem_permissao('registrar_acao') then raise exception 'Seu perfil não registra ações.'; end if;
-  if length(v_nome) < 2 then raise exception 'Informe o nome da ação.'; end if;
-  if p_vitoria is null then raise exception 'Informe se a ação foi vitória, empate ou derrota.'; end if;
-  if p_vitoria and p_empate then raise exception 'A ação não pode ser vitória e empate ao mesmo tempo.'; end if;
-  if v_valor < 0 or v_valor > 99999999999999 then raise exception 'Dinheiro ganho inválido.'; end if;
-  -- O responsável (o indicado, ou quem registra) sempre entra na divisão do bônus: vai primeiro na lista.
-  if v_vendedor.discord_id is not null and nullif(v_resp->>'id', '') = v_vendedor.discord_id then
-    v_resp := null; -- indicou a si mesmo
-  end if;
-  v_part := public._participantes_limpos(jsonb_build_array(coalesce(v_resp, jsonb_build_object(
-    'id', v_vendedor.discord_id, 'nome', coalesce(v_vendedor.nome_discord, v_vendedor.nome)))) || v_part);
-  if jsonb_array_length(v_part) > 101 then raise exception 'Informe no máximo 100 participantes.'; end if;
-  insert into public.acoes (nome, vitoria, empate, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, participantes,
-                            responsavel_discord_id, responsavel_nome)
-  values (v_nome, p_vitoria, coalesce(p_empate, false), v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct),
-          v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome), v_part, nullif(v_resp->>'id', ''), v_resp->>'nome')
-  returning * into a;
-  perform public._notificar_registro('acao', a.id);
-  return jsonb_build_object('id', a.id, 'numero', a.numero, 'bonus', a.bonus, 'percentual', a.percentual,
-    'participantes', (select count(*) from public._acao_partes_de(a)),
-    'parte', (select min(parte) from public._acao_partes_de(a)),
-    'responsavel', coalesce(a.responsavel_nome, a.vendedor_nome));
+  if jsonb_typeof(coalesce(p, '[]'::jsonb)) <> 'array' then raise exception 'Itens inválidos.'; end if;
+  for e in select x from jsonb_array_elements(coalesce(p, '[]'::jsonb)) x loop
+    v_nome := regexp_replace(btrim(coalesce(e->>'nome', '')), '\s+', ' ', 'g');
+    continue when v_nome = '';
+    if length(v_nome) > 60 then raise exception 'Nome de item muito longo (máximo 60 caracteres).'; end if;
+    begin
+      v_qtd := (e->>'quantidade')::numeric;
+      v_custo := round((e->>'custo')::numeric, 2);
+    exception when others then
+      raise exception 'Quantidade ou custo inválido em "%".', v_nome;
+    end;
+    if v_qtd is null or v_qtd <> trunc(v_qtd) or v_qtd < 1 or v_qtd > 999999 then
+      raise exception 'A quantidade de "%" deve ser um número inteiro de 1 a 999.999.', v_nome;
+    end if;
+    if v_custo is null then raise exception 'Informe o custo de "%" (0 se não tiver).', v_nome; end if;
+    if v_custo < 0 or v_custo > 999999999 then raise exception 'Custo inválido em "%".', v_nome; end if;
+    v_chave := coalesce(nullif(public._chave_produto(v_nome), ''), lower(v_nome));
+    if v_chave = any (v_chaves) then raise exception 'O item "%" está repetido.', v_nome; end if;
+    v_chaves := v_chaves || v_chave;
+    v_produto := null;
+    v_igual := null;
+    select pr.id, pr.nome into v_produto, v_igual from public.produtos pr
+      where public._chave_produto(pr.nome) = v_chave and not pr.servico order by pr.ativo desc, pr.nome limit 1;
+    if v_igual is null then select i.nome into v_igual from public.acoes_itens i where i.chave = v_chave; end if;
+    v_nome := coalesce(v_igual, v_nome);
+    insert into public.acoes_itens (chave, nome, custo) values (v_chave, v_nome, v_custo)
+    on conflict (chave) do update set nome = excluded.nome, custo = excluded.custo, atualizado_em = now();
+    v_lista := v_lista || jsonb_build_array(jsonb_build_object('nome', v_nome, 'produto_id', v_produto, 'quantidade', v_qtd, 'custo', v_custo));
+  end loop;
+  if jsonb_array_length(v_lista) > 30 then raise exception 'Informe no máximo 30 itens.'; end if;
+  return v_lista;
 end;
 $$;
+
+-- Mensagem da escalação. p_marcar: marca @everyone (só ao postar).
+create or replace function public._escalacao_corpo(a public.acoes_agendadas, p_marcar boolean default false)
+returns jsonb
+language plpgsql stable security definer
+set search_path = public
+as $$
+declare
+  v_org text := (select nome_organizacao from public.configuracoes where id = 1);
+  v_logo text := public._url_imagem('img/logo.png');
+  v_qtd int;
+  v_nomes text;
+  v_itens text;
+  r public.acoes;
+  v_situacao text;
+  v_campos jsonb := '[]'::jsonb;
+begin
+  select count(*), string_agg(x.n || '. ' || coalesce('<@' || x.discord_id || '>', x.nome) || case when x.responsavel then ' 👑' else '' end, E'\n' order by x.n)
+    into v_qtd, v_nomes
+    from (select e.*, row_number() over (order by e.responsavel desc, e.id) as n from public.acoes_escalados e where e.agendamento_id = a.id) x;
+  select string_agg(e->>'quantidade' || '× ' || (e->>'nome'), E'\n' order by o) into v_itens
+    from jsonb_array_elements(a.itens) with ordinality t(e, o);
+  if a.status = 'fechada' then select * into r from public.acoes where agendamento_id = a.id; end if;
+
+  v_situacao := case a.status
+    when 'aberta' then case when v_qtd >= a.vagas then '🔒 **Vagas preenchidas**' else '🟢 **Inscrições abertas**' end
+    when 'andamento' then '⚔️ **Em andamento** desde <t:' || extract(epoch from a.iniciada_em)::bigint || ':t>'
+    when 'fechada' then case when r.vitoria then '🏆 **Vitória**' when r.empate then '🤝 **Empate**' else '💀 **Derrota**' end
+      || case when r.valor > 0 then ' · 💰 ' || public._formatar_valor(r.valor) else '' end
+    else '✖ **Cancelada**' || coalesce(E'\n📝 ' || a.cancelada_motivo, '') end;
+
+  if v_itens is not null then v_campos := jsonb_build_array(public._campo('🎒 O que será usado', v_itens, false)); end if;
+  if a.observacao is not null then v_campos := v_campos || jsonb_build_array(public._campo('📝 Observação', a.observacao, false)); end if;
+
+  return jsonb_build_object(
+    'content', case when p_marcar then '@everyone' else '' end,
+    'allowed_mentions', jsonb_build_object('parse', case when p_marcar then '["everyone"]'::jsonb else '[]'::jsonb end),
+    'embeds', jsonb_build_array(jsonb_build_object(
+      'title', left('⚔️ Escalação #' || a.numero || ' — ' || a.nome, 256),
+      'color', case a.status when 'aberta' then 2001125 when 'andamento' then 15774258
+                             when 'fechada' then case when r.vitoria then 3066993 when r.empate then 15774258 else 16735086 end else 9807270 end,
+      'description', left(v_situacao
+        || E'\n🕒 ' || case when a.agora then '**Agora** · <t:' || extract(epoch from a.inicio_em)::bigint || ':f>'
+                            else '<t:' || extract(epoch from a.inicio_em)::bigint || ':F> (<t:' || extract(epoch from a.inicio_em)::bigint || ':R>)' end
+        || E'\n👑 Responsável: ' || coalesce('<@' || a.responsavel_discord_id || '>', a.responsavel_nome)
+        || E'\n\n**👥 Escalados (' || v_qtd || '/' || a.vagas || E')**\n' || coalesce(v_nomes, '—'), 4000),
+      'fields', v_campos,
+      'footer', jsonb_build_object('text', 'Calculadora ' || v_org, 'icon_url', v_logo))),
+    'components', case when a.status <> 'aberta' then '[]'::jsonb else jsonb_build_array(jsonb_build_object('type', 1, 'components', jsonb_build_array(
+      jsonb_build_object('type', 2, 'style', 3, 'custom_id', 'esc:entrar:' || a.id, 'disabled', v_qtd >= a.vagas,
+        'label', case when v_qtd >= a.vagas then 'Vagas preenchidas' else 'Participar (' || v_qtd || '/' || a.vagas || ')' end),
+      jsonb_build_object('type', 2, 'style', 4, 'custom_id', 'esc:sair:' || a.id, 'label', 'Sair')))) end);
+end;
+$$;
+
+-- Posta / edita as mensagens que mudaram (todas, ou só a de p_id). Roda depois de cada mudança pelo site e a cada minuto.
+-- As gravações ficam para o fim: não segura a linha enquanto fala com o Discord (os cliques precisam dela).
+create or replace function public._escalacoes_discord_sincronizar(p_id uuid default null)
+returns int
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  v_canal text := (select discord_canal_escalacoes from public.configuracoes where id = 1);
+  a public.acoes_agendadas;
+  s int;
+  b jsonb;
+  v_feito jsonb := '[]'::jsonb;
+  x jsonb;
+  v_n int := 0;
+begin
+  if not pg_try_advisory_xact_lock(hashtext('escalacoes-discord')) then return 0; end if; -- outra sincronização em curso
+  for a in
+    select * from public.acoes_agendadas g
+    where (p_id is null or g.id = p_id) and g.discord_versao is distinct from g.versao
+      and (g.discord_msg_id is not null or (v_canal is not null and g.status in ('aberta', 'andamento')))
+    order by g.criado_em limit 10
+  loop
+    s := null;
+    b := null;
+    begin
+      if a.discord_msg_id is null then
+        -- nonce: se a resposta se perder, a nova tentativa não duplica a mensagem (nem o @everyone)
+        select d.status, d.corpo into s, b from public._discord_api('POST', '/channels/' || v_canal || '/messages',
+          public._escalacao_corpo(a, true) || jsonb_build_object('nonce', 'esc-' || a.numero || '-' || left(a.id::text, 8), 'enforce_nonce', true)) d;
+      else
+        select d.status, d.corpo into s, b from public._discord_api('PATCH', '/channels/' || a.discord_canal_id || '/messages/' || a.discord_msg_id,
+          public._escalacao_corpo(a)) d;
+      end if;
+    exception when others then
+      exit; -- Discord fora do ar: tenta de novo no próximo minuto
+    end;
+    exit when s = 429;
+    v_feito := v_feito || jsonb_build_array(jsonb_build_object('id', a.id, 'versao', a.versao, 'ok', s between 200 and 299 or (s = 404 and a.discord_msg_id is not null),
+      'msg', case when s between 200 and 299 then b->>'id' end,
+      'erro', case when s between 200 and 299 then null
+                   when s = 404 and a.discord_msg_id is not null then 'A mensagem da escalação foi apagada no Discord.'
+                   when s = 404 then 'Canal de escalações não encontrado.'
+                   when s = 403 then 'O bot não tem permissão no canal de escalações.'
+                   when s = 401 then 'Token do bot inválido.'
+                   else 'O Discord recusou a mensagem (' || coalesce(s::text, '?') || coalesce(': ' || left(b->>'message', 120), '') || ').' end));
+  end loop;
+
+  for x in select e from jsonb_array_elements(v_feito) e loop
+    update public.acoes_agendadas set
+      discord_msg_id = coalesce(discord_msg_id, x->>'msg'),
+      discord_canal_id = case when discord_msg_id is null and x->>'msg' is not null then v_canal else discord_canal_id end,
+      discord_versao = case when (x->>'ok')::boolean then (x->>'versao')::int else discord_versao end,
+      discord_erro = x->>'erro'
+    where id = (x->>'id')::uuid;
+    if (x->>'ok')::boolean then v_n := v_n + 1; end if;
+  end loop;
+  return v_n;
+end;
+$$;
+
+-- Chamada depois de cada mudança pelo site: um erro no Discord nunca desfaz a mudança.
+create or replace function public._escalacao_discord_tentar(p_id uuid)
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+begin
+  perform public._escalacoes_discord_sincronizar(p_id);
+exception when others then
+  raise warning 'Escalação no Discord: %', sqlerrm;
+end;
+$$;
+
+-- Clique em Participar / Sair (chamada só pela Edge Function discord-escalacao, que confere a assinatura do Discord).
+-- A linha travada garante a disputa pela última vaga. Devolve a mensagem atualizada ou um aviso só para quem clicou.
+create or replace function public.escalacao_clique(p_id uuid, p_acao text, p_discord_id text, p_nome text)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+set lock_timeout = '2s'
+as $$
+declare
+  a public.acoes_agendadas;
+  e public.acoes_escalados;
+begin
+  if coalesce(p_discord_id, '') !~ '^\d{17,20}$' or p_acao not in ('entrar', 'sair') then
+    return jsonb_build_object('aviso', 'Clique inválido.');
+  end if;
+  select * into a from public.acoes_agendadas where id = p_id for update;
+  if a.id is null then return jsonb_build_object('aviso', 'Esta escalação não existe mais.'); end if;
+  if a.status <> 'aberta' then return jsonb_build_object('corpo', public._escalacao_corpo(a)); end if;
+  select * into e from public.acoes_escalados where agendamento_id = a.id and discord_id = p_discord_id;
+  if p_acao = 'entrar' then
+    if e.id is not null then return jsonb_build_object('aviso', '✅ Você já está nesta escalação.'); end if;
+    if (select count(*) from public.acoes_escalados where agendamento_id = a.id) >= a.vagas then
+      return jsonb_build_object('aviso', '🔒 As vagas já foram preenchidas.');
+    end if;
+    insert into public.acoes_escalados (agendamento_id, discord_id, nome)
+    values (a.id, p_discord_id, coalesce(nullif(left(regexp_replace(btrim(coalesce(p_nome, '')), '\s+', ' ', 'g'), 60), ''), 'Membro'));
+  else
+    if e.id is null then return jsonb_build_object('aviso', 'Você não está nesta escalação.'); end if;
+    if e.responsavel then return jsonb_build_object('aviso', '👑 Você é o responsável por esta ação e não pode sair. Troque o responsável ou cancele pelo site.'); end if;
+    delete from public.acoes_escalados where id = e.id;
+  end if;
+  -- Sem marcar como enviada: a sincronização confirma a mensagem no próximo minuto (dois cliques podem chegar trocados).
+  update public.acoes_agendadas set versao = versao + 1 where id = a.id returning * into a;
+  return jsonb_build_object('corpo', public._escalacao_corpo(a));
+end;
+$$;
+
+-- Chave pública do bot, para a Edge Function.
+create or replace function public.escalacao_chave_publica()
+returns text
+language sql stable security definer
+set search_path = public
+as $$ select discord_chave_publica from public.configuracoes where id = 1; $$;
+
+-- Quem altera, inicia, fecha e cancela: quem agendou, o responsável ou quem tem gerenciar_registros.
+create or replace function public._agendamento_pode(a public.acoes_agendadas)
+returns boolean
+language sql stable security definer
+set search_path = public
+as $$
+  select public.tem_permissao('registrar_acao') and (public.tem_permissao('gerenciar_registros')
+    or coalesce(a.vendedor_id = (public._vendedor_atual()).id, false)
+    or coalesce(a.responsavel_discord_id = public._discord_id(), false));
+$$;
+
+-- Trava o agendamento para alterar, conferindo a permissão e se ainda está aberto ou em andamento.
+create or replace function public._agendamento_travar(p_id uuid)
+returns public.acoes_agendadas
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  a public.acoes_agendadas;
+begin
+  select * into a from public.acoes_agendadas where id = p_id for update;
+  if a.id is null then raise exception 'Agendamento não encontrado.'; end if;
+  if not public._agendamento_pode(a) then raise exception 'Só o responsável, quem agendou ou quem gerencia os registros pode alterar esta ação.'; end if;
+  if a.status = 'fechada' then raise exception 'Esta ação já foi fechada.'; end if;
+  if a.status = 'cancelada' then raise exception 'Esta ação já foi cancelada.'; end if;
+  return a;
+end;
+$$;
+
+-- Agenda uma ação. p_quando nulo = agora. p_responsavel nulo = quem agenda (que já ocupa uma vaga); indicando outro, é
+-- ele quem ocupa a vaga. p_participantes: quem já entra escalado.
+create or replace function public.agendar_acao(p_nome text, p_vagas int, p_quando timestamptz default null, p_itens jsonb default '[]'::jsonb,
+                                               p_observacao text default null, p_responsavel jsonb default null, p_participantes jsonb default '[]'::jsonb)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  v public.vendedores;
+  v_nome text := regexp_replace(btrim(coalesce(p_nome, '')), '\s+', ' ', 'g');
+  v_resp jsonb := public._participantes_limpos(jsonb_build_array(coalesce(p_responsavel, '{}'::jsonb)))->0;
+  v_lista jsonb;
+  a public.acoes_agendadas;
+begin
+  v := public._exigir_vendedor();
+  if not public.tem_permissao('registrar_acao') then raise exception 'Seu perfil não agenda ações.'; end if;
+  if length(v_nome) not between 2 and 60 then raise exception 'Informe o nome da ação (de 2 a 60 caracteres).'; end if;
+  if p_vagas is null or p_vagas not between 1 and 100 then raise exception 'Informe de 1 a 100 vagas.'; end if;
+  if p_quando is not null and (p_quando < now() - interval '5 minutes' or p_quando > now() + interval '1 year') then
+    raise exception 'A data precisa ser futura (até 1 ano). Para uma ação que já começou, use "Agora".';
+  end if;
+  v_resp := coalesce(v_resp, jsonb_build_object('id', v.discord_id, 'nome', left(coalesce(v.nome_discord, v.nome), 60)));
+  v_lista := public._participantes_limpos(jsonb_build_array(v_resp) || case when jsonb_typeof(p_participantes) = 'array' then p_participantes else '[]'::jsonb end);
+  if jsonb_array_length(v_lista) > p_vagas then
+    raise exception 'São % pessoas (com o responsável) para % vaga(s).', jsonb_array_length(v_lista), p_vagas;
+  end if;
+  insert into public.acoes_agendadas (nome, vagas, agora, inicio_em, itens, observacao, vendedor_id, vendedor_nome, vendedor_discord_id,
+                                      responsavel_discord_id, responsavel_nome)
+  values (v_nome, p_vagas, p_quando is null, coalesce(p_quando, now()), public._acao_itens_limpos(p_itens),
+          nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v.id, coalesce(v.nome_discord, v.nome), v.discord_id,
+          v_resp->>'id', v_resp->>'nome')
+  returning * into a;
+  insert into public.acoes_escalados (agendamento_id, discord_id, nome, responsavel)
+  select a.id, e->>'id', e->>'nome', o = 1 from jsonb_array_elements(v_lista) with ordinality t(e, o) order by o;
+  perform public._escalacao_discord_tentar(a.id);
+  select * into a from public.acoes_agendadas where id = a.id;
+  return jsonb_build_object('id', a.id, 'numero', a.numero, 'postada', a.discord_msg_id is not null, 'erro', a.discord_erro);
+end;
+$$;
+
+-- Altera os dados do agendamento. Trocar o responsável tira o antigo da escalação e põe o novo.
+create or replace function public.editar_agendamento(p_id uuid, p_nome text, p_vagas int, p_quando timestamptz default null, p_itens jsonb default '[]'::jsonb,
+                                                     p_observacao text default null, p_responsavel jsonb default null)
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  a public.acoes_agendadas;
+  v_nome text := regexp_replace(btrim(coalesce(p_nome, '')), '\s+', ' ', 'g');
+  v_resp jsonb := public._participantes_limpos(jsonb_build_array(coalesce(p_responsavel, '{}'::jsonb)))->0;
+  v_qtd int;
+begin
+  a := public._agendamento_travar(p_id);
+  if length(v_nome) not between 2 and 60 then raise exception 'Informe o nome da ação (de 2 a 60 caracteres).'; end if;
+  if p_vagas is null or p_vagas not between 1 and 100 then raise exception 'Informe de 1 a 100 vagas.'; end if;
+  if p_quando is not null and p_quando is distinct from a.inicio_em
+     and (p_quando < now() - interval '5 minutes' or p_quando > now() + interval '1 year') then
+    raise exception 'A data precisa ser futura (até 1 ano).';
+  end if;
+  if v_resp is not null and (v_resp->>'id' is distinct from a.responsavel_discord_id
+                             or (v_resp->>'id' is null and lower(v_resp->>'nome') <> lower(a.responsavel_nome))) then
+    delete from public.acoes_escalados where agendamento_id = a.id and responsavel;
+    update public.acoes_escalados set responsavel = true
+     where agendamento_id = a.id and (discord_id = v_resp->>'id' or (v_resp->>'id' is null and discord_id is null and lower(nome) = lower(v_resp->>'nome')));
+    if not found then
+      insert into public.acoes_escalados (agendamento_id, discord_id, nome, responsavel) values (a.id, v_resp->>'id', v_resp->>'nome', true);
+    end if;
+    a.responsavel_discord_id := v_resp->>'id';
+    a.responsavel_nome := v_resp->>'nome';
+  end if;
+  select count(*) into v_qtd from public.acoes_escalados where agendamento_id = a.id;
+  if v_qtd > p_vagas then raise exception 'Já há % escalados: tire alguém antes de reduzir as vagas.', v_qtd; end if;
+  update public.acoes_agendadas set nome = v_nome, vagas = p_vagas,
+    agora = p_quando is null, inicio_em = coalesce(p_quando, case when a.agora then a.inicio_em else now() end),
+    itens = public._acao_itens_limpos(p_itens), observacao = nullif(left(btrim(coalesce(p_observacao, '')), 300), ''),
+    responsavel_discord_id = a.responsavel_discord_id, responsavel_nome = a.responsavel_nome, versao = versao + 1
+  where id = a.id;
+  perform public._escalacao_discord_tentar(a.id);
+end;
+$$;
+
+-- Inclui (p_membro: {id, nome}) ou tira (p_escalado) alguém da escalação pelo site, com ela aberta ou em andamento.
+create or replace function public.escalar_pessoa(p_id uuid, p_membro jsonb default null, p_escalado bigint default null)
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  a public.acoes_agendadas;
+  v_m jsonb;
+begin
+  a := public._agendamento_travar(p_id);
+  if p_escalado is not null then
+    if exists (select 1 from public.acoes_escalados where id = p_escalado and agendamento_id = a.id and responsavel) then
+      raise exception 'O responsável faz parte da ação. Para trocar, edite o agendamento.';
+    end if;
+    delete from public.acoes_escalados where id = p_escalado and agendamento_id = a.id;
+    if not found then raise exception 'Esta pessoa não está mais na escalação.'; end if;
+  else
+    v_m := public._participantes_limpos(jsonb_build_array(coalesce(p_membro, '{}'::jsonb)))->0;
+    if v_m is null then raise exception 'Informe quem entra na escalação.'; end if;
+    if (select count(*) from public.acoes_escalados where agendamento_id = a.id) >= a.vagas then
+      raise exception 'As vagas já foram preenchidas.';
+    end if;
+    insert into public.acoes_escalados (agendamento_id, discord_id, nome) values (a.id, v_m->>'id', v_m->>'nome') on conflict do nothing;
+    if not found then raise exception '% já está na escalação.', v_m->>'nome'; end if;
+  end if;
+  update public.acoes_agendadas set versao = versao + 1 where id = a.id;
+  perform public._escalacao_discord_tentar(a.id);
+end;
+$$;
+
+-- Encerra as inscrições: a ação começou.
+create or replace function public.iniciar_acao(p_id uuid)
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  a public.acoes_agendadas;
+begin
+  a := public._agendamento_travar(p_id);
+  if a.status <> 'aberta' then raise exception 'Esta ação já foi iniciada.'; end if;
+  update public.acoes_agendadas set status = 'andamento', iniciada_em = now(), versao = versao + 1 where id = a.id;
+  perform public._escalacao_discord_tentar(a.id);
+end;
+$$;
+
+create or replace function public.cancelar_agendamento(p_id uuid, p_motivo text)
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  a public.acoes_agendadas;
+  v_motivo text := btrim(coalesce(p_motivo, ''));
+begin
+  a := public._agendamento_travar(p_id);
+  if length(v_motivo) not between 3 and 300 then raise exception 'Informe o motivo do cancelamento (de 3 a 300 caracteres).'; end if;
+  update public.acoes_agendadas set status = 'cancelada', cancelada_motivo = v_motivo, encerrada_em = now(), encerrada_por = public._nome_logado(),
+    versao = versao + 1 where id = a.id;
+  perform public._escalacao_discord_tentar(a.id);
+end;
+$$;
+
+-- Fecha a ação: informa o resultado e gera o registro (relatório, bônus e aviso no canal de ações). O registro sai em nome
+-- de quem agendou; o bônus é dividido entre os escalados. p_itens: o que foi mesmo usado, com o custo.
+create or replace function public.fechar_acao(p_id uuid, p_resultado text, p_valor numeric, p_itens jsonb default '[]'::jsonb, p_observacao text default null)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  g public.acoes_agendadas;
+  a public.acoes;
+  v_valor numeric := round(coalesce(p_valor, 0)); -- sem centavos
+  v_pct numeric := coalesce((select percentual_bonus_acao from public.configuracoes where id = 1), 0);
+  v_itens jsonb;
+  v_part jsonb;
+  v_outro boolean;
+begin
+  g := public._agendamento_travar(p_id);
+  if p_resultado is null or p_resultado not in ('vitoria', 'empate', 'derrota') then raise exception 'Informe se a ação foi vitória, empate ou derrota.'; end if;
+  if v_valor < 0 or v_valor > 99999999999999 then raise exception 'Dinheiro ganho inválido.'; end if;
+  -- itens com o craft do produto na hora do fechamento
+  select coalesce(jsonb_agg(e || jsonb_build_object('craft', public._craft_total(coalesce(p.craft, '[]'::jsonb), (e->>'quantidade')::numeric)) order by o), '[]'::jsonb)
+    into v_itens
+    from jsonb_array_elements(public._acao_itens_limpos(p_itens)) with ordinality t(e, o)
+    left join public.produtos p on p.id = (e->>'produto_id')::uuid;
+  select jsonb_agg(jsonb_build_object('id', x.discord_id, 'nome', x.nome) order by x.responsavel desc, x.id) into v_part
+    from public.acoes_escalados x where x.agendamento_id = g.id;
+  v_outro := g.responsavel_discord_id is distinct from g.vendedor_discord_id;
+  insert into public.acoes (nome, vitoria, empate, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, participantes,
+                            responsavel_discord_id, responsavel_nome, itens, custo, agendamento_id)
+  values (g.nome, p_resultado = 'vitoria', p_resultado = 'empate', v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct),
+          g.vendedor_id, g.vendedor_nome, v_part, case when v_outro then g.responsavel_discord_id end, case when v_outro then g.responsavel_nome end,
+          v_itens, (select coalesce(sum((e->>'quantidade')::numeric * (e->>'custo')::numeric), 0) from jsonb_array_elements(v_itens) e), g.id)
+  returning * into a;
+  update public.acoes_agendadas set status = 'fechada', iniciada_em = coalesce(iniciada_em, now()), encerrada_em = now(), encerrada_por = public._nome_logado(),
+    versao = versao + 1 where id = g.id;
+  perform public._notificar_registro('acao', a.id);
+  perform public._escalacao_discord_tentar(g.id);
+  return jsonb_build_object('id', a.id, 'numero', a.numero, 'bonus', a.bonus, 'custo', a.custo, 'lucro', a.valor - a.custo,
+    'participantes', (select count(*) from public._acao_partes_de(a)), 'parte', (select min(parte) from public._acao_partes_de(a)));
+end;
+$$;
+
+-- Agendamentos abertos e em andamento, com os escalados.
+create or replace function public.agendamentos_lista()
+returns jsonb
+language plpgsql stable security definer
+set search_path = public
+as $$
+begin
+  if not public.tem_permissao('registrar_acao') then raise exception 'Seu perfil não tem acesso às ações.'; end if;
+  return jsonb_build_object(
+    'canal', (select discord_canal_escalacoes is not null from public.configuracoes where id = 1),
+    'lista', coalesce((
+      select jsonb_agg(jsonb_build_object('id', a.id, 'numero', a.numero, 'nome', a.nome, 'status', a.status, 'vagas', a.vagas, 'agora', a.agora,
+          'inicio_em', a.inicio_em, 'itens', a.itens, 'observacao', a.observacao, 'vendedor_nome', a.vendedor_nome,
+          'responsavel', jsonb_build_object('id', a.responsavel_discord_id, 'nome', a.responsavel_nome), 'postada', a.discord_msg_id is not null,
+          'erro', a.discord_erro, 'pode', public._agendamento_pode(a),
+          'escalados', (select coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'discord_id', e.discord_id, 'nome', e.nome, 'responsavel', e.responsavel)
+                                                  order by e.responsavel desc, e.id), '[]'::jsonb)
+                        from public.acoes_escalados e where e.agendamento_id = a.id))
+        order by a.status = 'aberta', a.inicio_em)
+      from public.acoes_agendadas a where a.status in ('aberta', 'andamento')), '[]'::jsonb));
+end;
+$$;
+
+-- Sugestões de itens: produtos ativos (com o último custo usado) e itens já digitados.
+create or replace function public.acao_itens_opcoes()
+returns jsonb
+language plpgsql stable security definer
+set search_path = public
+as $$
+begin
+  if not public.tem_permissao('registrar_acao') then raise exception 'Seu perfil não tem acesso às ações.'; end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('nome', x.nome, 'custo', x.custo, 'fabricado', x.fabricado) order by lower(x.nome))
+    from (
+      select p.nome, coalesce(i.custo, 0) as custo, p.craft <> '[]'::jsonb as fabricado
+      from public.produtos p left join public.acoes_itens i on i.chave = public._chave_produto(p.nome)
+      where p.ativo and not p.servico
+      union all
+      select i.nome, i.custo, false from public.acoes_itens i
+      where not exists (select 1 from public.produtos p where public._chave_produto(p.nome) = i.chave and not p.servico)
+    ) x), '[]'::jsonb);
+end;
+$$;
+
+-- Mensagem de teste no canal de escalações (aba DEV). Não marca ninguém.
+create or replace function public.testar_canal_escalacoes(p_canal text)
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  s int;
+  b jsonb;
+begin
+  if not public._e_dev() then raise exception 'Só o DEV pode configurar o Discord.'; end if;
+  if coalesce(p_canal, '') !~ '^\d{17,20}$' then raise exception 'ID do canal inválido: deve ter de 17 a 20 números.'; end if;
+  select d.status, d.corpo into s, b from public._discord_api('POST', '/channels/' || p_canal || '/messages',
+    jsonb_build_object('content', '✅ Canal de escalações configurado na calculadora.', 'allowed_mentions', jsonb_build_object('parse', '[]'::jsonb))) d;
+  if s is null or s not between 200 and 299 then
+    raise exception 'O bot não conseguiu postar no canal (%).', coalesce(b->>'message', s::text, 'sem resposta');
+  end if;
+end;
+$$;
+
+-- Liga os botões, em dois passos (o Discord testa o endereço durante o passo 2, e a chave precisa já estar gravada):
+-- 1 = lê a chave pública do bot e grava; 2 = cadastra o endereço da Edge Function como Interactions Endpoint do bot.
+create or replace function public.ativar_botoes_escalacao(p_passo int)
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  v_url text := rtrim((select supabase_url from public.configuracoes where id = 1), '/') || '/functions/v1/discord-escalacao';
+  s int;
+  b jsonb;
+begin
+  if not public._e_dev() then raise exception 'Só o DEV pode configurar o Discord.'; end if;
+  select d.status, d.corpo into s, b from public._discord_api('GET', '/applications/@me') d;
+  if s is distinct from 200 then raise exception 'O Discord não respondeu sobre o bot (%). Confira o token.', coalesce(b->>'message', s::text, 'sem resposta'); end if;
+  if nullif(b->>'interactions_endpoint_url', '') is not null and b->>'interactions_endpoint_url' <> v_url then
+    raise exception 'Este bot já envia os botões para outro endereço (%). Nada foi alterado.', b->>'interactions_endpoint_url';
+  end if;
+  if p_passo = 1 then
+    update public.configuracoes set discord_chave_publica = b->>'verify_key' where id = 1;
+  elsif b->>'interactions_endpoint_url' is distinct from v_url then
+    select d.status, d.corpo into s, b from public._discord_api('PATCH', '/applications/@me', jsonb_build_object('interactions_endpoint_url', v_url)) d;
+    if s is distinct from 200 then
+      raise exception 'O Discord não aceitou o endereço dos botões (%). A função discord-escalacao está publicada?',
+        coalesce(b->'errors'->'interactions_endpoint_url'->'_errors'->0->>'message', b->>'message', s::text, 'sem resposta');
+    end if;
+  end if;
+end;
+$$;
+
+revoke execute on function public._acao_itens_limpos(jsonb) from public, anon, authenticated;
+revoke execute on function public._escalacao_corpo(public.acoes_agendadas, boolean) from public, anon, authenticated;
+revoke execute on function public._escalacoes_discord_sincronizar(uuid) from public, anon, authenticated;
+revoke execute on function public._escalacao_discord_tentar(uuid) from public, anon, authenticated;
+revoke execute on function public._agendamento_pode(public.acoes_agendadas) from public, anon, authenticated;
+revoke execute on function public._agendamento_travar(uuid) from public, anon, authenticated;
+revoke execute on function public.escalacao_clique(uuid, text, text, text) from public, anon, authenticated;
+revoke execute on function public.escalacao_chave_publica() from public, anon, authenticated;
+grant execute on function public.escalacao_clique(uuid, text, text, text) to service_role;
+grant execute on function public.escalacao_chave_publica() to service_role;
+revoke execute on function public.agendar_acao(text, int, timestamptz, jsonb, text, jsonb, jsonb) from public, anon;
+revoke execute on function public.editar_agendamento(uuid, text, int, timestamptz, jsonb, text, jsonb) from public, anon;
+revoke execute on function public.escalar_pessoa(uuid, jsonb, bigint) from public, anon;
+revoke execute on function public.iniciar_acao(uuid) from public, anon;
+revoke execute on function public.cancelar_agendamento(uuid, text) from public, anon;
+revoke execute on function public.fechar_acao(uuid, text, numeric, jsonb, text) from public, anon;
+revoke execute on function public.agendamentos_lista() from public, anon;
+revoke execute on function public.acao_itens_opcoes() from public, anon;
+revoke execute on function public.testar_canal_escalacoes(text) from public, anon;
+revoke execute on function public.ativar_botoes_escalacao(int) from public, anon;
+grant execute on function public.agendar_acao(text, int, timestamptz, jsonb, text, jsonb, jsonb) to authenticated;
+grant execute on function public.editar_agendamento(uuid, text, int, timestamptz, jsonb, text, jsonb) to authenticated;
+grant execute on function public.escalar_pessoa(uuid, jsonb, bigint) to authenticated;
+grant execute on function public.iniciar_acao(uuid) to authenticated;
+grant execute on function public.cancelar_agendamento(uuid, text) to authenticated;
+grant execute on function public.fechar_acao(uuid, text, numeric, jsonb, text) to authenticated;
+grant execute on function public.agendamentos_lista() to authenticated;
+grant execute on function public.acao_itens_opcoes() to authenticated;
+grant execute on function public.testar_canal_escalacoes(text) to authenticated;
+grant execute on function public.ativar_botoes_escalacao(int) to authenticated;
 
 -- Registra uma entrada da meta de P1 (itens pegos, itens perdidos e dinheiro sujo ganho) em nome de quem registra.
 drop function if exists public.registrar_meta_p1(text, text, numeric, text);
@@ -6317,11 +6926,9 @@ as $$
 $$;
 
 revoke execute on function public._notificar_registro(text, uuid) from public, anon, authenticated;
-revoke execute on function public.registrar_acao(text, boolean, numeric, text, jsonb, jsonb, boolean) from public, anon;
 revoke execute on function public.registrar_meta_p1(text, text, numeric, text, jsonb) from public, anon;
 revoke execute on function public.cancelar_registro(text, uuid, text) from public, anon;
 revoke execute on function public.registros_config() from public, anon;
-grant execute on function public.registrar_acao(text, boolean, numeric, text, jsonb, jsonb, boolean) to authenticated;
 grant execute on function public.registrar_meta_p1(text, text, numeric, text, jsonb) to authenticated;
 grant execute on function public.cancelar_registro(text, uuid, text) to authenticated;
 grant execute on function public.registros_config() to authenticated;
@@ -6349,6 +6956,10 @@ select cron.schedule('bluedragons-emojis-produtos', '* * * * *', 'select public.
 -- Fila de lavagem no Discord: posta / edita o que ficou pendente a cada minuto.
 select cron.unschedule(jobid) from cron.job where jobname = 'bluedragons-lavagens-discord';
 select cron.schedule('bluedragons-lavagens-discord', '* * * * *', 'select public._lavagens_discord_sincronizar()');
+
+-- Escalações das ações no Discord: posta / edita o que ficou pendente a cada minuto.
+select cron.unschedule(jobid) from cron.job where jobname = 'bluedragons-escalacoes-discord';
+select cron.schedule('bluedragons-escalacoes-discord', '* * * * *', 'select public._escalacoes_discord_sincronizar()');
 
 -- Novidades com mais de 90 dias saem da lista.
 select cron.unschedule(jobid) from cron.job where jobname = 'bluedragons-limpar-novidades';

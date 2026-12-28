@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Ações e P1 — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=51">
+<link rel="stylesheet" href="css/style.css?v=52">
 </head>
 <body>
 
@@ -45,23 +45,29 @@
     </nav>
 
     <section id="registro-acao" class="painel" hidden>
+      <div id="agenda-cartao" class="cartao">
+        <h2>📋 Ações agendadas <button id="agenda-atualizar" type="button" class="botao botao-pequeno">🔄 Atualizar</button></h2>
+        <p id="agenda-aviso" class="status erro" hidden></p>
+        <div id="agenda-lista" class="registro-lista"><p class="carregando">Carregando…</p></div>
+      </div>
       <form id="form-acao" class="cartao" novalidate>
-        <h2>⚔️ Registrar ação</h2>
+        <h2 id="form-acao-titulo">📅 Agendar ação</h2>
         <p class="dica" id="acao-regra"></p>
         <div class="grade-form">
           <div><label class="rotulo" for="acao-nome">Nome da ação <span class="obrigatorio">*</span></label>
             <input id="acao-nome" type="text" maxlength="60" autocomplete="off" placeholder="Ex.: Banco Central"></div>
-          <div><label class="rotulo" for="acao-valor">Dinheiro ganho</label>
-            <input id="acao-valor" type="text" inputmode="numeric" maxlength="22" autocomplete="off" placeholder="0"></div>
+          <div><label class="rotulo" for="acao-vagas">Vagas <span class="obrigatorio">*</span> <span class="opcional">(com o responsável)</span></label>
+            <input id="acao-vagas" type="number" min="1" max="100" step="1" autocomplete="off" placeholder="Ex.: 8"></div>
         </div>
-        <span class="rotulo">Resultado <span class="obrigatorio">*</span></span>
-        <div class="seletor-parceria" role="radiogroup" aria-label="Vitória, empate ou derrota">
-          <label><input type="radio" name="acao-resultado" value="vitoria"><span>🏆 Vitória</span></label>
-          <label><input type="radio" name="acao-resultado" value="empate"><span>🤝 Empate</span></label>
-          <label><input type="radio" name="acao-resultado" value="derrota"><span>💀 Derrota</span></label>
+        <span class="rotulo">Quando <span class="obrigatorio">*</span></span>
+        <div class="seletor-parceria" role="radiogroup" aria-label="Quando">
+          <label><input type="radio" name="acao-quando" value="agora" checked><span>⚡ Agora</span></label>
+          <label><input type="radio" name="acao-quando" value="data"><span>📅 Data específica</span></label>
         </div>
+        <div id="acao-data-campo" hidden><label class="rotulo" for="acao-data">Data e hora <span class="opcional">(horário de Brasília)</span></label>
+          <input id="acao-data" type="datetime-local"></div>
         <div class="participantes">
-          <label class="rotulo" for="acao-responsavel-busca">👑 Responsável <span class="opcional">(clique no nome para escolher outro; quem registra outro responsável só fica como "registrado por")</span></label>
+          <label class="rotulo" for="acao-responsavel-busca">👑 Responsável <span class="opcional">(clique no nome para escolher outro; nesse caso quem agenda só participa se clicar em Participar no Discord)</span></label>
           <div id="acao-responsavels" class="participantes-escolhidos"></div>
           <div class="participantes-busca">
             <input id="acao-responsavel-busca" type="search" maxlength="60" autocomplete="off" placeholder="Digite para buscar o responsável…"
@@ -69,21 +75,28 @@
             <ul id="acao-responsavel-opcoes" class="participantes-opcoes" role="listbox" hidden></ul>
           </div>
         </div>
-        <div class="participantes">
-          <label class="rotulo" for="acao-participante-busca">👥 Participantes <span id="acao-participantes-qtd" class="etiqueta" hidden></span></label>
+        <div id="acao-participantes-campo" class="participantes">
+          <label class="rotulo" for="acao-participante-busca">👥 Já escalados <span id="acao-participantes-qtd" class="etiqueta" hidden></span> <span class="opcional">(opcional; os outros entram pelo Discord)</span></label>
           <div id="acao-participantes" class="participantes-escolhidos"></div>
           <div class="participantes-busca">
             <input id="acao-participante-busca" type="search" maxlength="60" autocomplete="off" placeholder="Digite para buscar um membro do Discord…"
               role="combobox" aria-expanded="false" aria-controls="acao-participante-opcoes">
             <ul id="acao-participante-opcoes" class="participantes-opcoes" role="listbox" hidden></ul>
           </div>
-          <p id="acao-divisao" class="acao-divisao"></p>
           <p class="dica"><span id="acao-participantes-fonte"></span> <button id="acao-participantes-atualizar" type="button" class="botao botao-pequeno">🔄 Atualizar lista</button></p>
         </div>
+        <span class="rotulo">🎒 O que será usado <span class="opcional">(opcional)</span></span>
+        <div class="linha-item linha-item-cabecalho" aria-hidden="true"><span>Item</span><span>Qtd.</span><span>Custo (un.)</span><span></span></div>
+        <div id="acao-itens" class="editor-itens"></div>
+        <button type="button" class="botao botao-pequeno" data-item-adicionar="acao-itens">+ Adicionar item</button>
+        <p id="acao-itens-total" class="acao-custo"></p>
+        <p class="dica">Escolha um item já cadastrado ou digite um novo: ele fica salvo para a próxima vez. Custo 0 se não tiver. Item de fabricação própria (🧰) conta os materiais no craft usado do relatório.</p>
         <label class="rotulo" for="acao-observacao">Observação <span class="opcional">(opcional)</span></label>
-        <textarea id="acao-observacao" maxlength="300" rows="2" placeholder="Detalhes da ação…"></textarea>
+        <textarea id="acao-observacao" maxlength="300" rows="2" placeholder="Ponto de encontro, roupa…"></textarea>
         <p id="acao-erro" class="status erro" hidden></p>
-        <button id="acao-salvar" type="submit" class="botao-primario botao-bloco">✅ Registrar ação</button>
+        <button id="acao-salvar" type="submit" class="botao-primario botao-bloco">📅 Agendar ação</button>
+        <button id="acao-desistir" type="button" class="botao-secundario botao-bloco" hidden>Descartar alterações</button>
+        <datalist id="lista-itens-acao"></datalist>
       </form>
       <div class="cartao">
         <h2>Registros <span id="acao-resumo" class="dica"></span></h2>
@@ -142,11 +155,56 @@
   <p class="creditos">Desenvolvido por Omar Telo · © 2026 Todos os direitos reservados</p>
 </footer>
 
+<!-- Fechar ação -->
+<div id="modal-fechar-acao" class="modal-fundo" hidden>
+  <form id="form-fechar-acao" class="modal modal-largo modal-extra-largo cartao" role="dialog" aria-modal="true" aria-labelledby="fechar-acao-titulo" novalidate>
+    <h2 id="fechar-acao-titulo">🏁 Fechar ação</h2>
+    <p id="fechar-escalados" class="dica"></p>
+    <span class="rotulo">Resultado <span class="obrigatorio">*</span></span>
+    <div class="seletor-parceria" role="radiogroup" aria-label="Vitória, empate ou derrota">
+      <label><input type="radio" name="acao-resultado" value="vitoria"><span>🏆 Vitória</span></label>
+      <label><input type="radio" name="acao-resultado" value="empate"><span>🤝 Empate</span></label>
+      <label><input type="radio" name="acao-resultado" value="derrota"><span>💀 Derrota</span></label>
+    </div>
+    <label class="rotulo" for="fechar-valor">Dinheiro ganho</label>
+    <input id="fechar-valor" type="text" inputmode="numeric" maxlength="22" autocomplete="off" placeholder="0">
+    <span class="rotulo">🎒 O que foi usado</span>
+    <div class="linha-item linha-item-cabecalho" aria-hidden="true"><span>Item</span><span>Qtd.</span><span>Custo (un.)</span><span></span></div>
+    <div id="fechar-itens" class="editor-itens"></div>
+    <button type="button" class="botao botao-pequeno" data-item-adicionar="fechar-itens">+ Adicionar item</button>
+    <p id="fechar-resumo" class="acao-custo"></p>
+    <label class="rotulo" for="fechar-observacao">Observação <span class="opcional">(opcional)</span></label>
+    <textarea id="fechar-observacao" maxlength="300" rows="2"></textarea>
+    <p id="fechar-erro" class="status erro" hidden></p>
+    <button id="fechar-confirmar" type="submit" class="botao-primario botao-bloco">✅ Registrar resultado</button>
+    <button type="button" class="botao-secundario botao-bloco" data-fechar-modal>Voltar</button>
+  </form>
+</div>
+
+<!-- Incluir na escalação -->
+<div id="modal-escalar" class="modal-fundo" hidden>
+  <form id="form-escalar" class="modal modal-largo cartao" role="dialog" aria-modal="true" aria-labelledby="escalar-titulo" novalidate>
+    <h2 id="escalar-titulo">Incluir na escalação</h2>
+    <div class="participantes">
+      <label class="rotulo" for="escalar-pessoa-busca">👤 Quem entra</label>
+      <div id="escalar-pessoas" class="participantes-escolhidos"></div>
+      <div class="participantes-busca">
+        <input id="escalar-pessoa-busca" type="search" maxlength="60" autocomplete="off" placeholder="Digite para buscar um membro do Discord…"
+          role="combobox" aria-expanded="false" aria-controls="escalar-pessoa-opcoes">
+        <ul id="escalar-pessoa-opcoes" class="participantes-opcoes" role="listbox" hidden></ul>
+      </div>
+    </div>
+    <p id="escalar-erro" class="status erro" hidden></p>
+    <button id="escalar-confirmar" type="submit" class="botao-primario botao-bloco">➕ Incluir</button>
+    <button type="button" class="botao-secundario botao-bloco" data-fechar-modal>Voltar</button>
+  </form>
+</div>
+
 <!-- Cancelar registro -->
 <div id="modal-cancelar-registro" class="modal-fundo" hidden>
   <form id="form-cancelar-registro" class="modal cartao" role="dialog" aria-modal="true" aria-labelledby="cancelar-registro-titulo" novalidate>
     <h2 id="cancelar-registro-titulo">Cancelar registro</h2>
-    <p class="modal-texto"><strong id="cancelar-registro-info"></strong><br>O registro deixa de contar no relatório e no bônus da semana.</p>
+    <p class="modal-texto"><strong id="cancelar-registro-info"></strong><br><span id="cancelar-registro-efeito"></span></p>
     <label class="rotulo" for="cancelar-registro-motivo">Justificativa <span class="obrigatorio">*</span></label>
     <textarea id="cancelar-registro-motivo" maxlength="300" rows="3"></textarea>
     <p id="cancelar-registro-erro" class="status erro" hidden></p>
@@ -158,6 +216,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/acoes.js?v=10"></script>
+<script src="js/acoes.js?v=11"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
-// Página ⚔️ Ações e P1: registro das ações dos Elites (nome, vitória, empate ou derrota, dinheiro ganho) e das entradas da meta
-// de P1 (itens pegos, itens perdidos, dinheiro sujo). Cada aba só aparece para quem tem a permissão dela
+// Página ⚔️ Ações e P1: agendamento das ações dos Elites (a escalação sai no Discord, com botões para participar; ao fechar,
+// informa-se vitória, empate ou derrota, o dinheiro ganho e o que foi usado) e registro das entradas da meta de P1 (itens pegos, itens perdidos, dinheiro sujo). Cada aba só aparece para quem tem a permissão dela
 // (registrar_acao / registrar_p1, ex.: perfil ligado ao cargo do Discord); cancelar exige também gerenciar_registros.
 // O bônus (percentual da Gestão) vai para quem registrou, no pagamento semanal. O banco confere tudo.
 (function () {
@@ -16,6 +16,11 @@
   let aba = null;
   const registros = { acao: [], p1: [] };
   let cancelando = null;
+  let agenda = [];         // ações agendadas e em andamento
+  let itensOpcoes = [];    // itens já conhecidos: [{ nome, custo, fabricado }]
+  let agEditando = null;   // agendamento em edição no formulário
+  let fechando = null;
+  let escalando = null;
   let membros = [];        // opções: [{ id, nome, usuario, cadastrado }]
 
   const pode = (p) => BD.pode(perfil, p);
@@ -30,9 +35,8 @@
     const n = Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t.replace(/\./g, ''));
     return Number.isFinite(n) ? n : NaN;
   }
-  $('acao-valor').addEventListener('input', () => desenharParticipantes());
   $('p1-valor').addEventListener('input', () => seletorP1.desenhar());
-  ['acao-valor', 'p1-valor'].forEach((id) => $(id).addEventListener('blur', (e) => {
+  ['fechar-valor', 'p1-valor'].forEach((id) => $(id).addEventListener('blur', (e) => {
     const n = lerValor(e.target.value);
     if (n > 0) e.target.value = n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
   }));
@@ -87,7 +91,7 @@
     seletores.forEach((x) => x.desenhar()); // o seu nome nos chips padrão (responsável e P1)
     const { data } = await db.rpc('registros_config');
     if (data) cfg = data;
-    $('acao-regra').textContent = `Registre cada ação feita. O responsável é quem registra, a não ser que você indique outro. Bônus de ${pctTexto(cfg.percentual_acao)} sobre o dinheiro ganho, dividido igualmente entre o responsável e os participantes, no pagamento da semana.`
+    $('acao-regra').textContent = `A escalação sai no Discord, com botões para os membros participarem até preencher as vagas. Ao terminar, feche a ação com o resultado. Bônus de ${pctTexto(cfg.percentual_acao)} sobre o dinheiro ganho, dividido igualmente entre os escalados, no pagamento da semana.`
       + (Number(cfg.meta_acao) > 0 ? ` Meta semanal de ${formatarValor(cfg.meta_acao)} por pessoa: cada um só recebe a sua parte se a soma das ações de que participou na semana atingir a meta.` : '');
     $('p1-regra').textContent = `Registre cada entrada da meta de P1. O P1 é você, a não ser que indique outro. Bônus de ${pctTexto(cfg.percentual_p1)} sobre o dinheiro sujo, para o P1 informado, no pagamento da semana.`
       + (Number(cfg.meta_p1) > 0 ? ` Meta semanal de ${formatarValor(cfg.meta_p1)}: o P1 só recebe se a soma das entradas dele na semana atingir a meta.` : '');
@@ -105,6 +109,7 @@
     $('registro-p1').hidden = tipo !== 'p1';
     history.replaceState(null, '', '#' + tipo);
     carregar();
+    if (tipo === 'acao') { carregarAgenda(); carregarItens(); }
   }
   document.querySelectorAll('[data-registro]').forEach((b) => b.addEventListener('click', () => mostrarAba(b.dataset.registro)));
 
@@ -151,11 +156,14 @@
       </header>
       ${corpo}
       <p>💰 ${tipo === 'acao' ? 'Ganho' : 'Dinheiro sujo'}: <strong>${formatarValor(r.valor)}</strong> · 🎁 bônus ${formatarValor(r.bonus)} (${pctTexto(r.percentual)})${tipo === 'acao' && part.length > 1 ? ` ÷ ${part.length} = <strong>${formatarValor(parte)}</strong> cada` : ''}</p>
+      ${tipo === 'acao' && (r.itens || []).length ? `<p>🎒 ${r.itens.map((x) => `${Number(x.quantidade).toLocaleString('pt-BR')}× ${esc(x.nome)}`).join(', ')} · custo ${formatarValor(r.custo)} · ${lucroTexto(Number(r.valor) - Number(r.custo))}</p>` : ''}
       ${r.observacao ? `<p class="dica">📝 ${esc(r.observacao)}</p>` : ''}
       ${tipo === 'p1' ? `<p class="dica">🎁 Bônus para ${esc(r.p1_nome || r.vendedor_nome)}</p>` : ''}
       <p class="dica">${tipo === 'acao' ? `👑 Responsável ${esc(resp)}${r.responsavel_nome ? ` · 👤 registrado por ${esc(r.vendedor_nome)}` : ''}` : `👤 Registrado por ${esc(r.vendedor_nome)}`} · ${esc(BD.dataHoraBR(r.criado_em))}${r.cancelada ? ` · ✖ cancelado${r.cancelada_por ? ' por ' + esc(r.cancelada_por) : ''}${r.cancelada_motivo ? ': ' + esc(r.cancelada_motivo) : ''}` : ''}</p>
     </article>`;
   }
+
+  const lucroTexto = (v) => (v < 0 ? `📉 prejuízo <strong>${formatarValor(-v)}</strong>` : `📈 lucro <strong>${formatarValor(v)}</strong>`);
 
   function desenhar(tipo) {
     const lista = registros[tipo];
@@ -177,27 +185,265 @@
     $(id).textContent = texto || '';
   }
 
+  // ---- itens usados: uma linha por item (escolher um conhecido ou digitar novo), a quantidade e o custo por unidade
+  const itemConhecido = (nome) => itensOpcoes.find((x) => semAcento(x.nome) === semAcento(nome));
+
+  async function carregarItens() {
+    const { data, error } = await db.rpc('acao_itens_opcoes');
+    if (error) return;
+    itensOpcoes = data || [];
+    $('lista-itens-acao').innerHTML = itensOpcoes.map((x) => `<option value="${esc(x.nome)}">${x.fabricado ? '🧰 fabricação própria' : ''}</option>`).join('');
+  }
+
+  function adicionarItem(caixa, x) {
+    const linha = document.createElement('div');
+    linha.className = 'linha-item';
+    linha.innerHTML = `<input type="text" class="item-nome" list="lista-itens-acao" maxlength="60" placeholder="Item (ex.: Colete)" value="${esc((x && x.nome) || '')}" autocomplete="off" aria-label="Item">
+      <input type="number" class="item-quantidade" min="1" max="999999" step="1" value="${esc(String((x && x.quantidade) || 1))}" aria-label="Quantidade">
+      <input type="text" class="item-custo" inputmode="numeric" maxlength="18" placeholder="0" value="${x ? esc(Number(x.custo || 0).toLocaleString('pt-BR')) : ''}" autocomplete="off" aria-label="Custo por unidade">
+      <button type="button" class="botao-perigo botao-pequeno" data-item-remover aria-label="Remover item">×</button>`;
+    caixa.appendChild(linha);
+    return linha;
+  }
+
+  function preencherItens(id, lista) {
+    $(id).innerHTML = '';
+    (lista || []).forEach((x) => adicionarItem($(id), x));
+    mostrarCustos(id);
+  }
+
+  function lerItens(id) {
+    const lista = [];
+    $(id).querySelectorAll('.linha-item').forEach((l) => {
+      const nome = l.querySelector('.item-nome').value.replace(/\s+/g, ' ').trim();
+      if (!nome) return;
+      const quantidade = Number(l.querySelector('.item-quantidade').value);
+      if (!Number.isInteger(quantidade) || quantidade < 1 || quantidade > 999999) throw new Error(`A quantidade de "${nome}" deve ser um número inteiro de 1 a 999.999.`);
+      const custo = lerValor(l.querySelector('.item-custo').value);
+      if (l.querySelector('.item-custo').value.trim() === '' || !(custo >= 0)) throw new Error(`Informe o custo de "${nome}" (0 se não tiver).`);
+      if (lista.some((x) => semAcento(x.nome) === semAcento(nome))) throw new Error(`O item "${nome}" está repetido.`);
+      lista.push({ nome, quantidade, custo });
+    });
+    return lista;
+  }
+
+  // Custo total das linhas (e, no fechamento, o lucro ou prejuízo e o bônus de cada um).
+  function mostrarCustos(id) {
+    let custo = 0;
+    $(id).querySelectorAll('.linha-item').forEach((l) => {
+      const c = lerValor(l.querySelector('.item-custo').value) * Number(l.querySelector('.item-quantidade').value);
+      if (l.querySelector('.item-nome').value.trim() && c > 0) custo += c;
+    });
+    if (id === 'acao-itens') { $('acao-itens-total').textContent = custo > 0 ? `💸 Custo previsto: ${formatarValor(custo)}` : ''; return; }
+    const valor = Math.round(lerValor($('fechar-valor').value) || 0);
+    const pessoas = fechando ? fechando.escalados.length : 1;
+    const bonus = Math.round(valor * Number(cfg.percentual_acao || 0));
+    $('fechar-resumo').innerHTML = `💸 Custo ${formatarValor(custo)} · ${lucroTexto(valor - custo)}`
+      + (bonus > 0 ? `<br>🎁 Bônus ${formatarValor(bonus)} ÷ ${pessoas} = ${formatarValor(Math.round(bonus / pessoas))} para cada${esc(metaTexto(cfg.meta_acao))}` : '');
+  }
+
+  document.querySelectorAll('[data-item-adicionar]').forEach((b) => b.addEventListener('click', () => {
+    adicionarItem($(b.dataset.itemAdicionar)).querySelector('.item-nome').focus();
+  }));
+  ['acao-itens', 'fechar-itens'].forEach((id) => {
+    const caixa = $(id);
+    caixa.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-item-remover]');
+      if (!b) return;
+      b.closest('.linha-item').remove();
+      mostrarCustos(id);
+    });
+    caixa.addEventListener('input', () => mostrarCustos(id));
+    // Item conhecido: traz o último custo informado.
+    caixa.addEventListener('change', (e) => {
+      if (!e.target.classList.contains('item-nome')) return;
+      const igual = itemConhecido(e.target.value.trim());
+      if (!igual) return;
+      e.target.value = igual.nome;
+      const custo = e.target.closest('.linha-item').querySelector('.item-custo');
+      if (!custo.value.trim()) custo.value = Number(igual.custo || 0).toLocaleString('pt-BR');
+      mostrarCustos(id);
+    });
+  });
+  $('fechar-valor').addEventListener('input', () => mostrarCustos('fechar-itens'));
+
+  // ---- ações agendadas e em andamento
+  async function carregarAgenda() {
+    const { data, error } = await db.rpc('agendamentos_lista');
+    if (error) { $('agenda-lista').innerHTML = `<p class="status erro">${esc(BD.mensagemErro(error))}</p>`; return; }
+    agenda = data.lista || [];
+    $('agenda-aviso').hidden = data.canal;
+    $('agenda-aviso').textContent = '⚠️ O canal de escalações ainda não foi configurado (Painel → DEV): nada é postado no Discord.';
+    $('agenda-lista').innerHTML = agenda.length ? agenda.map(cartaoAgenda).join('') : '<p class="vazio">Nenhuma ação agendada.</p>';
+  }
+
+  function cartaoAgenda(a) {
+    const cheia = a.escalados.length >= a.vagas;
+    const botao = (acao, texto, classe) => `<button type="button" class="${classe || 'botao'} botao-pequeno" data-agenda="${acao}" data-id="${esc(a.id)}">${texto}</button>`;
+    const situacao = a.status === 'andamento' ? '<span class="etiqueta pendente">⚔️ Aguardando resultado</span>'
+      : cheia ? '<span class="etiqueta pendente">🔒 Vagas preenchidas</span>' : '<span class="etiqueta ativo">🟢 Inscrições abertas</span>';
+    return `<article class="registro-cartao">
+      <header><span>#${esc(a.numero)} · <strong>${esc(a.nome)}</strong> ${situacao}</span><span>🕒 ${a.agora ? 'Agora · ' : ''}${esc(BD.dataHoraBR(a.inicio_em))}</span></header>
+      <p>👥 <strong>Escalados (${a.escalados.length}/${esc(a.vagas)})</strong></p>
+      <div class="participantes-escolhidos">${a.escalados.map((x) => `<span class="participante-chip${x.responsavel ? ' participante-responsavel' : ''}">${x.responsavel ? '👑 ' : ''}${esc(x.nome)}${a.pode && !x.responsavel
+        ? `<button type="button" data-agenda="tirar" data-id="${esc(a.id)}" data-escalado="${esc(x.id)}" aria-label="Tirar ${esc(x.nome)}">✕</button>` : ''}</span>`).join('')}</div>
+      ${a.itens.length ? `<p>🎒 ${a.itens.map((x) => `${Number(x.quantidade).toLocaleString('pt-BR')}× ${esc(x.nome)}`).join(', ')}</p>` : ''}
+      ${a.observacao ? `<p class="dica">📝 ${esc(a.observacao)}</p>` : ''}
+      <p class="dica">👑 Responsável ${esc(a.responsavel.nome)} · 👤 agendada por ${esc(a.vendedor_nome)}${a.postada ? ' · 📣 postada no Discord' : ''}</p>
+      ${a.erro ? `<p class="status erro">⚠️ ${esc(a.erro)}</p>` : ''}
+      ${a.pode ? `<div class="agenda-botoes">
+        ${a.status === 'aberta' ? botao('iniciar', '▶️ Iniciar') : ''}${botao('fechar', '🏁 Fechar com resultado', 'botao-sucesso')}
+        ${cheia ? '' : botao('incluir', '➕ Incluir pessoa')}${botao('editar', '✏️ Editar')}${botao('cancelar', '✖ Cancelar', 'botao-perigo')}</div>` : ''}
+    </article>`;
+  }
+
+  $('agenda-atualizar').addEventListener('click', carregarAgenda);
+  // As inscrições chegam pelo Discord: atualiza sozinho enquanto a aba está aberta.
+  setInterval(() => { if (aba === 'acao' && !document.hidden) carregarAgenda(); }, 20000);
+
+  $('agenda-lista').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-agenda]');
+    const a = b && agenda.find((x) => x.id === b.dataset.id);
+    if (!a) return;
+    const acao = b.dataset.agenda;
+    if (acao === 'editar') return editar(a);
+    if (acao === 'fechar') return abrirFechar(a);
+    if (acao === 'cancelar') return abrirCancelar('agenda', a);
+    if (acao === 'incluir') {
+      escalando = a;
+      seletorEscalar.limpar();
+      $('escalar-titulo').textContent = `Incluir em ${a.nome}`;
+      erro('escalar-erro', '');
+      BD.abrirModal($('modal-escalar'), $('escalar-pessoa-busca'));
+      return;
+    }
+    b.disabled = true;
+    const { error } = acao === 'iniciar' ? await db.rpc('iniciar_acao', { p_id: a.id })
+      : await db.rpc('escalar_pessoa', { p_id: a.id, p_escalado: Number(b.dataset.escalado) });
+    b.disabled = false;
+    if (error) BD.toast(BD.mensagemErro(error), 'erro');
+    else if (acao === 'iniciar') BD.toast('⚔️ Ação iniciada: inscrições encerradas.', 'ok');
+    carregarAgenda();
+  });
+
+  $('form-escalar').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!escalando) return;
+    const pessoa = seletorEscalar.lista[0];
+    if (!pessoa) return erro('escalar-erro', 'Escolha quem entra na escalação.');
+    $('escalar-confirmar').disabled = true;
+    const { error } = await db.rpc('escalar_pessoa', { p_id: escalando.id, p_membro: pessoa });
+    $('escalar-confirmar').disabled = false;
+    if (error) return erro('escalar-erro', BD.mensagemErro(error));
+    BD.fecharModal($('modal-escalar'));
+    carregarAgenda();
+  });
+
+  document.querySelectorAll('[data-fechar-modal]').forEach((b) => b.addEventListener('click', () => BD.fecharModal(b.closest('.modal-fundo'))));
+
+  // ---- agendar / editar
+  const quandoData = () => document.querySelector('input[name="acao-quando"]:checked').value === 'data';
+  const ajustarQuando = () => { $('acao-data-campo').hidden = !quandoData(); };
+  document.querySelectorAll('input[name="acao-quando"]').forEach((r) => r.addEventListener('change', ajustarQuando));
+
+  function modoEdicao(a) {
+    agEditando = a;
+    $('form-acao-titulo').textContent = a ? `✏️ Editar ação #${a.numero}` : '📅 Agendar ação';
+    $('acao-salvar').textContent = a ? '💾 Salvar alterações' : '📅 Agendar ação';
+    $('acao-desistir').hidden = !a;
+    $('acao-participantes-campo').hidden = !!a; // na edição, a escalação muda pelo quadro
+  }
+
+  function limparFormulario() {
+    $('form-acao').reset();
+    modoEdicao(null);
+    seletorResponsavel.limpar();
+    seletorParticipantes.limpar();
+    preencherItens('acao-itens', []);
+    ajustarQuando();
+    erro('acao-erro', '');
+  }
+  $('acao-desistir').addEventListener('click', limparFormulario);
+
+  function editar(a) {
+    limparFormulario();
+    modoEdicao(a);
+    $('acao-nome').value = a.nome;
+    $('acao-vagas').value = a.vagas;
+    document.querySelector(`input[name="acao-quando"][value="${a.agora ? 'agora' : 'data'}"]`).checked = true;
+    ajustarQuando();
+    // "2026-12-28 21:30" no horário de Brasília → formato do campo
+    if (!a.agora) $('acao-data').value = new Date(a.inicio_em).toLocaleString('sv-SE', { timeZone: 'America/Sao_Paulo' }).slice(0, 16).replace(' ', 'T');
+    seletorResponsavel.lista = [{ ...a.responsavel }];
+    seletorResponsavel.desenhar();
+    preencherItens('acao-itens', a.itens);
+    $('acao-observacao').value = a.observacao || '';
+    $('form-acao').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
   $('form-acao').addEventListener('submit', async (e) => {
     e.preventDefault();
     const nome = $('acao-nome').value.trim();
-    const resultado = document.querySelector('input[name="acao-resultado"]:checked');
-    const valor = lerValor($('acao-valor').value);
+    const vagas = Number($('acao-vagas').value);
+    let itens;
     if (nome.length < 2) return erro('acao-erro', 'Informe o nome da ação.');
-    if (!resultado) return erro('acao-erro', 'Informe se foi vitória, empate ou derrota.');
-    if (!(valor >= 0)) return erro('acao-erro', 'Dinheiro ganho inválido.');
+    if (!Number.isInteger(vagas) || vagas < 1 || vagas > 100) return erro('acao-erro', 'Informe de 1 a 100 vagas.');
+    if (quandoData() && !$('acao-data').value) return erro('acao-erro', 'Informe a data e a hora, ou escolha "Agora".');
+    try { itens = lerItens('acao-itens'); } catch (x) { return erro('acao-erro', x.message); }
     erro('acao-erro', '');
-    $('acao-salvar').disabled = true;
-    const { data, error } = await db.rpc('registrar_acao', {
-      p_nome: nome, p_vitoria: resultado.value === 'vitoria', p_empate: resultado.value === 'empate', p_valor: valor, p_observacao: $('acao-observacao').value.trim() || null,
-      p_participantes: seletorParticipantes.lista,
+    const dados = {
+      p_nome: nome, p_vagas: vagas, p_itens: itens, p_observacao: $('acao-observacao').value.trim() || null,
+      p_quando: quandoData() ? `${$('acao-data').value.slice(0, 16)}:00-03:00` : null, // horário de Brasília
       p_responsavel: responsavel(),
-    });
+    };
+    $('acao-salvar').disabled = true;
+    // Na edição, tirar o responsável do campo volta para você (como o campo mostra).
+    const { data, error } = agEditando
+      ? await db.rpc('editar_agendamento', { ...dados, p_id: agEditando.id, p_responsavel: responsavel() || { id: meuId(), nome: perfil.nome || perfil.apelido } })
+      : await db.rpc('agendar_acao', { ...dados, p_participantes: seletorParticipantes.lista });
     $('acao-salvar').disabled = false;
     if (error) return erro('acao-erro', BD.mensagemErro(error));
-    $('form-acao').reset();
-    seletorResponsavel.limpar();
-    seletorParticipantes.limpar();
-    BD.toast(`⚔️ Ação #${data.numero} registrada · 👑 ${data.responsavel}${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}${Number(data.participantes) > 1 ? ` ÷ ${data.participantes} = ${formatarValor(data.parte)} cada` : ''}` : ''}.`, 'ok');
+    BD.toast(agEditando ? 'Agendamento atualizado.' : data.postada ? `📣 Ação #${data.numero} agendada e escalação postada no Discord.`
+      : `📅 Ação #${data.numero} agendada.${data.erro ? ' ' + data.erro : ' A escalação ainda não saiu no Discord.'}`, 'ok');
+    limparFormulario();
+    carregarAgenda();
+    carregarItens();
+  });
+
+  // ---- fechar com o resultado
+  function abrirFechar(a) {
+    fechando = a;
+    $('form-fechar-acao').reset();
+    $('fechar-acao-titulo').textContent = `🏁 Fechar ${a.nome}`;
+    $('fechar-escalados').textContent = `👥 ${a.escalados.map((x) => x.nome + (x.responsavel ? ' 👑' : '')).join(', ')}. O bônus é dividido entre estas pessoas: se alguém faltou, volte e tire da escalação antes.`;
+    $('fechar-observacao').value = a.observacao || '';
+    preencherItens('fechar-itens', a.itens);
+    erro('fechar-erro', '');
+    BD.abrirModal($('modal-fechar-acao'));
+  }
+
+  $('form-fechar-acao').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!fechando) return;
+    const resultado = document.querySelector('input[name="acao-resultado"]:checked');
+    const valor = lerValor($('fechar-valor').value);
+    let itens;
+    if (!resultado) return erro('fechar-erro', 'Informe se foi vitória, empate ou derrota.');
+    if (!(valor >= 0)) return erro('fechar-erro', 'Dinheiro ganho inválido.');
+    try { itens = lerItens('fechar-itens'); } catch (x) { return erro('fechar-erro', x.message); }
+    erro('fechar-erro', '');
+    $('fechar-confirmar').disabled = true;
+    const { data, error } = await db.rpc('fechar_acao', {
+      p_id: fechando.id, p_resultado: resultado.value, p_valor: valor, p_itens: itens, p_observacao: $('fechar-observacao').value.trim() || null,
+    });
+    $('fechar-confirmar').disabled = false;
+    if (error) return erro('fechar-erro', BD.mensagemErro(error));
+    BD.fecharModal($('modal-fechar-acao'));
+    if (agEditando && agEditando.id === fechando.id) limparFormulario();
+    fechando = null;
+    BD.toast(`⚔️ Ação #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}${Number(data.participantes) > 1 ? ` ÷ ${data.participantes} = ${formatarValor(data.parte)} cada` : ''}` : ''}.`, 'ok');
+    carregarAgenda();
+    carregarItens();
     carregar();
   });
 
@@ -383,10 +629,6 @@
       const total = sel.lista.filter((x) => !r || (x.id ? x.id !== r.id : semAcento(x.nome) !== semAcento(r.nome))).length + 1;
       $('acao-participantes-qtd').hidden = false;
       $('acao-participantes-qtd').textContent = total;
-      const valor = lerValor($('acao-valor').value);
-      const bonus = Math.round(Math.round(valor > 0 ? valor : 0) * Number(cfg.percentual_acao || 0));
-      $('acao-divisao').textContent = bonus > 0
-        ? `🎁 Bônus ${formatarValor(bonus)} ÷ ${total} = ${formatarValor(Math.round(bonus / total))} para cada${metaTexto(cfg.meta_acao)}` : '';
     },
   });
   const desenharParticipantes = () => seletorParticipantes.desenhar();
@@ -395,6 +637,9 @@
     prefixo: 'acao-responsavel', unico: true, aoMudar: desenharParticipantes,
     padrao: () => `<button type="button" class="participante-chip participante-responsavel participante-trocar" data-editar title="Clique para escolher outro responsável">👑 ${esc((perfil && (perfil.nome || perfil.apelido)) || 'Você')} <small>✏️ trocar</small></button>`,
   });
+
+  // Pessoa a incluir numa escalação já agendada.
+  const seletorEscalar = criarSeletor({ prefixo: 'escalar-pessoa', unico: true, excluir: () => (escalando ? escalando.escalados.map((x) => x.discord_id) : []) });
 
   // P1 da meta: um só; o bônus da entrada vai para ele. Padrão: você. Clicando no seu nome aparece a busca para
   // escolher outro P1; ✕ volta para você.
@@ -415,18 +660,24 @@
   // ---------------------------------------------------------------- cancelar
 
   const modalCancelar = $('modal-cancelar-registro');
-  document.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-cancelar]');
-    if (!b) return;
-    const r = registros[aba].find((x) => x.id === b.dataset.cancelar);
-    if (!r) return;
-    cancelando = { tipo: aba, r };
-    $('cancelar-registro-info').textContent = aba === 'acao'
-      ? `Ação #${r.numero} — ${r.nome} (${formatarValor(r.valor)}), de ${r.vendedor_nome}`
-      : `Entrada de P1 #${r.numero} (${formatarValor(r.valor)}), de ${r.vendedor_nome}`;
+  // tipo: 'acao' / 'p1' (registro feito) ou 'agenda' (ação ainda não fechada)
+  function abrirCancelar(tipo, r) {
+    cancelando = { tipo, r };
+    $('cancelar-registro-titulo').textContent = tipo === 'agenda' ? 'Cancelar ação agendada' : 'Cancelar registro';
+    $('cancelar-registro-confirmar').textContent = $('cancelar-registro-titulo').textContent;
+    $('cancelar-registro-info').textContent = tipo === 'agenda' ? `Ação #${r.numero} — ${r.nome}, de ${r.responsavel.nome}`
+      : tipo === 'acao' ? `Ação #${r.numero} — ${r.nome} (${formatarValor(r.valor)}), de ${r.vendedor_nome}`
+        : `Entrada de P1 #${r.numero} (${formatarValor(r.valor)}), de ${r.vendedor_nome}`;
+    $('cancelar-registro-efeito').textContent = tipo === 'agenda' ? 'A mensagem do Discord mostra o cancelamento e o motivo. Nada entra no relatório.'
+      : 'O registro deixa de contar no relatório e no bônus da semana.';
     $('cancelar-registro-motivo').value = '';
     erro('cancelar-registro-erro', '');
     BD.abrirModal(modalCancelar, $('cancelar-registro-motivo'));
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cancelar]');
+    const r = b && registros[aba].find((x) => x.id === b.dataset.cancelar);
+    if (r) abrirCancelar(aba, r);
   });
   $('cancelar-registro-voltar').addEventListener('click', () => BD.fecharModal(modalCancelar));
   $('form-cancelar-registro').addEventListener('submit', async (e) => {
@@ -435,13 +686,18 @@
     const motivo = $('cancelar-registro-motivo').value.trim();
     if (motivo.length < 3) return erro('cancelar-registro-erro', 'Informe o motivo do cancelamento.');
     $('cancelar-registro-confirmar').disabled = true;
-    const { error } = await db.rpc('cancelar_registro', { p_tipo: cancelando.tipo, p_id: cancelando.r.id, p_motivo: motivo });
+    const { error } = cancelando.tipo === 'agenda'
+      ? await db.rpc('cancelar_agendamento', { p_id: cancelando.r.id, p_motivo: motivo })
+      : await db.rpc('cancelar_registro', { p_tipo: cancelando.tipo, p_id: cancelando.r.id, p_motivo: motivo });
     $('cancelar-registro-confirmar').disabled = false;
     if (error) return erro('cancelar-registro-erro', BD.mensagemErro(error));
     BD.fecharModal(modalCancelar);
-    BD.toast(`Registro #${cancelando.r.numero} cancelado.`, 'ok');
+    BD.toast(`${cancelando.tipo === 'agenda' ? 'Agendamento' : 'Registro'} #${cancelando.r.numero} cancelado.`, 'ok');
+    if (cancelando.tipo === 'agenda') {
+      if (agEditando && agEditando.id === cancelando.r.id) limparFormulario();
+      carregarAgenda();
+    } else carregar();
     cancelando = null;
-    carregar();
   });
 
   iniciar();

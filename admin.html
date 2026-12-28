@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Painel — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=51">
+<link rel="stylesheet" href="css/style.css?v=52">
 </head>
 <body>
 
@@ -256,11 +256,18 @@
           <button type="button" class="botao" data-testar="cfg-webhook-lavagens">Testar</button>
         </div>
 
-        <label class="rotulo" for="cfg-webhook-acoes">Webhook de registro de ações <span class="opcional">(cada ação registrada na página ⚔️ Ações e P1; vazio = não posta)</span></label>
+        <label class="rotulo" for="cfg-webhook-acoes">Webhook de registro de ações <span class="opcional">(o resultado de cada ação fechada na página ⚔️ Ações e P1; vazio = não posta)</span></label>
         <div class="barra-ferramentas">
           <input id="cfg-webhook-acoes" type="url" placeholder="https://discord.com/api/webhooks/…" style="flex:1;min-width:220px">
           <button type="button" class="botao" data-testar="cfg-webhook-acoes">Testar</button>
         </div>
+        <label class="rotulo" for="cfg-canal-escalacoes">Canal de escalações <span class="opcional">(ID do canal onde o bot posta as ações agendadas, com os botões e o @everyone; vazio = não posta)</span></label>
+        <div class="barra-ferramentas">
+          <input id="cfg-canal-escalacoes" type="text" inputmode="numeric" maxlength="20" placeholder="Botão direito no canal → Copiar ID do canal" style="flex:1;min-width:220px">
+          <button id="cfg-testar-escalacoes" type="button" class="botao">Testar</button>
+          <button id="cfg-ativar-botoes" type="button" class="botao">🔘 Ativar botões</button>
+        </div>
+        <p id="cfg-botoes-status" class="dica"></p>
         <label class="rotulo" for="cfg-webhook-p1">Webhook de entradas de P1 <span class="opcional">(cada entrada da meta de P1; vazio = não posta)</span></label>
         <div class="barra-ferramentas">
           <input id="cfg-webhook-p1" type="url" placeholder="https://discord.com/api/webhooks/…" style="flex:1;min-width:220px">
@@ -529,6 +536,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/admin.js?v=60"></script>
+<script src="js/admin.js?v=61"></script>
 </body>
 </html>
