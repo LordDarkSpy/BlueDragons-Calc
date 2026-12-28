@@ -18,6 +18,7 @@
   let cancelando = null;
   let agenda = [];         // ações agendadas e em andamento
   let itensOpcoes = [];    // itens já conhecidos: [{ nome, custo, fabricado }]
+  let nomesFeitos = [];    // nomes das ações já registradas (sugestões do agendamento)
   let agEditando = null;   // agendamento em edição no formulário
   let fechando = null;
   let escalando = null;
@@ -109,7 +110,7 @@
     $('registro-p1').hidden = tipo !== 'p1';
     history.replaceState(null, '', '#' + tipo);
     carregar();
-    if (tipo === 'acao') { carregarAgenda(); carregarItens(); }
+    if (tipo === 'acao') { carregarAgenda(); carregarItens(); carregarNomes(); }
   }
   document.querySelectorAll('[data-registro]').forEach((b) => b.addEventListener('click', () => mostrarAba(b.dataset.registro)));
 
@@ -267,11 +268,35 @@
   });
   $('fechar-valor').addEventListener('input', () => mostrarCustos('fechar-itens'));
 
+  // ---- nomes já usados (ações registradas e agendadas), sem repetir por maiúscula ou acento
+  function nomesConhecidos() {
+    const mapa = new Map();
+    nomesFeitos.concat(agenda.map((a) => a.nome)).forEach((n) => { if (!mapa.has(semAcento(n))) mapa.set(semAcento(n), n); });
+    return [...mapa.values()].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }
+  const mostrarNomes = () => { $('lista-nomes-acao').innerHTML = nomesConhecidos().map((n) => `<option value="${esc(n)}"></option>`).join(''); };
+
+  async function carregarNomes() {
+    const { data, error } = await db.from('acoes').select('nome').eq('cancelada', false).order('criado_em', { ascending: false }).limit(1000);
+    if (error) return;
+    nomesFeitos = data.map((x) => x.nome);
+    mostrarNomes();
+  }
+
+  // Nome já usado: mantém a mesma escrita.
+  $('acao-nome').addEventListener('change', (e) => {
+    const digitado = semAcento(e.target.value.replace(/\s+/g, ' ').trim());
+    const igual = !agEditando && nomesConhecidos().find((n) => semAcento(n) === digitado);
+    if (igual) e.target.value = igual;
+  });
+
   // ---- ações agendadas e em andamento
   async function carregarAgenda() {
     const { data, error } = await db.rpc('agendamentos_lista');
     if (error) { $('agenda-lista').innerHTML = `<p class="status erro">${esc(BD.mensagemErro(error))}</p>`; return; }
+    const nomesAntes = agenda.map((a) => a.nome).join('|');
     agenda = data.lista || [];
+    if (agenda.map((a) => a.nome).join('|') !== nomesAntes) mostrarNomes(); // só quando muda: não fecha a lista aberta
     $('agenda-aviso').hidden = data.canal;
     $('agenda-aviso').textContent = '⚠️ O canal de escalações ainda não foi configurado (Painel → DEV): nada é postado no Discord.';
     $('agenda-lista').innerHTML = agenda.length ? agenda.map(cartaoAgenda).join('') : '<p class="vazio">Nenhuma ação agendada.</p>';
@@ -441,6 +466,7 @@
     BD.fecharModal($('modal-fechar-acao'));
     if (agEditando && agEditando.id === fechando.id) limparFormulario();
     fechando = null;
+    carregarNomes();
     BD.toast(`⚔️ Ação #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}${Number(data.participantes) > 1 ? ` ÷ ${data.participantes} = ${formatarValor(data.parte)} cada` : ''}` : ''}.`, 'ok');
     carregarAgenda();
     carregarItens();

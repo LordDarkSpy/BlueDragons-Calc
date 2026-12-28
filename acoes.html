@@ -55,7 +55,8 @@
         <p class="dica" id="acao-regra"></p>
         <div class="grade-form">
           <div><label class="rotulo" for="acao-nome">Nome da ação <span class="obrigatorio">*</span></label>
-            <input id="acao-nome" type="text" maxlength="60" autocomplete="off" placeholder="Ex.: Banco Central"></div>
+            <input id="acao-nome" type="text" list="lista-nomes-acao" maxlength="60" autocomplete="off" placeholder="Ex.: Banco Central">
+            <datalist id="lista-nomes-acao"></datalist></div>
           <div><label class="rotulo" for="acao-vagas">Vagas <span class="obrigatorio">*</span> <span class="opcional">(com o responsável)</span></label>
             <input id="acao-vagas" type="number" min="1" max="100" step="1" autocomplete="off" placeholder="Ex.: 8"></div>
         </div>
@@ -216,6 +217,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/acoes.js?v=11"></script>
+<script src="js/acoes.js?v=12"></script>
 </body>
 </html>
