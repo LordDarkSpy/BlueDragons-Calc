@@ -244,7 +244,7 @@
     const fim = BD.somarDias(semanaInicio, 6);
     $('semana-titulo').textContent = `${BD.dataBR(BD.dataISO(semanaInicio))} a ${BD.dataBR(BD.dataISO(fim))}`;
     $('semana-proxima').disabled = semanaInicio >= BD.inicioSemana(new Date());
-    ['vendedores', 'parcerias', 'produtos', 'lavagens', 'craft', 'previsao-produtos', 'previsao-craft'].forEach((t) => { $(`rel-${t}`).innerHTML = '<p class="carregando">Carregando…</p>'; });
+    ['vendedores', 'acoes', 'p1', 'pagamentos', 'parcerias', 'produtos', 'lavagens', 'craft', 'previsao-produtos', 'previsao-craft'].forEach((t) => { $(`rel-${t}`).innerHTML = '<p class="carregando">Carregando…</p>'; });
 
     const anterior = BD.somarDias(semanaInicio, -7);
     const [atual, passada] = await Promise.all([
@@ -252,7 +252,7 @@
       db.rpc('relatorio_periodo', { p_inicio: BD.dataISO(anterior), p_fim: BD.dataISO(BD.somarDias(anterior, 6)) }),
     ]);
     if (atual.error) {
-      ['vendedores', 'parcerias', 'produtos', 'lavagens', 'craft', 'previsao-produtos', 'previsao-craft'].forEach((t) => erroNaTabela($(`rel-${t}`), atual.error));
+      ['vendedores', 'acoes', 'p1', 'pagamentos', 'parcerias', 'produtos', 'lavagens', 'craft', 'previsao-produtos', 'previsao-craft'].forEach((t) => erroNaTabela($(`rel-${t}`), atual.error));
       return;
     }
     const r = atual.data;
@@ -285,7 +285,9 @@
     $('kpi-p1').textContent = formatarValor(p1.valor);
     $('kpi-p1-detalhe').textContent = `${Number(p1.quantidade) || 0} entrada(s) · bônus ${formatarValor(p1.bonus)} (${pctTexto(r.percentual_bonus_p1)})`
       + (Number(r.meta_p1) > 0 ? ` · meta ${formatarValor(r.meta_p1)}` : '');
-    renderizarMetas(r);
+    renderizarVendedores(r);
+    renderizarMetas('rel-acoes', r.acao_metas, r.meta_acao, ac.bonus, 'Nenhuma ação no período.');
+    renderizarMetas('rel-p1', r.p1_metas, r.meta_p1, p1.bonus, 'Nenhuma meta de P1 no período.');
     $('kpi-a-pagar').textContent = formatarValor(r.a_pagar ?? r.comissao);
 
     renderizarPagamentos(r);
@@ -352,32 +354,37 @@
     return { html: '<span class="etiqueta pendente">⏳ Pendente</span>', pendente };
   }
 
-  // Metas semanais: quanto cada pessoa somou em ações / P1 na semana e se atingiu a meta (só recebe o bônus quem atingiu).
-  function renderizarMetas(r) {
-    const linhas = [];
-    const add = (tipo, meta, lista) => {
-      if (!(Number(meta) > 0)) return;
-      (lista || []).forEach((x) => linhas.push({ tipo, meta: Number(meta), ...x }));
-    };
-    add('⚔️ Ações', r.meta_acao, r.acao_metas);
-    add('🎯 P1', r.meta_p1, r.p1_metas);
-    $('rel-metas-cartao').hidden = !linhas.length;
-    if (!linhas.length) return;
-    $('rel-metas').innerHTML = `<table class="tabela-pagamentos">
-      <thead><tr><th>Meta</th><th>Pessoa</th><th>Semana</th><th class="num">Somado</th><th class="num">Meta</th><th>Situação</th><th class="num">Bônus</th></tr></thead>
-      <tbody>${linhas.map((x) => `<tr>
-        <td>${x.tipo}</td><td><strong>${esc(x.nome)}</strong></td>
-        <td>${esc(String(x.semana || '').split('-').reverse().slice(0, 2).join('/'))}</td>
-        <td class="num">${formatarValor(x.entregue)}</td><td class="num">${formatarValor(x.meta)}</td>
-        <td>${x.atingiu ? '<span class="status ok">✅ atingiu</span>' : `<span class="status erro">falta ${formatarValor(x.meta - Number(x.entregue))}</span>`}</td>
-        <td class="num">${x.atingiu ? formatarValor(x.bonus) : '—'}</td></tr>`).join('')}</tbody></table>`;
+  // Vendedores: só quem vendeu na semana (ações e P1 têm seção própria).
+  function renderizarVendedores(r) {
+    const lista = (r.por_vendedor || []).filter((x) => Number(x.quantidade) > 0);
+    $('rel-vendedores').innerHTML = lista.length
+      ? `<table>
+      <thead><tr><th>Nome</th><th class="num">Vendas</th><th class="num">Total vendido</th><th class="num">Comissão</th></tr></thead>
+      <tbody>${lista.map((x) => `<tr><td><strong>${esc(x.nome)}</strong></td><td class="num">${x.quantidade}</td>
+        <td class="num">${formatarValor(x.total)}</td><td class="num">${formatarValor(x.comissao)}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><th>Total</th><th class="num">${r.quantidade}</th><th class="num">${formatarValor(r.total)}</th><th class="num">${formatarValor(r.comissao)}</th></tr></tfoot></table>`
+      : '<p class="vazio">Nenhuma venda no período.</p>';
+  }
+
+  // Ações e P1: quanto cada pessoa somou na semana e, se houver meta, se atingiu (só recebe o bônus quem atingiu).
+  function renderizarMetas(id, lista, meta, bonusTotal, vazio) {
+    const m = Number(meta) || 0;
+    $(id).innerHTML = (lista || []).length
+      ? `<table>
+      <thead><tr><th>Nome</th><th class="num">Qtd.</th><th class="num">Somado</th>${m > 0 ? '<th>Meta</th>' : ''}<th class="num">Bônus</th></tr></thead>
+      <tbody>${lista.map((x) => `<tr><td><strong>${esc(x.nome)}</strong></td><td class="num">${Number(x.quantidade) || 0}</td>
+        <td class="num">${formatarValor(x.entregue)}</td>
+        ${m > 0 ? `<td>${x.atingiu ? '<span class="status ok">✅ atingiu</span>' : `<span class="status erro">falta ${formatarValor(m - Number(x.entregue))}</span>`}</td>` : ''}
+        <td class="num">${x.atingiu ? formatarValor(x.bonus) : '—'}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><th colspan="${m > 0 ? 4 : 3}">Total de bônus</th><th class="num">${formatarValor(bonusTotal || 0)}</th></tr></tfoot></table>`
+      : `<p class="vazio">${vazio}</p>`;
   }
 
   function renderizarPagamentos(r) {
     const lista = r.por_vendedor || [];
     if (!lista.length) {
       $('rel-pagos').textContent = '';
-      $('rel-vendedores').innerHTML = '<p class="vazio">Sem vendas, ações ou metas de P1 no período.</p>';
+      $('rel-pagamentos').innerHTML = '<p class="vazio">Sem vendas, ações ou metas de P1 no período.</p>';
       return;
     }
     const pagos = lista.filter((x) => aPagar(x) > 0 && Number(x.pendente) <= 0).length;
@@ -386,25 +393,23 @@
     $('rel-pagos').textContent = `${pagos} de ${comComissao} pago${comComissao === 1 ? '' : 's'}`
       + (totalPendente > 0 ? ` · falta pagar ${formatarValor(totalPendente)}` : '');
 
-    $('rel-vendedores').innerHTML = `<table class="tabela-pagamentos">
-      <thead><tr><th>Nome</th><th class="num">Vendas</th><th class="num">Total vendido</th><th class="num">Comissão</th><th class="num">Bônus ações</th><th class="num">Bônus P1</th><th class="num">Pagamento</th><th>Situação</th><th class="acao"></th></tr></thead>
+    $('rel-pagamentos').innerHTML = `<table class="tabela-pagamentos">
+      <thead><tr><th>Nome</th><th class="num">Comissão</th><th class="num">Bônus ações</th><th class="num">Bônus P1</th><th class="num">Pagamento</th><th>Situação</th><th class="acao"></th></tr></thead>
       <tbody>${lista.map((x, i) => {
         const s = situacaoPagamento(x);
-        const bonus = (v, n, rot) => (Number(v) > 0 ? `${formatarValor(v)}<br><span class="dica">${n} ${rot}</span>` : '—');
+        const valor = (v) => (Number(v) > 0 ? formatarValor(v) : '—');
         return `<tr>
           <td><strong>${esc(x.nome)}</strong>${x.sem_cadastro ? '<br><span class="dica">sem cadastro no site (participante de ação)</span>' : ''}</td>
-          <td class="num">${x.quantidade}</td>
-          <td class="num">${formatarValor(x.total)}</td>
-          <td class="num">${formatarValor(x.comissao)}</td>
-          <td class="num">${bonus(x.bonus_acoes, x.acoes, 'ação(ões)')}</td>
-          <td class="num">${bonus(x.bonus_p1, x.metas_p1, 'entrada(s)')}</td>
+          <td class="num">${valor(x.comissao)}</td>
+          <td class="num">${valor(x.bonus_acoes)}</td>
+          <td class="num">${valor(x.bonus_p1)}</td>
           <td class="num"><strong>${formatarValor(aPagar(x))}</strong></td>
           <td>${s.html}</td>
           <td class="acao">${s.pendente > 0 && x.chave && pode('registrar_pagamento') ? `<button type="button" class="botao-sucesso botao-pequeno" data-pagar="${i}">💸 Pagar</button>` : ''}</td>
         </tr>`;
       }).join('')}
       </tbody>
-      <tfoot><tr><th>Total</th><th class="num">${r.quantidade}</th><th class="num">${formatarValor(r.total)}</th><th class="num">${formatarValor(r.comissao)}</th>
+      <tfoot><tr><th>Total</th><th class="num">${formatarValor(r.comissao)}</th>
         <th class="num">${formatarValor(r.acoes?.bonus || 0)}</th><th class="num">${formatarValor(r.metas_p1?.bonus || 0)}</th><th class="num">${formatarValor(r.a_pagar ?? r.comissao)}</th><th colspan="2"></th></tr></tfoot>
     </table>`;
   }
@@ -413,7 +418,7 @@
 
   let pagamentoAtual = null;
 
-  $('rel-vendedores').addEventListener('click', (e) => {
+  $('rel-pagamentos').addEventListener('click', (e) => {
     const botao = e.target.closest('[data-pagar]');
     if (!botao || !relatorioAtual) return;
     const x = relatorioAtual.por_vendedor[Number(botao.dataset.pagar)];
@@ -503,8 +508,14 @@
       ['Com parceria', r.total_com_parceria], ['Pista', r.total_sem_parceria], ['Comissões', r.comissao],
       ['Ações (ganho)', r.acoes?.valor || 0], ['Bônus de ações', r.acoes?.bonus || 0],
       ['Metas P1 (dinheiro sujo)', r.metas_p1?.valor || 0], ['Bônus de P1', r.metas_p1?.bonus || 0], ['A pagar (comissões + bônus)', r.a_pagar ?? r.comissao], [],
-      ['Nome', 'Vendas', 'Total', 'Comissão', 'Bônus ações', 'Bônus P1', 'Pagamento', 'Já pago', 'Situação'],
-      ...r.por_vendedor.map((x) => [x.nome, x.quantidade, x.total, x.comissao, x.bonus_acoes || 0, x.bonus_p1 || 0, aPagar(x), x.pago || 0,
+      ['Vendedor', 'Vendas', 'Total', 'Comissão'],
+      ...r.por_vendedor.filter((x) => Number(x.quantidade) > 0).map((x) => [x.nome, x.quantidade, x.total, x.comissao]), [],
+      ['Ações', 'Quantidade', 'Somado', 'Atingiu a meta', 'Bônus'],
+      ...(r.acao_metas || []).map((x) => [x.nome, x.quantidade, x.entregue, x.atingiu ? 'Sim' : 'Não', x.bonus]), [],
+      ['P1', 'Quantidade', 'Somado', 'Atingiu a meta', 'Bônus'],
+      ...(r.p1_metas || []).map((x) => [x.nome, x.quantidade, x.entregue, x.atingiu ? 'Sim' : 'Não', x.bonus]), [],
+      ['Pagamentos', 'Comissão', 'Bônus ações', 'Bônus P1', 'Pagamento', 'Já pago', 'Situação'],
+      ...r.por_vendedor.map((x) => [x.nome, x.comissao, x.bonus_acoes || 0, x.bonus_p1 || 0, aPagar(x), x.pago || 0,
         aPagar(x) <= 0 ? 'Sem valor' : Number(x.pendente) <= 0 ? 'Pago' : 'Pendente']), [],
       ['Parceria', 'Vendas', 'Total'], ...r.por_parceria.map((x) => [x.nome, x.quantidade, x.total]), [],
       ['Produto', 'Quantidade', 'Total', 'Craft usado'], ...r.por_produto.map((x) => [x.nome, x.quantidade, x.total, (x.craft || []).map((m) => `${m.quantidade} ${m.nome}`).join(' · ')]), [],

@@ -2770,17 +2770,17 @@ as $$
                                         'bonus', (select coalesce(sum(parte), 0) from ap)) from a),
     'meta_acao', (select meta_acao from public.configuracoes where id = 1),
     -- quanto cada pessoa somou em ações na semana e se atingiu a meta
-    'acao_metas', coalesce((select jsonb_agg(jsonb_build_object('nome', z.nome, 'semana', z.semana, 'entregue', z.total_semana,
+    'acao_metas', coalesce((select jsonb_agg(jsonb_build_object('nome', z.nome, 'semana', z.semana, 'quantidade', z.quantidade, 'entregue', z.total_semana,
                                                                 'atingiu', z.atingiu, 'bonus', z.parte) order by z.semana, z.total_semana desc)
-                            from (select chave, semana, min(nome) nome, max(total_semana) total_semana, bool_or(atingiu) atingiu, sum(parte) parte
+                            from (select chave, semana, min(nome) nome, max(total_semana) total_semana, bool_or(atingiu) atingiu, sum(parte) parte, count(*) quantidade
                                   from ap group by chave, semana) z), '[]'::jsonb),
     'metas_p1', (select jsonb_build_object('quantidade', count(*), 'valor', coalesce(sum(valor), 0), 'bonus', coalesce(sum(parte), 0),
                                            'bonus_previsto', coalesce(sum(bonus), 0)) from mpp),
     'meta_p1', (select meta_p1 from public.configuracoes where id = 1),
     -- quanto cada P1 entregou na semana e se atingiu a meta
-    'p1_metas', coalesce((select jsonb_agg(jsonb_build_object('nome', z.nome, 'semana', z.semana, 'entregue', z.total_semana,
+    'p1_metas', coalesce((select jsonb_agg(jsonb_build_object('nome', z.nome, 'semana', z.semana, 'quantidade', z.quantidade, 'entregue', z.total_semana,
                                                               'atingiu', z.atingiu, 'bonus', z.parte) order by z.semana, z.total_semana desc)
-                          from (select chave, semana, min(nome) nome, max(total_semana) total_semana, bool_or(atingiu) atingiu, sum(parte) parte
+                          from (select chave, semana, min(nome) nome, max(total_semana) total_semana, bool_or(atingiu) atingiu, sum(parte) parte, count(*) quantidade
                                 from mpp group by chave, semana) z), '[]'::jsonb),
     'percentual_bonus_acao', (select percentual_bonus_acao from public.configuracoes where id = 1),
     'percentual_bonus_p1', (select percentual_bonus_p1 from public.configuracoes where id = 1),
@@ -2946,7 +2946,7 @@ as $$
               else rpad(left(coalesce(p_texto, ''), p_largura), p_largura) end;
 $$;
 
--- Monta a mensagem do relatório: resumo em cartões e cada tabela num campo próprio; a previsão vai num segundo embed.
+-- Monta a mensagem do relatório: vendas, ações, P1, pagamentos pendentes e previsão, cada um numa seção (embed) própria.
 -- r: resultado de _relatorio (+ total_anterior, opcional).
 -- Campo de embed com uma tabela em bloco de código (colunas alinhadas no Discord); vazio se não houver linhas.
 create or replace function public._campo_tabela(p_nome text, p_linhas text, p_inline boolean default false)
@@ -2955,6 +2955,34 @@ language sql immutable
 as $$
   select case when coalesce(p_linhas, '') = '' then '[]'::jsonb
               else jsonb_build_array(jsonb_build_object('name', p_nome, 'value', '```' || E'\n' || left(p_linhas, 1000) || E'\n' || '```', 'inline', p_inline)) end;
+$$;
+
+-- Tabela por pessoa das seções de Ações e de P1: quantidade, valor somado na semana e bônus (até 20 linhas).
+-- Com meta definida, a linha termina com ✅ (atingiu) ou ❌ (não atingiu, sem bônus).
+create or replace function public._tabela_metas(p_lista jsonb, p_meta numeric)
+returns text
+language sql immutable
+set search_path = public
+as $$
+  select public._col('Nome', 13) || public._col('Qtd', 4, true) || public._col('Somado', 11, true) || public._col('Bônus', 10, true)
+         || E'\n' || string_agg(public._col(e->>'nome', 13) || public._col(e->>'quantidade', 4, true)
+              || public._col(public._num((e->>'entregue')::numeric), 11, true)
+              || public._col(case when (e->>'atingiu')::boolean then public._num((e->>'bonus')::numeric) else '-' end, 10, true)
+              || case when coalesce(p_meta, 0) <= 0 then '' when (e->>'atingiu')::boolean then ' ✅' else ' ❌' end, E'\n' order by ord)
+              filter (where ord <= 20)
+         || case when count(*) > 20 then E'\n… e mais ' || (count(*) - 20) else '' end
+  from jsonb_array_elements(coalesce(p_lista, '[]'::jsonb)) with ordinality t (e, ord);
+$$;
+
+-- Descrição das seções de Ações e de P1: período, meta semanal e percentual do bônus.
+create or replace function public._descricao_meta(p_ini date, p_fim date, p_meta numeric, p_pct numeric)
+returns text
+language sql stable
+set search_path = public
+as $$
+  select '**' || to_char(p_ini, 'DD/MM') || ' a ' || to_char(p_fim, 'DD/MM/YYYY') || '**'
+    || case when coalesce(p_meta, 0) > 0 then '  ·  meta por pessoa ' || public._formatar_valor(p_meta) else '' end
+    || case when coalesce(p_pct, 0) > 0 then '  ·  bônus ' || replace(trim_scale(round(p_pct * 100, 1))::text, '.', ',') || '%' else '' end;
 $$;
 
 create or replace function public._corpo_relatorio(r jsonb, p_simulado boolean default false)
@@ -2977,6 +3005,7 @@ declare
   v_campos jsonb;
   v_prev jsonb := '[]'::jsonb;
   v_embeds jsonb;
+  v_pendente numeric := 0;
   l jsonb := r->'lavagens';
 begin
   select * into c from public.configuracoes where id = 1;
@@ -3000,35 +3029,14 @@ begin
       jsonb_build_object('name', '💸 Lavagem · Custo', 'value', public._formatar_valor((l->>'custos')::numeric), 'inline', true));
   end if;
 
-  -- Ações (Elites) e metas de P1: dinheiro ganho e o bônus pago a quem registrou.
-  if coalesce((r->'acoes'->>'quantidade')::int, 0) > 0 then
-    v_campos := v_campos || jsonb_build_array(
-      jsonb_build_object('name', '⚔️ Ações', 'value', '**' || (r->'acoes'->>'quantidade') || '** · 🏆 ' || (r->'acoes'->>'vitorias') || ' vitória'
-        || case when (r->'acoes'->>'vitorias')::int = 1 then '' else 's' end
-        || case coalesce((r->'acoes'->>'empates')::int, 0) when 0 then '' when 1 then ' · 🤝 1 empate' else ' · 🤝 ' || (r->'acoes'->>'empates') || ' empates' end, 'inline', true),
-      jsonb_build_object('name', '💰 Ações · Ganho', 'value', public._formatar_valor((r->'acoes'->>'valor')::numeric), 'inline', true),
-      jsonb_build_object('name', '🎁 Ações · Bônus', 'value', public._formatar_valor((r->'acoes'->>'bonus')::numeric), 'inline', true));
-  end if;
-  if coalesce((r->'metas_p1'->>'quantidade')::int, 0) > 0 then
-    v_campos := v_campos || jsonb_build_array(
-      jsonb_build_object('name', '🎯 Metas P1', 'value', '**' || (r->'metas_p1'->>'quantidade') || '**', 'inline', true),
-      jsonb_build_object('name', '💵 P1 · Dinheiro sujo', 'value', public._formatar_valor((r->'metas_p1'->>'valor')::numeric), 'inline', true),
-      jsonb_build_object('name', '🎁 P1 · Bônus', 'value', public._formatar_valor((r->'metas_p1'->>'bonus')::numeric), 'inline', true));
-  end if;
-
   if jsonb_array_length(coalesce(r->'por_vendedor', '[]')) > 0 then
     select string_agg(public._col(e->>'nome', 18) || public._col(e->>'quantidade', 4, true)
                       || public._col(public._num((e->>'total')::numeric), 15, true), E'\n' order by ord)
       into v_linhas
-      from jsonb_array_elements(r->'por_vendedor') with ordinality t (e, ord) where ord <= 10;
+      from (select e, row_number() over (order by ord) as ord
+            from jsonb_array_elements(r->'por_vendedor') with ordinality t (e, ord)
+            where (e->>'quantidade')::int > 0) x where ord <= 10; -- só quem vendeu (ações e P1 têm seção própria)
     v_campos := v_campos || public._campo_tabela('👥 Vendedores', v_linhas);
-
-    select string_agg(public._col(e->>'nome', 16) || ' ' || public._col(coalesce(nullif(e->>'id_pagamento', ''), '-'), 9)
-                      || public._col(public._num((e->>'pendente')::numeric), 11, true), E'\n' order by ord)
-      into v_linhas
-      from jsonb_array_elements(r->'por_vendedor') with ordinality t (e, ord)
-      where (e->>'pendente')::numeric > 0 and ord <= 10;
-    v_campos := v_campos || public._campo_tabela('⏳ A pagar (comissão + bônus)', v_linhas);
 
     select string_agg(public._col(e->>'nome', 22) || public._col(e->>'quantidade', 4, true)
                       || public._col(public._num((e->>'total')::numeric), 11, true), E'\n' order by ord)
@@ -3057,6 +3065,51 @@ begin
         || case when v_qtd = 0 then E'\n\nNenhuma venda registrada nesta semana.' else '' end,
       'color', 2001125,
       'fields', v_campos));
+
+  -- Ações (Elites): seção própria, com o resumo e quanto cada pessoa somou.
+  if coalesce((r->'acoes'->>'quantidade')::int, 0) > 0 then
+    v_embeds := v_embeds || jsonb_build_array(jsonb_build_object(
+      'title', '⚔️ Relatório de Ações',
+      'description', public._descricao_meta(v_ini, v_fim, (r->>'meta_acao')::numeric, (r->>'percentual_bonus_acao')::numeric),
+      'color', 15105570,
+      'fields', jsonb_build_array(
+        public._campo('⚔️ Ações', '**' || (r->'acoes'->>'quantidade') || '** · 🏆 ' || (r->'acoes'->>'vitorias') || ' vitória'
+          || case when (r->'acoes'->>'vitorias')::int = 1 then '' else 's' end
+          || case coalesce((r->'acoes'->>'empates')::int, 0) when 0 then '' when 1 then ' · 🤝 1 empate' else ' · 🤝 ' || (r->'acoes'->>'empates') || ' empates' end),
+        public._campo('💰 Ganho', '**' || public._formatar_valor((r->'acoes'->>'valor')::numeric) || '**'),
+        public._campo('🎁 Bônus', public._formatar_valor((r->'acoes'->>'bonus')::numeric)))
+        || public._campo_tabela('👥 Participantes', public._tabela_metas(r->'acao_metas', (r->>'meta_acao')::numeric))));
+  end if;
+
+  -- Metas de P1: seção própria.
+  if coalesce((r->'metas_p1'->>'quantidade')::int, 0) > 0 then
+    v_embeds := v_embeds || jsonb_build_array(jsonb_build_object(
+      'title', '🎯 Relatório de P1',
+      'description', public._descricao_meta(v_ini, v_fim, (r->>'meta_p1')::numeric, (r->>'percentual_bonus_p1')::numeric),
+      'color', 15844367,
+      'fields', jsonb_build_array(
+        public._campo('🎯 Entradas', '**' || (r->'metas_p1'->>'quantidade') || '**'),
+        public._campo('💵 Dinheiro sujo', '**' || public._formatar_valor((r->'metas_p1'->>'valor')::numeric) || '**'),
+        public._campo('🎁 Bônus', public._formatar_valor((r->'metas_p1'->>'bonus')::numeric)))
+        || public._campo_tabela('👥 P1', public._tabela_metas(r->'p1_metas', (r->>'meta_p1')::numeric))));
+  end if;
+
+  -- Pagamentos: o que falta pagar a cada pessoa, somando comissão e bônus (até 20 linhas).
+  select string_agg(public._col(x.e->>'nome', 16) || ' ' || public._col(coalesce(nullif(x.e->>'id_pagamento', ''), '-'), 9)
+                    || public._col(public._num(x.pendente), 11, true), E'\n' order by x.pos) filter (where x.pos <= 20)
+         || case when count(*) > 20 then E'\n… e mais ' || (count(*) - 20) else '' end,
+         coalesce(sum(x.pendente), 0)
+    into v_linhas, v_pendente
+    from (select e, (e->>'pendente')::numeric as pendente, row_number() over (order by (e->>'pendente')::numeric desc, ord) as pos
+          from jsonb_array_elements(coalesce(r->'por_vendedor', '[]')) with ordinality t (e, ord)
+          where (e->>'pendente')::numeric > 0) x;
+  if v_pendente > 0 then
+    v_embeds := v_embeds || jsonb_build_array(jsonb_build_object(
+      'title', '⏳ Pagamentos pendentes',
+      'description', 'Comissão das vendas + bônus de ações e P1  ·  total **' || public._formatar_valor(v_pendente) || '**',
+      'color', 3066993,
+      'fields', public._campo_tabela('💸 A pagar', v_linhas)));
+  end if;
 
   -- Previsão da próxima semana.
   if jsonb_array_length(coalesce(r->'previsao'->'produtos', '[]')) > 0 then
@@ -3173,7 +3226,10 @@ begin
     jsonb_build_object('nome', 'Vendedor Exemplo 1', 'quantidade', 9, 'total', round(v_total * 0.38), 'comissao', round(v_total * 0.38 * v_pct * 0.9), 'pago', round(v_total * 0.38 * v_pct * 0.9), 'pendente', 0, 'id_pagamento', '10234'),
     jsonb_build_object('nome', 'Vendedor Exemplo 2', 'quantidade', 7, 'total', round(v_total * 0.27), 'comissao', round(v_total * 0.27 * v_pct * 0.9), 'pago', 0, 'pendente', round(v_total * 0.27 * v_pct * 0.9), 'id_pagamento', '20871'),
     jsonb_build_object('nome', 'Vendedor Exemplo 3', 'quantidade', 5, 'total', round(v_total * 0.2), 'comissao', round(v_total * 0.2 * v_pct * 0.9), 'pago', round(v_total * 0.1 * v_pct), 'pendente', round(v_total * 0.2 * v_pct * 0.9) - round(v_total * 0.1 * v_pct), 'id_pagamento', '33310'),
-    jsonb_build_object('nome', 'Vendedor Exemplo 4', 'quantidade', 3, 'total', v_total - round(v_total * 0.38) - round(v_total * 0.27) - round(v_total * 0.2), 'comissao', round((v_total * 0.15) * v_pct * 0.9), 'pago', 0, 'pendente', round((v_total * 0.15) * v_pct * 0.9)));
+    jsonb_build_object('nome', 'Vendedor Exemplo 4', 'quantidade', 3, 'total', v_total - round(v_total * 0.38) - round(v_total * 0.27) - round(v_total * 0.2), 'comissao', round((v_total * 0.15) * v_pct * 0.9), 'pago', 0, 'pendente', round((v_total * 0.15) * v_pct * 0.9)),
+    -- quem só fez ações ou P1: aparece nas seções próprias e nos pagamentos, não em Vendedores
+    jsonb_build_object('nome', 'Elite Exemplo 1', 'quantidade', 0, 'total', 0, 'pendente', 12000, 'id_pagamento', '41822'),
+    jsonb_build_object('nome', 'P1 Exemplo 1', 'quantidade', 0, 'total', 0, 'pendente', 9000, 'id_pagamento', '50937'));
 
   r := jsonb_build_object(
     'inicio', v_ini, 'fim', v_ini + 6,
@@ -3181,6 +3237,16 @@ begin
     'total_com_parceria', round(v_total * 0.62), 'total_sem_parceria', v_total - round(v_total * 0.62),
     'comissao', round(v_total * v_pct * 0.9), 'percentual_comissao', v_pct,
     'por_vendedor', v_vend,
+    'acoes', jsonb_build_object('quantidade', 4, 'vitorias', 2, 'empates', 1, 'valor', 240000, 'bonus', 12000),
+    'meta_acao', 100000, 'percentual_bonus_acao', 0.05,
+    'acao_metas', jsonb_build_array(
+      jsonb_build_object('nome', 'Elite Exemplo 1', 'quantidade', 3, 'entregue', 240000, 'atingiu', true, 'bonus', 12000),
+      jsonb_build_object('nome', 'Elite Exemplo 2', 'quantidade', 1, 'entregue', 60000, 'atingiu', false, 'bonus', 0)),
+    'metas_p1', jsonb_build_object('quantidade', 3, 'valor', 220000, 'bonus', 9000),
+    'meta_p1', 100000, 'percentual_bonus_p1', 0.05,
+    'p1_metas', jsonb_build_array(
+      jsonb_build_object('nome', 'P1 Exemplo 1', 'quantidade', 2, 'entregue', 180000, 'atingiu', true, 'bonus', 9000),
+      jsonb_build_object('nome', 'P1 Exemplo 2', 'quantidade', 1, 'entregue', 40000, 'atingiu', false, 'bonus', 0)),
     'por_parceria', jsonb_build_array(
       jsonb_build_object('nome', 'Organização Alfa', 'quantidade', 8, 'total', round(v_total * 0.34)),
       jsonb_build_object('nome', 'Organização Beta', 'quantidade', 5, 'total', round(v_total * 0.28)),
