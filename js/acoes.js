@@ -17,7 +17,7 @@
   const registros = { acao: [], p1: [] };
   let cancelando = null;
   let agenda = [];         // ações agendadas e em andamento
-  let itensOpcoes = [];    // itens já conhecidos: [{ nome, custo, fabricado }]
+  let itensOpcoes = [];    // itens já conhecidos: [{ nome, custo, perde, fabricado }]
   let nomesFeitos = [];    // nomes das ações já registradas (sugestões do agendamento)
   let agEditando = null;   // agendamento em edição no formulário
   let fechando = null;
@@ -157,7 +157,7 @@
       </header>
       ${corpo}
       <p>💰 ${tipo === 'acao' ? 'Ganho' : 'Dinheiro sujo'}: <strong>${formatarValor(r.valor)}</strong> · 🎁 bônus ${formatarValor(r.bonus)} (${pctTexto(r.percentual)})${tipo === 'acao' && part.length > 1 ? ` ÷ ${part.length} = <strong>${formatarValor(parte)}</strong> cada` : ''}</p>
-      ${tipo === 'acao' && (r.itens || []).length ? `<p>🎒 ${r.itens.map((x) => `${Number(x.quantidade).toLocaleString('pt-BR')}× ${esc(x.nome)}`).join(', ')} · custo ${formatarValor(r.custo)} · ${lucroTexto(Number(r.valor) - Number(r.custo))}</p>` : ''}
+      ${tipo === 'acao' && (r.itens || []).length ? `<p>🎒 ${r.itens.map((x) => `${Number(x.quantidade).toLocaleString('pt-BR')}× ${esc(x.nome)}${x.perdidos == null ? '' : ` (${Number(x.perdidos) ? `${Number(x.perdidos).toLocaleString('pt-BR')} perdido(s)` : 'nada perdido'})`}`).join(', ')} · custo ${formatarValor(r.custo)} · ${lucroTexto(Number(r.valor) - Number(r.custo))}</p>` : ''}
       ${r.observacao ? `<p class="dica">📝 ${esc(r.observacao)}</p>` : ''}
       ${tipo === 'p1' ? `<p class="dica">🎁 Bônus para ${esc(r.p1_nome || r.vendedor_nome)}</p>` : ''}
       <p class="dica">${tipo === 'acao' ? `👑 Responsável ${esc(resp)}${r.responsavel_nome ? ` · 👤 registrado por ${esc(r.vendedor_nome)}` : ''}` : `👤 Registrado por ${esc(r.vendedor_nome)}`} · ${esc(BD.dataHoraBR(r.criado_em))}${r.cancelada ? ` · ✖ cancelado${r.cancelada_por ? ' por ' + esc(r.cancelada_por) : ''}${r.cancelada_motivo ? ': ' + esc(r.cancelada_motivo) : ''}` : ''}</p>
@@ -186,7 +186,11 @@
     $(id).textContent = texto || '';
   }
 
-  // ---- itens usados: uma linha por item (escolher um conhecido ou digitar novo), a quantidade e o custo por unidade
+  // ---- itens usados: uma linha por item (escolher um conhecido ou digitar novo), a quantidade e o custo por unidade.
+  // Ao agendar, marca-se em quais resultados o item é perdido; ao fechar, os perdidos vêm preenchidos pelo resultado.
+  const RESULTADOS = [['vitoria', '🏆 Vitória'], ['empate', '🤝 Empate'], ['derrota', '💀 Derrota']];
+  const todosResultados = () => RESULTADOS.map(([r]) => r);
+  const resultadoEscolhido = () => (document.querySelector('input[name="acao-resultado"]:checked') || {}).value;
   const itemConhecido = (nome) => itensOpcoes.find((x) => semAcento(x.nome) === semAcento(nome));
 
   async function carregarItens() {
@@ -198,13 +202,29 @@
 
   function adicionarItem(caixa, x) {
     const linha = document.createElement('div');
-    linha.className = 'linha-item';
+    const fechar = caixa.id === 'fechar-itens';
+    const perde = (x && x.perde) || todosResultados();
+    linha.className = `linha-item${fechar ? ' linha-item-fechar' : ''}`;
+    linha.dataset.perde = perde.join(',');
     linha.innerHTML = `<input type="text" class="item-nome" list="lista-itens-acao" maxlength="60" placeholder="Item (ex.: Colete)" value="${esc((x && x.nome) || '')}" autocomplete="off" aria-label="Item">
       <input type="number" class="item-quantidade" min="1" max="999999" step="1" value="${esc(String((x && x.quantidade) || 1))}" aria-label="Quantidade">
+      ${fechar ? '<input type="number" class="item-perdidos" min="0" max="999999" step="1" autocomplete="off" aria-label="Quantidade perdida">' : ''}
       <input type="text" class="item-custo" inputmode="numeric" maxlength="18" placeholder="0" value="${x ? esc(Number(x.custo || 0).toLocaleString('pt-BR')) : ''}" autocomplete="off" aria-label="Custo por unidade">
-      <button type="button" class="botao-perigo botao-pequeno" data-item-remover aria-label="Remover item">×</button>`;
+      <button type="button" class="botao-perigo botao-pequeno" data-item-remover aria-label="Remover item">×</button>
+      ${fechar ? '' : `<div class="item-perde" role="group" aria-label="Resultados em que o item é perdido"><span>Perde em:</span>${RESULTADOS.map(([r, t]) => `<label><input type="checkbox" value="${r}" ${perde.includes(r) ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>`}`;
     caixa.appendChild(linha);
+    if (fechar) preencherPerdidos(linha);
     return linha;
+  }
+
+  const perdeEm = (l) => (l.querySelector('.item-perde')
+    ? [...l.querySelectorAll('.item-perde input:checked')].map((c) => c.value) : l.dataset.perde.split(',').filter(Boolean));
+
+  // Fechamento: perdeu tudo ou nada, conforme o resultado; quem já ajustou o número à mão fica como está.
+  function preencherPerdidos(l) {
+    const resultado = resultadoEscolhido();
+    if (!resultado || l.dataset.ajustado) return;
+    l.querySelector('.item-perdidos').value = perdeEm(l).includes(resultado) ? l.querySelector('.item-quantidade').value : 0;
   }
 
   function preencherItens(id, lista) {
@@ -223,23 +243,30 @@
       const custo = lerValor(l.querySelector('.item-custo').value);
       if (l.querySelector('.item-custo').value.trim() === '' || !(custo >= 0)) throw new Error(`Informe o custo de "${nome}" (0 se não tiver).`);
       if (lista.some((x) => semAcento(x.nome) === semAcento(nome))) throw new Error(`O item "${nome}" está repetido.`);
-      lista.push({ nome, quantidade, custo });
+      if (id === 'acao-itens') { lista.push({ nome, quantidade, custo, perde: perdeEm(l) }); return; }
+      const perdidos = Number(l.querySelector('.item-perdidos').value);
+      if (l.querySelector('.item-perdidos').value === '' || !Number.isInteger(perdidos) || perdidos < 0 || perdidos > quantidade) {
+        throw new Error(`Os perdidos de "${nome}" devem ser um número inteiro de 0 a ${quantidade}.`);
+      }
+      lista.push({ nome, quantidade, custo, perdidos });
     });
     return lista;
   }
 
-  // Custo total das linhas (e, no fechamento, o lucro ou prejuízo e o bônus de cada um).
+  // Custo do que é perdido: em cada resultado, ao agendar; no fechamento, com o lucro ou prejuízo e o bônus de cada um.
   function mostrarCustos(id) {
-    let custo = 0;
-    $(id).querySelectorAll('.linha-item').forEach((l) => {
-      const c = lerValor(l.querySelector('.item-custo').value) * Number(l.querySelector('.item-quantidade').value);
-      if (l.querySelector('.item-nome').value.trim() && c > 0) custo += c;
-    });
-    if (id === 'acao-itens') { $('acao-itens-total').textContent = custo > 0 ? `💸 Custo previsto: ${formatarValor(custo)}` : ''; return; }
+    const linhas = [...$(id).querySelectorAll('.linha-item')].filter((l) => l.querySelector('.item-nome').value.trim());
+    const somar = (qtd) => linhas.reduce((s, l) => s + (lerValor(l.querySelector('.item-custo').value) * qtd(l) || 0), 0);
+    if (id === 'acao-itens') {
+      const custos = RESULTADOS.map(([r, t]) => [t, somar((l) => (perdeEm(l).includes(r) ? Number(l.querySelector('.item-quantidade').value) : 0))]);
+      $('acao-itens-total').textContent = custos.some(([, c]) => c > 0) ? `💸 Custo previsto: ${custos.map(([t, c]) => `${t} ${formatarValor(c)}`).join(' · ')}` : '';
+      return;
+    }
+    const custo = somar((l) => Number(l.querySelector('.item-perdidos').value));
     const valor = Math.round(lerValor($('fechar-valor').value) || 0);
     const pessoas = fechando ? fechando.escalados.length : 1;
     const bonus = Math.round(valor * Number(cfg.percentual_acao || 0));
-    $('fechar-resumo').innerHTML = `💸 Custo ${formatarValor(custo)} · ${lucroTexto(valor - custo)}`
+    $('fechar-resumo').innerHTML = `💸 Itens perdidos ${formatarValor(custo)} · ${lucroTexto(valor - custo)}`
       + (bonus > 0 ? `<br>🎁 Bônus ${formatarValor(bonus)} ÷ ${pessoas} = ${formatarValor(Math.round(bonus / pessoas))} para cada${esc(metaTexto(cfg.meta_acao))}` : '');
   }
 
@@ -254,19 +281,33 @@
       b.closest('.linha-item').remove();
       mostrarCustos(id);
     });
-    caixa.addEventListener('input', () => mostrarCustos(id));
-    // Item conhecido: traz o último custo informado.
+    caixa.addEventListener('input', (e) => {
+      const l = e.target.closest('.linha-item');
+      if (e.target.classList.contains('item-perdidos')) l.dataset.ajustado = '1';
+      if (e.target.classList.contains('item-quantidade') && id === 'fechar-itens') preencherPerdidos(l);
+      mostrarCustos(id);
+    });
+    // Item conhecido: traz o último custo e em quais resultados é perdido.
     caixa.addEventListener('change', (e) => {
       if (!e.target.classList.contains('item-nome')) return;
       const igual = itemConhecido(e.target.value.trim());
       if (!igual) return;
       e.target.value = igual.nome;
-      const custo = e.target.closest('.linha-item').querySelector('.item-custo');
+      const l = e.target.closest('.linha-item');
+      const custo = l.querySelector('.item-custo');
+      l.dataset.perde = igual.perde.join(',');
+      l.querySelectorAll('.item-perde input').forEach((c) => { c.checked = igual.perde.includes(c.value); });
+      if (id === 'fechar-itens') preencherPerdidos(l);
       if (!custo.value.trim()) custo.value = Number(igual.custo || 0).toLocaleString('pt-BR');
       mostrarCustos(id);
     });
   });
   $('fechar-valor').addEventListener('input', () => mostrarCustos('fechar-itens'));
+  // Trocou o resultado: recalcula os perdidos de todos os itens.
+  document.querySelectorAll('input[name="acao-resultado"]').forEach((r) => r.addEventListener('change', () => {
+    $('fechar-itens').querySelectorAll('.linha-item').forEach((l) => { delete l.dataset.ajustado; preencherPerdidos(l); });
+    mostrarCustos('fechar-itens');
+  }));
 
   // ---- nomes já usados (ações registradas e agendadas), sem repetir por maiúscula ou acento
   function nomesConhecidos() {

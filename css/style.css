@@ -1315,6 +1315,14 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 .acao-custo:empty { display: none; }
 .agenda-botoes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 @media (max-width: 560px) { .linha-item { grid-template-columns: minmax(0, 1fr) 60px 90px auto; } }
+.linha-item.linha-item-fechar { grid-template-columns: minmax(0, 1fr) 72px 80px 110px auto; }
+@media (max-width: 560px) { .linha-item.linha-item-fechar { grid-template-columns: minmax(0, 1fr) 48px 56px 76px auto; } }
+.item-perde { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 0.8rem; color: var(--texto-suave); }
+.item-perde label { cursor: pointer; }
+.item-perde input { position: absolute; opacity: 0; pointer-events: none; }
+.item-perde label span { display: inline-block; padding: 3px 10px; border: 1px solid var(--borda); border-radius: 999px; opacity: 0.6; }
+.item-perde input:checked + span { opacity: 1; color: var(--texto); border-color: var(--vermelho); background: rgba(255, 91, 110, 0.12); }
+.item-perde input:focus-visible + span { outline: 2px solid var(--ciano); }
 
 /* Agendamento da lavagem: opção de pagar o cliente antecipado (botão de alternar) */
 .opcao-pago { display: block; margin-top: 14px; cursor: pointer; }

@@ -295,8 +295,9 @@ alter table public.acoes add column if not exists empate boolean not null defaul
 alter table public.acoes add column if not exists responsavel_discord_id text;
 alter table public.acoes add column if not exists responsavel_nome text check (responsavel_nome is null or length(responsavel_nome) <= 60);
 
--- Itens usados na ação: [{nome, produto_id, quantidade, custo (por unidade), craft: [{material, quantidade}]}]. O custo só
--- aparece no relatório (lucro ou prejuízo); não entra no bônus. O craft é o do produto na hora do fechamento.
+-- Itens usados na ação: [{nome, produto_id, quantidade, perdidos, custo (por unidade), craft: [{material, quantidade}]}]. Só o
+-- que foi perdido conta no custo e no craft (o do produto na hora do fechamento). O custo só aparece no relatório (lucro ou
+-- prejuízo); não entra no bônus.
 alter table public.acoes add column if not exists itens jsonb not null default '[]'::jsonb;
 alter table public.acoes add column if not exists custo numeric(16, 2) not null default 0 check (custo >= 0);
 
@@ -309,7 +310,7 @@ create table if not exists public.acoes_agendadas (
   vagas int not null check (vagas between 1 and 100),
   agora boolean not null default false,                      -- agendada para "agora"
   inicio_em timestamptz not null default now(),
-  itens jsonb not null default '[]'::jsonb,                  -- [{nome, produto_id, quantidade, custo}]
+  itens jsonb not null default '[]'::jsonb,                  -- [{nome, produto_id, quantidade, custo, perde}]
   observacao text check (observacao is null or length(observacao) <= 300),
   vendedor_id uuid references public.vendedores (id) on delete set null, -- quem agendou
   vendedor_nome text not null,
@@ -347,6 +348,9 @@ create table if not exists public.acoes_itens (
   custo numeric(16, 2) not null default 0 check (custo >= 0),
   atualizado_em timestamptz not null default now()
 );
+-- Em quais resultados o item é perdido (ex.: pendrive em todos; arma só na derrota).
+alter table public.acoes_itens add column if not exists perde text[] not null default '{vitoria,empate,derrota}'
+  check (perde <@ '{vitoria,empate,derrota}'::text[]);
 alter table public.acoes add column if not exists agendamento_id uuid references public.acoes_agendadas (id) on delete set null;
 create unique index if not exists acoes_agendamento_idx on public.acoes (agendamento_id) where agendamento_id is not null;
 -- Só pelas funções (a página lê por agendamentos_lista).
@@ -3151,7 +3155,7 @@ begin
           || case coalesce((r->'acoes'->>'empates')::int, 0) when 0 then '' when 1 then ' · 🤝 1 empate' else ' · 🤝 ' || (r->'acoes'->>'empates') || ' empates' end),
         public._campo('💰 Ganho', '**' || public._formatar_valor((r->'acoes'->>'valor')::numeric) || '**'),
         public._campo('🎁 Bônus', public._formatar_valor((r->'acoes'->>'bonus')::numeric)),
-        public._campo('🎒 Custo dos itens', public._formatar_valor((r->'acoes'->>'custo')::numeric)),
+        public._campo('🎒 Itens perdidos', public._formatar_valor((r->'acoes'->>'custo')::numeric)),
         public._campo(case when coalesce((r->'acoes'->>'lucro')::numeric, 0) < 0 then '📉 Prejuízo' else '📈 Lucro' end,
           '**' || public._formatar_valor(abs((r->'acoes'->>'lucro')::numeric)) || '**'))
         || public._campo_tabela('👥 Participantes', public._tabela_metas(r->'acao_metas', (r->>'meta_acao')::numeric))));
@@ -6186,7 +6190,9 @@ begin
       from public._acao_partes_de(a) pt);
     if jsonb_array_length(a.itens) > 0 then
       v_campos := v_campos || jsonb_build_array(
-        public._campo('🎒 Itens usados', (select string_agg(e->>'quantidade' || '× ' || (e->>'nome'), E'\n' order by o) from jsonb_array_elements(a.itens) with ordinality t(e, o)), false),
+        public._campo('🎒 Itens usados', (select string_agg(e->>'quantidade' || '× ' || (e->>'nome')
+          || case e->>'perdidos' when '0' then ' · nada perdido' when e->>'quantidade' then ' · perdido' else coalesce(' · ' || (e->>'perdidos') || ' perdido(s)', '') end, E'\n' order by o)
+          from jsonb_array_elements(a.itens) with ordinality t(e, o)), false),
         public._campo('💸 Custo', public._formatar_valor(a.custo)),
         public._campo(case when a.valor < a.custo then '📉 Prejuízo' else '📈 Lucro' end, '**' || public._formatar_valor(abs(a.valor - a.custo)) || '**'));
     end if;
@@ -6243,7 +6249,8 @@ drop function if exists public.registrar_acao(text, boolean, numeric, text, json
 drop function if exists public.registrar_acao(text, boolean, numeric, text, jsonb, jsonb);
 drop function if exists public.registrar_acao(text, boolean, numeric, text, jsonb, jsonb, boolean);
 
--- Itens informados → lista limpa [{nome, produto_id, quantidade, custo}]. Reaproveita a grafia do produto ou do item já
+-- Itens informados → lista limpa [{nome, produto_id, quantidade, custo, perde}] (e perdidos, no fechamento). "perde" são os
+-- resultados em que o item é perdido; sem informar, vale o da última vez (item novo: todos). Reaproveita a grafia do produto ou do item já
 -- informado (ignora maiúsculas e acentos) e guarda o item, com o custo, para as próximas vezes.
 create or replace function public._acao_itens_limpos(p jsonb)
 returns jsonb
@@ -6258,6 +6265,8 @@ declare
   v_custo numeric;
   v_produto uuid;
   v_igual text;
+  v_perde text[];
+  v_perdidos numeric;
   v_chaves text[] := '{}';
   v_lista jsonb := '[]'::jsonb;
 begin
@@ -6286,9 +6295,27 @@ begin
       where public._chave_produto(pr.nome) = v_chave and not pr.servico order by pr.ativo desc, pr.nome limit 1;
     if v_igual is null then select i.nome into v_igual from public.acoes_itens i where i.chave = v_chave; end if;
     v_nome := coalesce(v_igual, v_nome);
-    insert into public.acoes_itens (chave, nome, custo) values (v_chave, v_nome, v_custo)
-    on conflict (chave) do update set nome = excluded.nome, custo = excluded.custo, atualizado_em = now();
-    v_lista := v_lista || jsonb_build_array(jsonb_build_object('nome', v_nome, 'produto_id', v_produto, 'quantidade', v_qtd, 'custo', v_custo));
+    v_perde := null;
+    if jsonb_typeof(e->'perde') = 'array' then
+      select coalesce(array_agg(x order by array_position('{vitoria,empate,derrota}'::text[], x)), '{}') into v_perde
+        from (select distinct jsonb_array_elements_text(e->'perde') as x) y;
+      if not v_perde <@ '{vitoria,empate,derrota}'::text[] then raise exception 'Resultado inválido em "%".', v_nome; end if;
+    end if;
+    insert into public.acoes_itens as i (chave, nome, custo, perde) values (v_chave, v_nome, v_custo, coalesce(v_perde, '{vitoria,empate,derrota}'))
+    on conflict (chave) do update set nome = excluded.nome, custo = excluded.custo, perde = coalesce(v_perde, i.perde), atualizado_em = now()
+    returning i.perde into v_perde;
+    v_lista := v_lista || jsonb_build_array(jsonb_build_object('nome', v_nome, 'produto_id', v_produto, 'quantidade', v_qtd, 'custo', v_custo, 'perde', v_perde));
+    if e->>'perdidos' is not null then
+      begin
+        v_perdidos := (e->>'perdidos')::numeric;
+      exception when others then
+        raise exception 'Quantidade perdida inválida em "%".', v_nome;
+      end;
+      if v_perdidos <> trunc(v_perdidos) or v_perdidos < 0 or v_perdidos > v_qtd then
+        raise exception 'A quantidade perdida de "%" deve ser um número inteiro de 0 a %.', v_nome, v_qtd;
+      end if;
+      v_lista := jsonb_set(v_lista, array['-1', 'perdidos'], to_jsonb(v_perdidos));
+    end if;
   end loop;
   if jsonb_array_length(v_lista) > 30 then raise exception 'Informe no máximo 30 itens.'; end if;
   return v_lista;
@@ -6646,7 +6673,8 @@ end;
 $$;
 
 -- Fecha a ação: informa o resultado e gera o registro (relatório, bônus e aviso no canal de ações). O registro sai em nome
--- de quem agendou; o bônus é dividido entre os escalados. p_itens: o que foi mesmo usado, com o custo.
+-- de quem agendou; o bônus é dividido entre os escalados. p_itens: o que foi mesmo usado, com o custo e os perdidos
+-- (sem informar os perdidos: tudo, se o item é perdido neste resultado, ou nada).
 create or replace function public.fechar_acao(p_id uuid, p_resultado text, p_valor numeric, p_itens jsonb default '[]'::jsonb, p_observacao text default null)
 returns jsonb
 language plpgsql volatile security definer
@@ -6664,11 +6692,13 @@ begin
   g := public._agendamento_travar(p_id);
   if p_resultado is null or p_resultado not in ('vitoria', 'empate', 'derrota') then raise exception 'Informe se a ação foi vitória, empate ou derrota.'; end if;
   if v_valor < 0 or v_valor > 99999999999999 then raise exception 'Dinheiro ganho inválido.'; end if;
-  -- itens com o craft do produto na hora do fechamento
-  select coalesce(jsonb_agg(e || jsonb_build_object('craft', public._craft_total(coalesce(p.craft, '[]'::jsonb), (e->>'quantidade')::numeric)) order by o), '[]'::jsonb)
+  -- itens com os perdidos e o craft deles (o do produto na hora do fechamento)
+  select coalesce(jsonb_agg((x.e - 'perde') || jsonb_build_object('perdidos', x.perdidos,
+                            'craft', public._craft_total(coalesce(p.craft, '[]'::jsonb), x.perdidos)) order by x.o), '[]'::jsonb)
     into v_itens
-    from jsonb_array_elements(public._acao_itens_limpos(p_itens)) with ordinality t(e, o)
-    left join public.produtos p on p.id = (e->>'produto_id')::uuid;
+    from (select e, o, coalesce((e->>'perdidos')::numeric, case when e->'perde' ? p_resultado then (e->>'quantidade')::numeric else 0 end) as perdidos
+          from jsonb_array_elements(public._acao_itens_limpos(p_itens)) with ordinality t(e, o)) x
+    left join public.produtos p on p.id = (x.e->>'produto_id')::uuid;
   select jsonb_agg(jsonb_build_object('id', x.discord_id, 'nome', x.nome) order by x.responsavel desc, x.id) into v_part
     from public.acoes_escalados x where x.agendamento_id = g.id;
   v_outro := g.responsavel_discord_id is distinct from g.vendedor_discord_id;
@@ -6676,7 +6706,7 @@ begin
                             responsavel_discord_id, responsavel_nome, itens, custo, agendamento_id)
   values (g.nome, p_resultado = 'vitoria', p_resultado = 'empate', v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct),
           g.vendedor_id, g.vendedor_nome, v_part, case when v_outro then g.responsavel_discord_id end, case when v_outro then g.responsavel_nome end,
-          v_itens, (select coalesce(sum((e->>'quantidade')::numeric * (e->>'custo')::numeric), 0) from jsonb_array_elements(v_itens) e), g.id)
+          v_itens, (select coalesce(sum((e->>'perdidos')::numeric * (e->>'custo')::numeric), 0) from jsonb_array_elements(v_itens) e), g.id)
   returning * into a;
   update public.acoes_agendadas set status = 'fechada', iniciada_em = coalesce(iniciada_em, now()), encerrada_em = now(), encerrada_por = public._nome_logado(),
     versao = versao + 1 where id = g.id;
@@ -6719,13 +6749,13 @@ as $$
 begin
   if not public.tem_permissao('registrar_acao') then raise exception 'Seu perfil não tem acesso às ações.'; end if;
   return coalesce((
-    select jsonb_agg(jsonb_build_object('nome', x.nome, 'custo', x.custo, 'fabricado', x.fabricado) order by lower(x.nome))
+    select jsonb_agg(jsonb_build_object('nome', x.nome, 'custo', x.custo, 'perde', x.perde, 'fabricado', x.fabricado) order by lower(x.nome))
     from (
-      select p.nome, coalesce(i.custo, 0) as custo, p.craft <> '[]'::jsonb as fabricado
+      select p.nome, coalesce(i.custo, 0) as custo, coalesce(i.perde, '{vitoria,empate,derrota}') as perde, p.craft <> '[]'::jsonb as fabricado
       from public.produtos p left join public.acoes_itens i on i.chave = public._chave_produto(p.nome)
       where p.ativo and not p.servico
       union all
-      select i.nome, i.custo, false from public.acoes_itens i
+      select i.nome, i.custo, i.perde, false from public.acoes_itens i
       where not exists (select 1 from public.produtos p where public._chave_produto(p.nome) = i.chave and not p.servico)
     ) x), '[]'::jsonb);
 end;

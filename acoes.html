@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Ações e P1 — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=52">
+<link rel="stylesheet" href="css/style.css?v=53">
 </head>
 <body>
 
@@ -91,7 +91,7 @@
         <div id="acao-itens" class="editor-itens"></div>
         <button type="button" class="botao botao-pequeno" data-item-adicionar="acao-itens">+ Adicionar item</button>
         <p id="acao-itens-total" class="acao-custo"></p>
-        <p class="dica">Escolha um item já cadastrado ou digite um novo: ele fica salvo para a próxima vez. Custo 0 se não tiver. Item de fabricação própria (🧰) conta os materiais no craft usado do relatório.</p>
+        <p class="dica">Escolha um item já cadastrado ou digite um novo: ele fica salvo para a próxima vez. Custo 0 se não tiver. Marque em quais resultados o item é perdido (ex.: pendrive em todos; arma só na derrota): só o que for perdido conta no custo. Item de fabricação própria (🧰) conta os materiais no craft usado do relatório.</p>
         <label class="rotulo" for="acao-observacao">Observação <span class="opcional">(opcional)</span></label>
         <textarea id="acao-observacao" maxlength="300" rows="2" placeholder="Ponto de encontro, roupa…"></textarea>
         <p id="acao-erro" class="status erro" hidden></p>
@@ -169,8 +169,8 @@
     </div>
     <label class="rotulo" for="fechar-valor">Dinheiro ganho</label>
     <input id="fechar-valor" type="text" inputmode="numeric" maxlength="22" autocomplete="off" placeholder="0">
-    <span class="rotulo">🎒 O que foi usado</span>
-    <div class="linha-item linha-item-cabecalho" aria-hidden="true"><span>Item</span><span>Qtd.</span><span>Custo (un.)</span><span></span></div>
+    <span class="rotulo">🎒 O que foi usado <span class="opcional">(os perdidos vêm do resultado; ajuste se foi diferente)</span></span>
+    <div class="linha-item linha-item-fechar linha-item-cabecalho" aria-hidden="true"><span>Item</span><span>Qtd.</span><span>Perdidos</span><span>Custo (un.)</span><span></span></div>
     <div id="fechar-itens" class="editor-itens"></div>
     <button type="button" class="botao botao-pequeno" data-item-adicionar="fechar-itens">+ Adicionar item</button>
     <p id="fechar-resumo" class="acao-custo"></p>
@@ -217,6 +217,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/acoes.js?v=12"></script>
+<script src="js/acoes.js?v=13"></script>
 </body>
 </html>
