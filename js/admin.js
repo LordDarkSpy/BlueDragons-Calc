@@ -283,7 +283,7 @@
     $('kpi-acoes-detalhe').textContent = `${Number(ac.quantidade) || 0} ação(ões) · ${Number(ac.vitorias) || 0} vitória(s) · ${Number(ac.empates) || 0} empate(s) · custo ${formatarValor(ac.custo)} · ${Number(ac.lucro) < 0 ? 'prejuízo' : 'lucro'} ${formatarValor(Math.abs(Number(ac.lucro) || 0))} · bônus ${formatarValor(ac.bonus)} (${pctTexto(r.percentual_bonus_acao)})`
       + (Number(r.meta_acao) > 0 ? ` · meta ${formatarValor(r.meta_acao)}` : '');
     $('kpi-p1').textContent = formatarValor(p1.valor);
-    $('kpi-p1-detalhe').textContent = `${Number(p1.quantidade) || 0} entrada(s) · custo ${formatarValor(p1.custo)} · ${Number(p1.lucro) < 0 ? 'prejuízo' : 'lucro'} ${formatarValor(Math.abs(Number(p1.lucro) || 0))} · bônus ${formatarValor(p1.bonus)} (${pctTexto(r.percentual_bonus_p1)})`
+    $('kpi-p1-detalhe').textContent = `${Number(p1.quantidade) || 0} entrada(s) · limpo ${formatarValor(p1.limpo)} · custo ${formatarValor(p1.custo)} · ${Number(p1.lucro) < 0 ? 'prejuízo' : 'lucro'} ${formatarValor(Math.abs(Number(p1.lucro) || 0))} · 🏦 no painel ${formatarValor(p1.limpo)} · bônus ${formatarValor(p1.bonus)} (${pctTexto(r.percentual_bonus_p1)})`
       + (Number(r.meta_p1) > 0 ? ` · meta ${formatarValor(r.meta_p1)}` : '');
     renderizarVendedores(r);
     renderizarMetas('rel-acoes', r.acao_metas, r.meta_acao, ac.bonus, 'Nenhuma ação no período.');
@@ -374,13 +374,13 @@
     const m = Number(meta) || 0;
     $(id).innerHTML = (lista || []).length
       ? `<table>
-      <thead><tr><th>Nome</th><th class="num">Qtd.</th><th class="num">Somado</th>${custos ? '<th class="num">Itens pegos</th><th class="num">Lucro / prejuízo</th>' : ''}${m > 0 ? '<th>Meta</th>' : ''}<th class="num">Bônus</th></tr></thead>
+      <thead><tr><th>Nome</th><th class="num">Qtd.</th><th class="num">Somado</th>${custos ? '<th class="num">Limpo</th><th class="num">Itens pegos</th><th class="num">Lucro / prejuízo</th>' : ''}${m > 0 ? '<th>Meta</th>' : ''}<th class="num">Bônus</th></tr></thead>
       <tbody>${lista.map((x) => `<tr><td><strong>${esc(x.nome)}</strong></td><td class="num">${Number(x.quantidade) || 0}</td>
         <td class="num">${formatarValor(x.entregue)}</td>
-        ${custos ? `<td class="num">${formatarValor(x.custo)}</td><td class="num">${resultado(x.lucro)}</td>` : ''}
+        ${custos ? `<td class="num">${formatarValor(x.limpo)}</td><td class="num">${formatarValor(x.custo)}</td><td class="num">${resultado(x.lucro)}</td>` : ''}
         ${m > 0 ? `<td>${x.atingiu ? '<span class="status ok">✅ atingiu</span>' : `<span class="status erro">falta ${formatarValor(m - Number(x.entregue))}</span>`}</td>` : ''}
         <td class="num">${x.atingiu ? formatarValor(x.bonus) : '—'}</td></tr>`).join('')}</tbody>
-      <tfoot><tr>${custos ? `<th colspan="2">Total</th><th class="num">${formatarValor(custos.valor)}</th><th class="num">${formatarValor(custos.custo)}</th><th class="num">${resultado(custos.lucro)}</th>${m > 0 ? '<th></th>' : ''}`
+      <tfoot><tr>${custos ? `<th colspan="2">Total</th><th class="num">${formatarValor(custos.valor)}</th><th class="num">${formatarValor(custos.limpo)}</th><th class="num">${formatarValor(custos.custo)}</th><th class="num">${resultado(custos.lucro)}</th>${m > 0 ? '<th></th>' : ''}`
         : `<th colspan="${m > 0 ? 4 : 3}">Total de bônus</th>`}<th class="num">${formatarValor(bonusTotal || 0)}</th></tr></tfoot></table>`
       : `<p class="vazio">${vazio}</p>`;
   }
@@ -523,13 +523,13 @@
       ['Total vendido', r.total], ['Vendas', r.quantidade],
       ['Com parceria', r.total_com_parceria], ['Pista', r.total_sem_parceria], ['Comissões', r.comissao],
       ['Ações (ganho)', r.acoes?.valor || 0], ['Custo dos itens perdidos nas ações', r.acoes?.custo || 0], ['Lucro das ações (ganho - custo)', r.acoes?.lucro || 0], ['Bônus de ações', r.acoes?.bonus || 0],
-      ['Metas P1 (dinheiro sujo)', r.metas_p1?.valor || 0], ['Custo dos itens pegos pelos P1', r.metas_p1?.custo || 0], ['Lucro dos P1 (dinheiro sujo - custo)', r.metas_p1?.lucro || 0], ['Bônus de P1', r.metas_p1?.bonus || 0], ['A pagar (comissões + bônus)', r.a_pagar ?? r.comissao], [],
+      ['Metas P1 (dinheiro sujo)', r.metas_p1?.valor || 0], ['Custo dos itens pegos pelos P1', r.metas_p1?.custo || 0], ['Dinheiro limpo dos P1 (após a lavagem de membro)', r.metas_p1?.limpo || 0], ['Lucro dos P1 (dinheiro limpo - custo)', r.metas_p1?.lucro || 0], ['Bônus de P1', r.metas_p1?.bonus || 0], ['A pagar (comissões + bônus)', r.a_pagar ?? r.comissao], [],
       ['Vendedor', 'Vendas', 'Total', 'Comissão'],
       ...r.por_vendedor.filter((x) => Number(x.quantidade) > 0).map((x) => [x.nome, x.quantidade, x.total, x.comissao]), [],
       ['Ações', 'Quantidade', 'Somado', 'Atingiu a meta', 'Bônus'],
       ...(r.acao_metas || []).map((x) => [x.nome, x.quantidade, x.entregue, x.atingiu ? 'Sim' : 'Não', x.bonus]), [],
-      ['P1', 'Quantidade', 'Somado', 'Itens pegos', 'Lucro', 'Atingiu a meta', 'Bônus'],
-      ...(r.p1_metas || []).map((x) => [x.nome, x.quantidade, x.entregue, x.custo || 0, x.lucro || 0, x.atingiu ? 'Sim' : 'Não', x.bonus]), [],
+      ['P1', 'Quantidade', 'Somado', 'Limpo', 'Itens pegos', 'Lucro', 'Atingiu a meta', 'Bônus'],
+      ...(r.p1_metas || []).map((x) => [x.nome, x.quantidade, x.entregue, x.limpo || 0, x.custo || 0, x.lucro || 0, x.atingiu ? 'Sim' : 'Não', x.bonus]), [],
       ['Itens dos P1', 'Item', 'Pegou', 'Usou', 'Perdeu', 'Falta prestar contas', 'Valor'],
       ...(r.p1_itens || []).flatMap((p) => p.itens.map((i) => [p.nome, i.nome, i.retirados, i.usados, i.perdidos, i.saldo, i.valor])), [],
       ['Pagamentos', 'Comissão', 'Bônus ações', 'Bônus P1', 'Pagamento', 'Já pago', 'Situação'],

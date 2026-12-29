@@ -74,7 +74,7 @@
   function acoes(l, i, fila) {
     const b = [];
     // Concluída sem venda: registrar a venda (quem registra vendas).
-    if (l.status === 'concluida' && !l.venda_id && pode('registrar_venda')) b.push(botao('vender', l.id, '🧾 Registrar venda', 'botao-primario'));
+    if (l.status === 'concluida' && !l.venda_id && !l.meta_p1_numero && pode('registrar_venda')) b.push(botao('vender', l.id, '🧾 Registrar venda', 'botao-primario'));
     if (!pode('gerenciar_lavagens')) return b.length ? `<div class="lavagem-acoes">${b.join('')}</div>` : '';
     if (l.status === 'fila') {
       b.push(botao('subir', l.id, '⬆️', 'botao', i === 0 ? ' disabled title="Já é a primeira"' : ' title="Subir na fila"'));
@@ -90,17 +90,18 @@
       b.push(botao('voltar', l.id, '↩️ Voltar para a fila'));
     }
     // Pagamento antecipado ao cliente (sai do caixa da organização; ao concluir, deposita-se org + cliente).
-    if (l.status !== 'cancelada' && !l.venda_id) {
+    if (l.status !== 'cancelada' && !l.venda_id && !l.meta_p1_numero) {
       b.push(l.pago_antecipado
         ? botao('despagar', l.id, '↩️ Desfazer pagamento', 'botao', ' title="Desmarcar o pagamento antecipado ao cliente"')
         : botao('pagar', l.id, '💵 Pagar antecipado', 'botao', ' title="O cliente recebe agora, com dinheiro da organização"'));
     }
-    if (['fila', 'lavando', 'secando'].includes(l.status)) {
+    // Dinheiro de entrada de P1: corrige-se ou cancela-se pela entrada (Metas de P1).
+    if (['fila', 'lavando', 'secando'].includes(l.status) && !l.meta_p1_numero) {
       b.push(botao('editar', l.id, '✏️ Editar'));
       b.push(botao('cancelar', l.id, '✖ Cancelar', 'botao-perigo'));
     }
     if (l.status === 'concluida') b.push(botao('voltar', l.id, '↩️ Desfazer conclusão'));
-    if (l.status === 'cancelada') b.push(botao('reabrir', l.id, '♻️ Reabrir (volta ao fim da fila)'));
+    if (l.status === 'cancelada' && !l.meta_p1_numero) b.push(botao('reabrir', l.id, '♻️ Reabrir (volta ao fim da fila)'));
     return `<div class="lavagem-acoes">${b.join('')}</div>`;
   }
 
@@ -129,12 +130,13 @@
     } else if (l.status === 'cancelada') {
       tempo = `✖ cancelada em ${BD.dataHoraBR(l.cancelada_em)}${l.cancelada_motivo ? ': ' + esc(l.cancelada_motivo) : ''}`;
     }
-    const tipo = (l.com_parceria
+    const deP1 = l.meta_p1_numero != null;
+    const tipo = (deP1 ? `<span class="etiqueta parceria">🎯 Entrada de P1 #${esc(l.meta_p1_numero)}</span>` : l.com_parceria
       ? `<span class="etiqueta parceria">🤝 Parceria${l.parceria_nome ? ' — ' + esc(l.parceria_nome) : ''}</span>`
       : l.membro ? '<span class="etiqueta parceria">🐉 Membro</span>' : '<span class="etiqueta sem-valor">🛣️ Pista</span>')
       + (l.pago_antecipado ? `<span class="etiqueta pago" title="Pago ao cliente${l.pago_por ? ' por ' + esc(l.pago_por) : ''}${l.pago_em ? ' em ' + esc(BD.dataHoraBR(l.pago_em)) : ''}">💵 PAGO</span>` : '');
     const pago = !!l.pago_antecipado;
-    const deposito = Number(l.valor_organizacao) + (pago ? Number(l.valor_cliente || 0) : 0);
+    const deposito = Number(l.valor_organizacao) + (pago || deP1 ? Number(l.valor_cliente || 0) : 0); // P1: todo o dinheiro limpo é da organização
     const pct = (v) => String(Number(v || 0)).replace('.', ',') + '%';
     return `
       <article class="lavagem-item lavagem-${esc(l.status)}">
@@ -142,7 +144,7 @@
           ${l.status === 'fila' ? `<span class="lavagem-posicao">${i + 1}º</span>` : ''}
           <div class="lavagem-cliente">
             <strong>${esc(l.nome)}</strong> <span class="dica">#${l.numero}</span>
-            <div class="lavagem-dados">🆔 ${copiavel(l.id_cliente, 'ID')}${l.contato ? ` · 📞 ${copiavel(l.contato, 'contato')}` : ''}</div>
+            <div class="lavagem-dados">${deP1 ? '💵 Dinheiro sujo de P1' : `🆔 ${copiavel(l.id_cliente, 'ID')}`}${l.contato ? ` · 📞 ${copiavel(l.contato, 'contato')}` : ''}</div>
           </div>
           <div class="lavagem-etiquetas"><span class="etiqueta ${cor}">${icone} ${etapa}</span>${tipo}</div>
         </div>
@@ -152,11 +154,11 @@
             ? `<li><span>🧰 Materiais</span><strong>${l.materiais.map((m) => `${Number(m.quantidade).toLocaleString('pt-BR')} ${esc(m.material)}`).join(' · ')}</strong></li>`
             : Number(l.alvejante) > 0 ? `<li><span>🧴 ${esc(l.alvejante_nome || 'Alvejante')}</span><strong>${Number(l.alvejante).toLocaleString('pt-BR')} und.</strong></li>` : ''}
           <li><span>💸 Custo</span><span>− ${formatarValor(Number(l.valor_lavagem) + Number(l.valor_secagem || 0))}</span></li>
-          ${deposito > 0 ? `<li class="lavagem-painel"><span>🏦 Depositar no painel (${pago ? 'organização + cliente, de uma vez' : 'organização'})</span><strong>${formatarValor(deposito)}</strong>
+          ${deposito > 0 ? `<li class="lavagem-painel"><span>🏦 Depositar no painel (${deP1 ? (Number(l.valor_organizacao) > 0 ? `${formatarValor(l.valor_cliente)} da entrada + ${formatarValor(l.valor_organizacao)} da taxa de lavagem` : 'todo o dinheiro limpo') : pago ? 'organização + cliente, de uma vez' : 'organização'})</span><strong>${formatarValor(deposito)}</strong>
             <button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(deposito))}">📋</button></li>` : '<li class="lavagem-painel"><span>🏦 Painel</span><span>nada a depositar (membro)</span></li>'}
-          <li class="lavagem-devolver"><span>💵 ${pago ? 'Cliente (taxa ' + pct(l.taxa_cliente) + ')' : `Devolver ao cliente (taxa ${pct(l.taxa_cliente)})`}</span>
+          ${deP1 ? '' : `<li class="lavagem-devolver"><span>💵 ${pago ? 'Cliente (taxa ' + pct(l.taxa_cliente) + ')' : `Devolver ao cliente (taxa ${pct(l.taxa_cliente)})`}</span>
             <strong>${pago ? `✅ PAGO · ${formatarValor(l.valor_cliente)}` : formatarValor(l.valor_cliente)}</strong>
-            ${pago ? '' : `<button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(Number(l.valor_cliente)))}">📋</button>`}</li>
+            ${pago ? '' : `<button type="button" class="botao botao-pequeno" data-copiar="${esc(Math.round(Number(l.valor_cliente)))}">📋</button>`}</li>`}
         </ul>
         <p class="lavagem-tempo">${tempo}</p>
         ${l.observacao ? `<p class="dica">📝 ${esc(l.observacao)}</p>` : ''}
@@ -179,7 +181,7 @@
       ? historico.map((l, i) => cartao(l, i, historico, null)).join('')
       : '<p class="vazio">Nenhuma lavagem concluída ou cancelada no período.</p>';
     // Na aba Histórico: quantas concluídas ainda estão sem a venda registrada.
-    const semVenda = historico.filter((l) => l.status === 'concluida' && !l.venda_id).length;
+    const semVenda = historico.filter((l) => l.status === 'concluida' && !l.venda_id && !l.meta_p1_numero).length;
     $('aba-historico-pendentes').hidden = !semVenda;
     $('aba-historico-pendentes').textContent = semVenda ? `${semVenda} sem venda` : '';
 
@@ -198,7 +200,7 @@
     const inicioHoje = new Date(); inicioHoje.setHours(0, 0, 0, 0);
     const hoje = historico.filter((l) => l.status === 'concluida' && new Date(l.concluida_em) >= inicioHoje);
     $('kpi-hoje').textContent = hoje.length;
-    $('kpi-hoje-valor').textContent = hoje.length ? `${formatarValor(soma(hoje, 'valor'))} lavados · painel ${formatarValor(soma(hoje, 'valor_organizacao'))}` : '';
+    $('kpi-hoje-valor').textContent = hoje.length ? `${formatarValor(soma(hoje, 'valor'))} lavados · painel ${formatarValor(soma(hoje, 'valor_organizacao') + soma(hoje.filter((l) => l.meta_p1_numero), 'valor_cliente'))}` : '';
   }
 
   // ---------------------------------------------------------------- dados
@@ -286,7 +288,8 @@
     if (ok && b.dataset.acao === 'concluir') {
       // Concluiu: oferece registrar a venda, como na calculadora (se ainda não tem venda).
       const atual = todas().find((x) => x.id === l.id) || l;
-      if (!atual.venda_id && pode('registrar_venda')) abrirVenda(atual);
+      if (atual.meta_p1_numero) BD.toast(`✅ Lavagem #${l.numero} concluída (entrada de P1 #${atual.meta_p1_numero}): deposite ${formatarValor(Number(atual.valor_organizacao) + Number(atual.valor_cliente))} no painel.`, 'ok');
+      else if (!atual.venda_id && pode('registrar_venda')) abrirVenda(atual);
       else BD.toast(l.pago_antecipado
         ? `✅ Lavagem #${l.numero} concluída: cliente já pago; deposite ${formatarValor(Number(l.valor_organizacao) + Number(l.valor_cliente))} no painel.`
         : `✅ Lavagem #${l.numero} concluída: devolver ${formatarValor(l.valor_cliente)} a ${l.nome}.`, 'ok');

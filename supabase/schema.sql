@@ -471,6 +471,10 @@ create index if not exists p1_retiradas_data_idx on public.p1_retiradas (criado_
 -- O que o P1 usou e perdeu dos itens da facção na entrada: [{id, nome, preco, usados, perdidos}]. Os textos itens_pegos e
 -- itens_perdidos são das entradas antigas.
 alter table public.metas_p1 add column if not exists itens jsonb not null default '[]'::jsonb;
+-- Bônus do P1 em dinheiro limpo: dinheiro sujo - lavagem de membro (percentual_lavagem) - custo dos itens usados e perdidos
+-- (custo_itens), vezes o percentual do bônus. Pode ficar negativo na entrada: desconta das outras da mesma semana.
+alter table public.metas_p1 add column if not exists percentual_lavagem numeric(5, 2) not null default 0;
+alter table public.metas_p1 add column if not exists custo_itens numeric(16, 0) not null default 0;
 
 -- Usuários: ID usado para receber o pagamento das comissões e última vez que viu as novidades.
 alter table public.vendedores add column if not exists id_pagamento text check (id_pagamento is null or length(id_pagamento) <= 40);
@@ -2770,10 +2774,12 @@ $$;
 
 -- Relatório de um período (por padrão, a semana de segunda a domingo).
 -- Bônus das metas de P1 entre p_ini e p_fim, por quem recebe (o P1 informado, ou quem registrou nas entradas antigas).
--- A meta (configuracoes.meta_p1) vale para a soma da semana inteira de cada P1: se não atingir, a parte é 0.
+-- A meta (configuracoes.meta_p1) é em dinheiro sujo e vale para a soma da semana inteira de cada P1: se não atingir, a parte é 0.
+-- O bônus de cada entrada pode ser negativo (custo maior que o dinheiro limpo) e desconta das outras; na semana, nunca menos que 0.
+drop function if exists public._metas_p1_partes(timestamptz, timestamptz); -- as colunas mudaram
 create or replace function public._metas_p1_partes(p_ini timestamptz, p_fim timestamptz)
 returns table (meta_id uuid, chave text, vendedor_id uuid, discord_id text, nome text, valor numeric, bonus numeric,
-               semana date, total_semana numeric, atingiu boolean, parte numeric)
+               semana date, total_semana numeric, atingiu boolean, parte numeric, limpo numeric)
 language sql stable security definer
 set search_path = public
 as $$
@@ -2783,7 +2789,7 @@ as $$
            ((public._inicio_semana(((p_fim - interval '1 second') at time zone 'America/Sao_Paulo')::date) + 7)::timestamp at time zone 'America/Sao_Paulo') as fim
   ),
   x as (
-    select m.id, m.criado_em, m.valor, m.bonus, p.chave, p.vendedor_id, p.discord_id, p.nome,
+    select m.id, m.criado_em, m.valor, m.bonus, round(m.valor * (100 - m.percentual_lavagem) / 100) as limpo, p.chave, p.vendedor_id, p.discord_id, p.nome,
            public._inicio_semana((m.criado_em at time zone 'America/Sao_Paulo')::date) as semana
     from public.metas_p1 m, semanas
     cross join lateral public._acao_partes(
@@ -2793,11 +2799,12 @@ as $$
     where not m.cancelada and m.criado_em >= semanas.ini and m.criado_em < semanas.fim
   ),
   t as (
-    select x.*, sum(x.valor) over (partition by x.chave, x.semana) as total_semana from x
+    select x.*, sum(x.valor) over (partition by x.chave, x.semana) as total_semana, sum(x.bonus) over (partition by x.chave, x.semana) as bonus_semana from x
   )
   select t.id, t.chave, t.vendedor_id, t.discord_id, t.nome, t.valor, t.bonus, t.semana, t.total_semana,
          t.total_semana >= coalesce((select meta_p1 from public.configuracoes where id = 1), 0),
-         case when t.total_semana >= coalesce((select meta_p1 from public.configuracoes where id = 1), 0) then t.bonus else 0 end
+         case when t.total_semana >= coalesce((select meta_p1 from public.configuracoes where id = 1), 0) and t.bonus_semana > 0 then t.bonus else 0 end,
+         t.limpo
   from t
   where t.criado_em >= p_ini and t.criado_em < p_fim;
 $$;
@@ -2923,7 +2930,7 @@ as $$
   mpp as (
     select p.* from periodo cross join lateral public._metas_p1_partes(periodo.ini, periodo.fim) p
   ),
-  -- produtos da facção que cada P1 pegou: são o custo das metas de P1 (lucro = dinheiro sujo - custo; o bônus é à parte)
+  -- produtos da facção que cada P1 pegou: são o custo das metas de P1 (lucro = dinheiro já limpo - custo; o bônus é à parte)
   rp as (
     select x.* from periodo cross join lateral public._p1_retiradas_de(periodo.ini, periodo.fim) x
   ),
@@ -2969,19 +2976,20 @@ as $$
     'metas_p1', (select jsonb_build_object('quantidade', count(*), 'valor', coalesce(sum(valor), 0), 'bonus', coalesce(sum(parte), 0),
                                            'bonus_previsto', coalesce(sum(bonus), 0),
                                            'custo', (select coalesce(sum(valor), 0) from rp),
-                                           'lucro', coalesce(sum(valor), 0) - (select coalesce(sum(valor), 0) from rp),
+                                           'limpo', coalesce(sum(limpo), 0),
+                                           'lucro', coalesce(sum(limpo), 0) - (select coalesce(sum(valor), 0) from rp),
                                            'pendente', (select coalesce(sum(valor_saldo), 0) from ip)) from mpp),
     -- prestação de contas dos itens: por P1, o que retirou, usou e perdeu no período e o que ainda está com ele no fim
     'p1_itens', coalesce((select jsonb_agg(jsonb_build_object('nome', nome, 'itens', itens, 'pendente', valor_saldo) order by valor_saldo desc, nome) from ip), '[]'::jsonb),
     'meta_p1', (select meta_p1 from public.configuracoes where id = 1),
     -- quanto cada P1 entregou na semana, se atingiu a meta e o custo do que pegou (quem só pegou itens também aparece)
     'p1_metas', coalesce((select jsonb_agg(jsonb_build_object('nome', z.nome, 'semana', z.semana, 'quantidade', z.quantidade, 'entregue', z.total_semana,
-                                                              'atingiu', z.atingiu, 'bonus', z.parte, 'custo', z.custo, 'lucro', z.total_semana - z.custo) order by z.semana, z.total_semana desc, z.custo desc)
+                                                              'atingiu', z.atingiu, 'bonus', z.parte, 'custo', z.custo, 'limpo', z.limpo, 'lucro', z.limpo - z.custo) order by z.semana, z.total_semana desc, z.custo desc)
                           from (select chave, semana, min(nome) nome, max(total_semana) total_semana, bool_or(atingiu) atingiu, sum(parte) parte,
-                                       sum(entradas) quantidade, sum(custo) custo
-                                from (select chave, semana, nome, total_semana, atingiu, parte, 1 as entradas, 0::numeric as custo from mpp
+                                       sum(entradas) quantidade, sum(custo) custo, sum(limpo) limpo
+                                from (select chave, semana, nome, total_semana, atingiu, parte, 1 as entradas, 0::numeric as custo, limpo from mpp
                                       union all
-                                      select chave, semana, nome, 0, coalesce((select meta_p1 from public.configuracoes where id = 1), 0) <= 0, 0, 0, valor from rp) u
+                                      select chave, semana, nome, 0, coalesce((select meta_p1 from public.configuracoes where id = 1), 0) <= 0, 0, 0, valor, 0 from rp) u
                                 group by chave, semana) z), '[]'::jsonb),
     'percentual_bonus_acao', (select percentual_bonus_acao from public.configuracoes where id = 1),
     'percentual_bonus_p1', (select percentual_bonus_p1 from public.configuracoes where id = 1),
@@ -3295,7 +3303,7 @@ begin
   -- Metas de P1: seção própria.
   if coalesce((r->'metas_p1'->>'quantidade')::int, 0) > 0 or coalesce((r->'metas_p1'->>'custo')::numeric, 0) > 0
      or jsonb_array_length(coalesce(r->'p1_itens', '[]')) > 0 then
-    -- resultado de cada P1: dinheiro sujo - produtos pegos
+    -- resultado de cada P1: dinheiro limpo - produtos pegos
     select public._col('Nome', 13) || public._col('Itens', 11, true) || public._col('Resultado', 12, true) || E'\n'
            || string_agg(public._col(e->>'nome', 13) || public._col(public._num((e->>'custo')::numeric), 11, true)
                 || public._col(public._num((e->>'lucro')::numeric), 12, true), E'\n' order by ord) filter (where ord <= 20)
@@ -3329,10 +3337,12 @@ begin
       'fields', jsonb_build_array(
         public._campo('🎯 Entradas', '**' || (r->'metas_p1'->>'quantidade') || '**'),
         public._campo('💵 Dinheiro sujo', '**' || public._formatar_valor((r->'metas_p1'->>'valor')::numeric) || '**'),
-        public._campo('🎁 Bônus', public._formatar_valor((r->'metas_p1'->>'bonus')::numeric)),
+        public._campo('🫧 Limpo após a lavagem', public._formatar_valor(coalesce((r->'metas_p1'->>'limpo')::numeric, 0))),
+        public._campo('🎁 Bônus (dinheiro limpo)', public._formatar_valor((r->'metas_p1'->>'bonus')::numeric)),
         public._campo('📦 Custo dos itens', public._formatar_valor(coalesce((r->'metas_p1'->>'custo')::numeric, 0))),
         public._campo(case when coalesce((r->'metas_p1'->>'lucro')::numeric, 0) < 0 then '📉 Prejuízo' else '📈 Lucro' end,
-          '**' || public._formatar_valor(abs(coalesce((r->'metas_p1'->>'lucro')::numeric, 0))) || '**'))
+          '**' || public._formatar_valor(abs(coalesce((r->'metas_p1'->>'lucro')::numeric, 0))) || '**'),
+        public._campo('🏦 Depositar no painel', '**' || public._formatar_valor(coalesce((r->'metas_p1'->>'limpo')::numeric, 0)) || '**'))
         || public._campo_tabela('👥 P1', public._tabela_metas(r->'p1_metas', (r->>'meta_p1')::numeric))
         || case when coalesce((r->'metas_p1'->>'custo')::numeric, 0) > 0
                 then public._campo_tabela('📦 Itens pegos × resultado', v_linhas) else '[]'::jsonb end
@@ -3477,7 +3487,7 @@ begin
     jsonb_build_object('nome', 'Vendedor Exemplo 4', 'quantidade', 3, 'total', v_total - round(v_total * 0.38) - round(v_total * 0.27) - round(v_total * 0.2), 'comissao', round((v_total * 0.15) * v_pct * 0.9), 'pago', 0, 'pendente', round((v_total * 0.15) * v_pct * 0.9)),
     -- quem só fez ações ou P1: aparece nas seções próprias e nos pagamentos, não em Vendedores
     jsonb_build_object('nome', 'Elite Exemplo 1', 'quantidade', 0, 'total', 0, 'pendente', 12000, 'id_pagamento', '41822'),
-    jsonb_build_object('nome', 'P1 Exemplo 1', 'quantidade', 0, 'total', 0, 'pendente', 9000, 'id_pagamento', '50937'));
+    jsonb_build_object('nome', 'P1 Exemplo 1', 'quantidade', 0, 'total', 0, 'pendente', 5650, 'id_pagamento', '50937'));
 
   r := jsonb_build_object(
     'inicio', v_ini, 'fim', v_ini + 6,
@@ -3490,7 +3500,7 @@ begin
     'acao_metas', jsonb_build_array(
       jsonb_build_object('nome', 'Elite Exemplo 1', 'quantidade', 3, 'entregue', 240000, 'atingiu', true, 'bonus', 12000),
       jsonb_build_object('nome', 'Elite Exemplo 2', 'quantidade', 1, 'entregue', 60000, 'atingiu', false, 'bonus', 0)),
-    'metas_p1', jsonb_build_object('quantidade', 3, 'valor', 220000, 'bonus', 9000, 'custo', 95000, 'lucro', 125000, 'pendente', 28000),
+    'metas_p1', jsonb_build_object('quantidade', 3, 'valor', 220000, 'limpo', 187000, 'bonus', 5650, 'custo', 80000, 'lucro', 107000, 'pendente', 28000),
     'p1_itens', jsonb_build_array(
       jsonb_build_object('nome', 'P1 Exemplo 2', 'pendente', 28000, 'itens', jsonb_build_array(
         jsonb_build_object('nome', 'C4', 'retirados', 10, 'usados', 2, 'perdidos', 1, 'saldo', 7, 'valor', 28000))),
@@ -3498,8 +3508,8 @@ begin
         jsonb_build_object('nome', 'C4', 'retirados', 10, 'usados', 9, 'perdidos', 1, 'saldo', 0, 'valor', 0)))),
     'meta_p1', 100000, 'percentual_bonus_p1', 0.05,
     'p1_metas', jsonb_build_array(
-      jsonb_build_object('nome', 'P1 Exemplo 1', 'quantidade', 2, 'entregue', 180000, 'atingiu', true, 'bonus', 9000, 'custo', 45000, 'lucro', 135000),
-      jsonb_build_object('nome', 'P1 Exemplo 2', 'quantidade', 1, 'entregue', 40000, 'atingiu', false, 'bonus', 0, 'custo', 50000, 'lucro', -10000)),
+      jsonb_build_object('nome', 'P1 Exemplo 1', 'quantidade', 2, 'entregue', 180000, 'atingiu', true, 'bonus', 5650, 'custo', 40000, 'lucro', 113000),
+      jsonb_build_object('nome', 'P1 Exemplo 2', 'quantidade', 1, 'entregue', 40000, 'atingiu', false, 'bonus', 0, 'custo', 40000, 'lucro', -6000)),
     'por_parceria', jsonb_build_array(
       jsonb_build_object('nome', 'Organização Alfa', 'quantidade', 8, 'total', round(v_total * 0.34)),
       jsonb_build_object('nome', 'Organização Beta', 'quantidade', 5, 'total', round(v_total * 0.28)),
@@ -5173,6 +5183,12 @@ alter table public.lavagens add column if not exists pago_antecipado boolean not
 alter table public.lavagens add column if not exists pago_em timestamptz;
 alter table public.lavagens add column if not exists pago_por text;
 
+-- Dinheiro sujo de uma entrada de P1: entra na fila sozinho, como lavagem de membro. Não é venda: a baixa é a conclusão, e todo
+-- o dinheiro limpo vai para o painel. meta_p1_numero marca essas lavagens (continua mesmo se a entrada for excluída).
+alter table public.lavagens add column if not exists meta_p1_id uuid references public.metas_p1 (id) on delete set null;
+alter table public.lavagens add column if not exists meta_p1_numero bigint;
+create index if not exists lavagens_meta_p1_idx on public.lavagens (meta_p1_id) where meta_p1_id is not null;
+
 -- Máquinas de lavagem ativas (com os valores de cada uma) e o percentual de membro, para as páginas.
 create or replace function public.lavagem_config()
 returns jsonb
@@ -5318,7 +5334,8 @@ begin
       || case when p_fim is not null then E'\n🕒 Pronta ~' || t_fim || ' (<t:' || extract(epoch from p_fim)::bigint || ':R>)' else '' end
     when 'secando' then '🫧 **Lavando** desde <t:' || extract(epoch from l.iniciada_em)::bigint || ':t>'
     when 'concluida' then '✅ **Concluída** <t:' || extract(epoch from l.concluida_em)::bigint || ':f>'
-      || coalesce(E'\n🧾 Venda #' || l.venda_numero, E'\n🧾 Venda ainda não registrada')
+      || case when l.meta_p1_numero is not null then E'\n🏦 Baixa dada: deposite o dinheiro limpo no painel'
+              else coalesce(E'\n🧾 Venda #' || l.venda_numero, E'\n🧾 Venda ainda não registrada') end
     else '✖ **Cancelada** <t:' || extract(epoch from l.cancelada_em)::bigint || ':f>' || coalesce(E'\n📝 ' || l.cancelada_motivo, '') end;
 
   pct := case when l.taxa_cliente is null then '' else ' (' || replace(trim_scale(100 - l.taxa_cliente)::text, '.', ',') || '%)' end;
@@ -5332,17 +5349,22 @@ begin
       'description', left(
         '👤 **' || l.nome || '**' || E'\n'
         || '🆔 `' || l.id_cliente || '`' || coalesce('  ·  📞 `' || l.contato || '`', '') || E'\n'
-        || case when l.membro then '🐉 Membro' || coalesce(' — <@' || l.membro_discord_id || '>', '') when l.com_parceria then '🤝 Parceria' || coalesce(' — ' || l.parceria_nome, '') else '🛣️ Pista' end
+        || case when l.meta_p1_numero is not null then '🎯 Entrada de P1 #' || l.meta_p1_numero || coalesce(' — <@' || l.membro_discord_id || '>', '')
+                when l.membro then '🐉 Membro' || coalesce(' — <@' || l.membro_discord_id || '>', '') when l.com_parceria then '🤝 Parceria' || coalesce(' — ' || l.parceria_nome, '') else '🛣️ Pista' end
         || case when l.pago_antecipado then E'\n💵 **PAGO** ao cliente (antecipado)' else '' end
         || E'\n\n' || v_situacao, 4000),
       'fields', jsonb_build_array(
         jsonb_build_object('name', '💰 Valor a lavar', 'value', public._formatar_valor(l.valor), 'inline', true),
         jsonb_build_object('name', '💸 Custo', 'value', public._formatar_valor(coalesce(l.valor_lavagem, 0) + coalesce(l.valor_secagem, 0)), 'inline', true),
-        jsonb_build_object('name', '⏱ Tempo', 'value', v_tempo, 'inline', true),
+        jsonb_build_object('name', '⏱ Tempo', 'value', v_tempo, 'inline', true))
+        || case when l.meta_p1_numero is not null then jsonb_build_array( -- P1: todo o dinheiro limpo é da organização
+             jsonb_build_object('name', '🏦 Depositar no painel', 'value', '**' || public._formatar_valor(l.valor_organizacao + coalesce(l.valor_cliente, 0)) || '**'
+               || case when l.valor_organizacao > 0 then E'\n' || public._formatar_valor(l.valor_cliente) || ' da entrada + ' || public._formatar_valor(l.valor_organizacao) || ' da taxa de lavagem' else '' end, 'inline', true))
+           else jsonb_build_array(
         jsonb_build_object('name', '🏦 Org (painel)' || case when l.pago_antecipado then ' + cliente' else '' end, 'value',
           '**' || public._formatar_valor(l.valor_organizacao + case when l.pago_antecipado then coalesce(l.valor_cliente, 0) else 0 end) || '**', 'inline', true),
         jsonb_build_object('name', '💵 Cliente' || pct, 'value', case when l.pago_antecipado then '✅ **PAGO** · ' else '**' end
-          || public._formatar_valor(l.valor_cliente) || case when l.pago_antecipado then '' else '**' end, 'inline', true))
+          || public._formatar_valor(l.valor_cliente) || case when l.pago_antecipado then '' else '**' end, 'inline', true)) end
         || case when jsonb_array_length(coalesce(l.materiais, '[]')) > 0
              then jsonb_build_array(jsonb_build_object('name', '🧰 Materiais', 'value', left((select string_agg('**' || public._qtd((m->>'quantidade')::numeric) || '** ' || (m->>'material'), ' · ')
                                                                                       from jsonb_array_elements(l.materiais) m), 1024), 'inline', true))
@@ -5542,6 +5564,7 @@ begin
     select * into l from public.lavagens where id = p_id for update;
     if l.id is null then raise exception 'Lavagem não encontrada.'; end if;
     if l.status in ('concluida', 'cancelada') then raise exception 'Esta lavagem já foi encerrada e não pode ser editada.'; end if;
+    if l.meta_p1_numero is not null then raise exception 'Esta lavagem é da entrada de P1 #%. Para corrigir, cancele a entrada e registre de novo.', l.meta_p1_numero; end if;
   end if;
 
   select * into p from public.produtos where id = p_produto_id and servico;
@@ -5649,6 +5672,9 @@ begin
   if not public.tem_permissao('gerenciar_lavagens') then raise exception 'Seu perfil não gerencia a fila de lavagem.'; end if;
   select * into l from public.lavagens where id = p_id for update;
   if l.id is null then raise exception 'Lavagem não encontrada.'; end if;
+  if l.meta_p1_numero is not null and p_acao in ('cancelar', 'reabrir', 'pagar', 'despagar') then
+    raise exception 'Esta lavagem é da entrada de P1 #%: cancele a entrada em Metas de P1.', l.meta_p1_numero;
+  end if;
 
   if p_acao = 'iniciar' then
     if l.status <> 'fila' then raise exception 'Só uma lavagem na fila pode ser iniciada.'; end if;
@@ -5740,6 +5766,7 @@ begin
   perform public._exigir_vendedor();
   select * into l from public.lavagens where id = p_lavagem_id for update;
   if l.id is null then raise exception 'Lavagem não encontrada.'; end if;
+  if l.meta_p1_numero is not null then raise exception 'Esta lavagem é da entrada de P1 #% e não tem venda.', l.meta_p1_numero; end if;
   if l.status <> 'concluida' then raise exception 'A venda é registrada quando a lavagem é concluída.'; end if;
   if l.venda_id is not null then raise exception 'Esta lavagem já tem a venda #% registrada.', l.venda_numero; end if;
   select * into p from public.produtos where id = l.produto_id and servico and ativo;
@@ -6417,12 +6444,18 @@ begin
     end if;
     v_campos := v_campos || jsonb_build_array(
       jsonb_build_object('name', '💵 Dinheiro sujo', 'value', '**' || public._formatar_valor(m.valor) || '**', 'inline', true),
+      public._campo('🫧 Limpo', public._formatar_valor(round(m.valor * (100 - m.percentual_lavagem) / 100))
+        || E'\n(lavagem ' || replace(trim_scale(m.percentual_lavagem)::text, '.', ',') || '%)'
+        || case when m.custo_itens > 0 then E'\n− itens ' || public._formatar_valor(m.custo_itens) else '' end),
       jsonb_build_object('name', '🎁 Bônus (' || v_pct || ')', 'value', public._formatar_valor(m.bonus)
         || case when c.meta_p1 > 0 then E'\n(se atingir a meta semanal de ' || public._formatar_valor(c.meta_p1) || ')' else '' end, 'inline', true),
       jsonb_build_object('name', '👤 Registrado por', 'value', coalesce('<@' || nullif(v_discord, '') || '>' || E'\n', '') || m.vendedor_nome, 'inline', true));
     if m.observacao is not null then
       v_campos := v_campos || jsonb_build_object('name', '📝 Observação', 'value', left(m.observacao, 1024));
     end if;
+    -- todo o dinheiro limpo vai para o painel; o bônus é pago no fechamento da semana, como a comissão das vendas
+    v_campos := v_campos || public._campo('🏦 Depositar no painel', '**' || public._formatar_valor(round(m.valor * (100 - m.percentual_lavagem) / 100)) || '**'
+      || coalesce((select E'\n🫧 depois da lavagem #' || x.numero from public.lavagens x where x.meta_p1_id = m.id order by x.numero desc limit 1), ''), false);
     v_corpo := jsonb_build_object(
       'title', '🎯 Meta P1 #' || m.numero,
       'color', 15774258,
@@ -7041,6 +7074,62 @@ grant execute on function public.acao_itens_opcoes() to authenticated;
 grant execute on function public.testar_canal_escalacoes(text) to authenticated;
 grant execute on function public.ativar_botoes_escalacao(int) to authenticated;
 
+-- Percentual da lavagem para membro (Gestão → Organização), nunca abaixo do custo (máquina ativa mais cara + secagem). É o que
+-- se desconta do dinheiro sujo do P1 para chegar ao dinheiro limpo.
+create or replace function public._taxa_lavagem_membro()
+returns numeric
+language sql stable security definer
+set search_path = public
+as $$
+  select greatest(coalesce((select percentual_membro from public.configuracoes where id = 1), 0),
+                  round(100 - (100 - t.maquina) * (100 - t.secagem) / 100, 2))
+  from (select coalesce((select max(m.taxa) from public.maquinas m where m.tipo = 'lavagem' and m.ativo),
+                        (select max(p.taxa_maquina) from public.produtos p where p.servico and p.ativo), 0) as maquina,
+               coalesce((select max(p.taxa_secagem) from public.produtos p where p.servico and p.ativo), 0) as secagem) t;
+$$;
+revoke execute on function public._taxa_lavagem_membro() from public, anon, authenticated;
+
+-- Põe o dinheiro sujo de uma entrada de P1 no fim da fila de lavagem (primeiro serviço ativo). Devolve o número da lavagem, ou
+-- nulo se não há dinheiro ou serviço de lavagem ativo.
+create or replace function public._lavagem_da_meta_p1(p_meta uuid)
+returns bigint
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  m public.metas_p1;
+  p public.produtos;
+  v_plano jsonb;
+  v_taxa_lav numeric;
+  s record;
+  v_nome text;
+  v_numero bigint;
+begin
+  select * into m from public.metas_p1 where id = p_meta;
+  if m.id is null or m.valor <= 0 then return null; end if;
+  if exists (select 1 from public.lavagens where meta_p1_id = m.id and status <> 'cancelada') then return null; end if;
+  select * into p from public.produtos where servico and ativo order by ordem, nome limit 1;
+  if p.id is null then return null; end if;
+  v_plano := public._plano_maquinas('lavagem', m.valor);
+  v_taxa_lav := coalesce((v_plano->>'taxa')::numeric, p.taxa_maquina);
+  select * into s from public._calculo_servico(m.valor, v_taxa_lav, p.taxa_secagem, m.percentual_lavagem, true);
+  v_nome := left(regexp_replace(btrim(coalesce(m.p1_nome, m.vendedor_nome)), '\s+', ' ', 'g'), 60);
+  if length(v_nome) < 2 then v_nome := v_nome || ' (P1)'; end if;
+  insert into public.lavagens (produto_id, produto_nome, nome, id_cliente, valor, membro, membro_discord_id, taxa_membro, observacao,
+                               taxa_lavagem, taxa_secagem, taxa_cliente, valor_lavagem, valor_secagem, valor_organizacao, valor_cliente,
+                               minutos, lotes, materiais, posicao, criado_por_id, criado_por_nome, meta_p1_id, meta_p1_numero)
+  values (p.id, p.nome, v_nome, 'P1 #' || m.numero, m.valor, true, m.p1_discord_id, m.percentual_lavagem, m.observacao,
+          round(v_taxa_lav, 2), p.taxa_secagem, greatest(m.percentual_lavagem, public._taxa_custo(m.valor, s.valor_maquina, s.valor_secagem)),
+          s.valor_maquina, s.valor_secagem, s.valor_organizacao, s.valor_cliente,
+          coalesce((v_plano->>'duracao')::numeric, case when p.minutos_por_10mil > 0 then round(m.valor / 10000 * p.minutos_por_10mil, 2) end),
+          coalesce((v_plano->>'lotes')::int, 1), public._craft_total(p.craft, round(m.valor / nullif(p.preco_sem_parceria, 0))),
+          coalesce((select max(posicao) from public.lavagens), 0) + 1, m.vendedor_id, m.vendedor_nome, m.id, m.numero)
+  returning numero into v_numero;
+  return v_numero;
+end;
+$$;
+revoke execute on function public._lavagem_da_meta_p1(uuid) from public, anon, authenticated;
+
 -- Registra uma entrada da meta de P1: o dinheiro sujo e o que o P1 usou e perdeu dos itens da facção que estão com ele.
 -- p_p1: o P1 da entrada, {id (Discord, opcional), nome}; o bônus vai para ele. p_itens: [{id, usados, perdidos}], até o saldo dele.
 -- Valor 0 só com itens (ex.: perdeu tudo). Os textos de itens pegos e perdidos são da versão antiga da página.
@@ -7062,6 +7151,10 @@ declare
   v_chave text;
   v_usou numeric;
   v_perdeu numeric;
+  v_lavagem numeric := public._taxa_lavagem_membro();
+  v_custo numeric := 0; -- itens usados e perdidos, pelo preço médio das retiradas
+  v_fila bigint; -- número da lavagem criada
+  v_bonus numeric;
   v_ids text[] := '{}';
   v_itens jsonb := '[]'::jsonb;
   e jsonb;
@@ -7090,18 +7183,24 @@ begin
     if v_usou + v_perdeu > x.saldo then
       raise exception '% só tem % de "%": usados + perdidos somam %.', v_p1->>'nome', x.saldo, x.item_nome, v_usou + v_perdeu;
     end if;
+    v_custo := v_custo + round((v_usou + v_perdeu) * x.valor_saldo / x.saldo);
     v_itens := v_itens || jsonb_build_object('id', x.item, 'nome', x.item_nome, 'preco', round(x.valor_saldo / x.saldo), 'usados', v_usou, 'perdidos', v_perdeu);
   end loop;
   if v_valor < 0 or v_valor > 99999999999999 or (v_valor = 0 and jsonb_array_length(v_itens) = 0) then
     raise exception 'Informe o dinheiro sujo ganho ou os itens usados e perdidos.';
   end if;
 
-  insert into public.metas_p1 (itens_pegos, itens_perdidos, itens, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, p1_discord_id, p1_nome)
-  values (v_pegos, v_perdidos, v_itens, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct),
+  -- Dinheiro sujo - lavagem de membro - custo dos itens = dinheiro limpo; o bônus é o percentual dele.
+  v_bonus := round((round(v_valor * (100 - v_lavagem) / 100) - v_custo) * v_pct);
+  insert into public.metas_p1 (itens_pegos, itens_perdidos, itens, valor, percentual_lavagem, custo_itens, observacao, percentual, bonus, vendedor_id, vendedor_nome, p1_discord_id, p1_nome)
+  values (v_pegos, v_perdidos, v_itens, v_valor, v_lavagem, v_custo, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, v_bonus,
           v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome), v_p1->>'id', v_p1->>'nome')
   returning * into m;
+  v_fila := public._lavagem_da_meta_p1(m.id); -- o dinheiro sujo vai para a fila de lavagem
   perform public._notificar_registro('p1', m.id);
-  return jsonb_build_object('id', m.id, 'numero', m.numero, 'bonus', m.bonus, 'percentual', m.percentual, 'p1', m.p1_nome);
+  if v_fila is not null then perform public._lavagens_discord_tentar(); end if;
+  return jsonb_build_object('id', m.id, 'numero', m.numero, 'bonus', m.bonus, 'percentual', m.percentual, 'p1', m.p1_nome, 'lavagem', v_fila,
+                            'deposito', round(m.valor * (100 - m.percentual_lavagem) / 100)); -- todo o dinheiro limpo; o bônus sai no fechamento
 end;
 $$;
 
@@ -7182,20 +7281,20 @@ begin
   return (
     with ip as (select * from public._p1_itens_pessoas(v_de, v_ate)),
     x as (
-      select m.chave, m.discord_id, m.nome, m.valor as entregue, 0::numeric as pego from public._metas_p1_partes(v_de, v_ate) m
+      select m.chave, m.discord_id, m.nome, m.valor as entregue, 0::numeric as pego, m.limpo, m.parte as bonus from public._metas_p1_partes(v_de, v_ate) m
       union all
-      select t.chave, t.discord_id, t.nome, 0, t.valor from public._p1_retiradas_de(v_de, v_ate) t
+      select t.chave, t.discord_id, t.nome, 0, t.valor, 0, 0 from public._p1_retiradas_de(v_de, v_ate) t
       union all -- quem só tem itens de semanas anteriores também aparece
-      select i.chave, i.discord_id, i.nome, 0, 0 from ip i
+      select i.chave, i.discord_id, i.nome, 0, 0, 0, 0 from ip i
     ),
     y as (
-      select x.chave, max(x.discord_id) as discord_id, max(x.nome) as nome, sum(x.entregue) as entregue, sum(x.pego) as pego,
+      select x.chave, max(x.discord_id) as discord_id, max(x.nome) as nome, sum(x.entregue) as entregue, sum(x.pego) as pego, sum(x.limpo) as limpo, sum(x.bonus) as bonus,
              coalesce((select ip.itens from ip where ip.chave = x.chave), '[]'::jsonb) as itens,
              coalesce((select ip.valor_saldo from ip where ip.chave = x.chave), 0) as pendente
       from x group by x.chave
     )
     select jsonb_build_object('inicio', v_ini, 'fim', v_ini + 6, 'meta', coalesce(c.meta_p1, 0), 'limite', coalesce(c.limite_itens_p1, 0),
-      'pessoas', coalesce((select jsonb_agg(jsonb_build_object('id', y.discord_id, 'nome', y.nome, 'entregue', y.entregue, 'pego', y.pego,
+      'pessoas', coalesce((select jsonb_agg(jsonb_build_object('id', y.discord_id, 'nome', y.nome, 'entregue', y.entregue, 'pego', y.pego, 'limpo', y.limpo, 'bonus', y.bonus,
                                                               'itens', y.itens, 'pendente', y.pendente)
                                             order by y.entregue desc, y.pego desc, y.nome) from y), '[]'::jsonb))
     from public.configuracoes c where c.id = 1);
@@ -7222,6 +7321,7 @@ declare
   v_criado timestamptz;
   v_ini date;
   pg public.pagamentos;
+  v_lav public.lavagens; -- lavagem do dinheiro sujo da entrada de P1
 begin
   if not public.tem_permissao('gerenciar_registros')
      or not public.tem_permissao(case when p_tipo = 'acao' then 'registrar_acao' else 'registrar_p1' end) then
@@ -7289,7 +7389,18 @@ begin
   if p_tipo = 'acao' then
     update public.acoes set cancelada = true, cancelada_em = now(), cancelada_motivo = v_motivo, cancelada_por = public._nome_logado() where id = p_id;
   else
+    -- a lavagem do dinheiro sujo sai da fila junto; se já começou, precisa voltar para a fila antes
+    select * into v_lav from public.lavagens where meta_p1_id = p_id and status <> 'cancelada' for update;
+    if v_lav.status <> 'fila' then
+      raise exception 'O dinheiro desta entrada já está %. Na fila de lavagem, volte a lavagem #% para a fila antes de cancelar.',
+        case when v_lav.status = 'concluida' then 'lavado' else 'sendo lavado' end, v_lav.numero;
+    end if;
     update public.metas_p1 set cancelada = true, cancelada_em = now(), cancelada_motivo = v_motivo, cancelada_por = public._nome_logado() where id = p_id;
+    if v_lav.id is not null then
+      update public.lavagens set status = 'cancelada', cancelada_em = now(), cancelada_motivo = left('Entrada de P1 cancelada: ' || v_motivo, 300),
+        maquinas = null, maquinas_ids = null, atualizado_por = public._nome_logado(), atualizado_em = now(), discord_ok = false where id = v_lav.id;
+      perform public._lavagens_discord_tentar();
+    end if;
   end if;
 end;
 $$;
@@ -7331,7 +7442,7 @@ set search_path = public
 as $$
   select jsonb_build_object('percentual_acao', coalesce(c.percentual_bonus_acao, 0), 'percentual_p1', coalesce(c.percentual_bonus_p1, 0),
                             'meta_acao', coalesce(c.meta_acao, 0), 'meta_p1', coalesce(c.meta_p1, 0),
-                            'limite_itens_p1', coalesce(c.limite_itens_p1, 0))
+                            'limite_itens_p1', coalesce(c.limite_itens_p1, 0), 'taxa_lavagem', public._taxa_lavagem_membro())
   from (select 1) x left join public.configuracoes c on c.id = 1;
 $$;
 

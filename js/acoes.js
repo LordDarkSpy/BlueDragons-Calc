@@ -15,6 +15,7 @@
   let cfg = { percentual_acao: 0, percentual_p1: 0 };
   let aba = null;
   const registros = { acao: [], p1: [], retirada: [] };
+  let lavagensP1 = {}; // entrada de P1 -> lavagem do dinheiro sujo
   let p1Itens = [];        // produtos da facção (Gestão → Bonificação semanal)
   let p1Semana = null;     // situação dos P1 na semana atual (limite do que cada um pega)
   let cancelando = null;
@@ -139,6 +140,16 @@
     if (abaPedida !== aba) return;
     if (error) { lista.innerHTML = `<p class="status erro">${esc(BD.mensagemErro(error))}</p>`; return; }
     registros[tipo] = data || [];
+    if (tipo === 'p1' && registros.p1.length) {
+      // Sem permissão para ver a fila, a lista vem vazia e a situação não aparece. Em blocos, para a URL não ficar longa.
+      const ids = registros.p1.map((r) => r.id);
+      const blocos = [];
+      for (let i = 0; i < ids.length; i += 100) blocos.push(ids.slice(i, i + 100));
+      const res = await Promise.all(blocos.map((b) => db.from('lavagens').select('meta_p1_id, numero, status').in('meta_p1_id', b).order('numero')));
+      if (abaPedida !== aba) return;
+      lavagensP1 = {};
+      res.forEach((x) => (x.data || []).forEach((l) => { lavagensP1[l.meta_p1_id] = l; }));
+    }
     desenhar(tipo);
   }
 
@@ -167,12 +178,21 @@
         <span>${cancelar}${botaoExcluir(tipo, r)}</span>
       </header>
       ${corpo}
-      <p>💰 ${tipo === 'acao' ? 'Ganho' : 'Dinheiro sujo'}: <strong>${formatarValor(r.valor)}</strong> · 🎁 bônus ${formatarValor(r.bonus)} (${pctTexto(r.percentual)})${tipo === 'acao' && part.length > 1 ? ` ÷ ${part.length} = <strong>${formatarValor(parte)}</strong> cada` : ''}</p>
+      <p>💰 ${tipo === 'acao' ? 'Ganho' : 'Dinheiro sujo'}: <strong>${formatarValor(r.valor)}</strong>${tipo === 'p1' ? ` − lavagem ${numero(r.percentual_lavagem || 0)}% = ${formatarValor(Math.round(Number(r.valor) * (100 - Number(r.percentual_lavagem || 0)) / 100))} limpo${Number(r.custo_itens) > 0 ? ` − itens ${formatarValor(r.custo_itens)}` : ''}` : ''} · 🎁 bônus ${formatarValor(r.bonus)} (${pctTexto(r.percentual)})${tipo === 'acao' && part.length > 1 ? ` ÷ ${part.length} = <strong>${formatarValor(parte)}</strong> cada` : ''}</p>
       ${tipo === 'acao' && (r.itens || []).length ? `<p>🎒 ${r.itens.map((x) => `${Number(x.quantidade).toLocaleString('pt-BR')}× ${esc(x.nome)}${x.perdidos == null ? '' : ` (${Number(x.perdidos) ? `${Number(x.perdidos).toLocaleString('pt-BR')} perdido(s)` : 'nada perdido'})`}`).join(', ')} · custo ${formatarValor(r.custo)} · ${lucroTexto(Number(r.valor) - Number(r.custo))}</p>` : ''}
       ${r.observacao ? `<p class="dica">📝 ${esc(r.observacao)}</p>` : ''}
+      ${tipo === 'p1' ? `<p>🏦 Depositar no painel: <strong>${formatarValor(Math.round(Number(r.valor) * (100 - Number(r.percentual_lavagem || 0)) / 100))}</strong>${lavagemTexto(r)}</p>` : ''}
       ${tipo === 'p1' ? `<p class="dica">🎁 Bônus para ${esc(r.p1_nome || r.vendedor_nome)}</p>` : ''}
       <p class="dica">${tipo === 'acao' ? `👑 Responsável ${esc(resp)}${r.responsavel_nome ? ` · 👤 registrado por ${esc(r.vendedor_nome)}` : ''}` : `👤 Registrado por ${esc(r.vendedor_nome)}`} · ${esc(BD.dataHoraBR(r.criado_em))}${r.cancelada ? ` · ✖ cancelado${r.cancelada_por ? ' por ' + esc(r.cancelada_por) : ''}${r.cancelada_motivo ? ': ' + esc(r.cancelada_motivo) : ''}` : ''}</p>
     </article>`;
+  }
+
+  // Situação do dinheiro sujo da entrada na fila de lavagem (só para quem vê a fila).
+  function lavagemTexto(r) {
+    const l = lavagensP1[r.id];
+    if (!l) return '';
+    const etapa = { fila: '⏳ na fila', lavando: '🫧 lavando', secando: '🫧 lavando', concluida: '✅ lavado (baixa dada)', cancelada: '✖ cancelada' }[l.status] || l.status;
+    return ` · lavagem #${esc(l.numero)}: ${etapa}`;
   }
 
   function cartaoRetirada(r) {
@@ -617,7 +637,8 @@
     return [...conta.values()].map((x) => {
       const tem = emMaos().find((i) => i.id === x.id) || { nome: 'Item', saldo: 0 };
       if (conferir && x.usados + x.perdidos > Number(tem.saldo)) throw new Error(`${tem.nome}: usados + perdidos somam ${numero(x.usados + x.perdidos)}, mas só ${numero(tem.saldo)} estão com o P1.`);
-      return { ...x, nome: tem.nome, resta: Number(tem.saldo) - x.usados - x.perdidos };
+      const custo = Number(tem.saldo) > 0 ? Math.round((x.usados + x.perdidos) * Number(tem.valor) / Number(tem.saldo)) : 0;
+      return { ...x, nome: tem.nome, custo, resta: Number(tem.saldo) - x.usados - x.perdidos };
     });
   }
 
@@ -638,15 +659,28 @@
       passou = limite > 0 && total > resta;
       texto = [total > 0 && `💸 Total ${formatarValor(total)}`,
         limite > 0 && p1 && `${passou ? '⛔ passa do limite: ' : ''}${p1.nome} ainda pode pegar ${formatarValor(Math.max(resta, 0))} de ${formatarValor(limite)} nesta semana`].filter(Boolean).join(' · ');
-      $('p1-divisao').textContent = '';
+      $('p1-divisao').innerHTML = '';
     } else {
       const conta = lerContaP1();
       passou = conta.some((x) => x.resta < 0);
       const depois = itens.map((i) => conta.find((x) => x.id === i.id) || { nome: i.nome, resta: Number(i.saldo) }).filter((x) => x.resta !== 0);
       texto = conta.length ? `🧾 Depois desta entrada: ${depois.length ? `fica com ${depois.map((x) => (x.resta < 0 ? `⛔ ${x.nome} (passa em ${numero(-x.resta)})` : `${numero(x.resta)}× ${x.nome}`)).join(', ')}` : '✅ contas em dia'}` : '';
       const valor = lerValor($('p1-valor').value);
-      const bonus = Math.round(Math.round(valor > 0 ? valor : 0) * Number(cfg.percentual_p1 || 0));
-      $('p1-divisao').textContent = bonus > 0 && p1 ? `🎁 Bônus ${formatarValor(bonus)} para ${p1.nome}${metaTexto(cfg.meta_p1)}` : '';
+      // Bônus em dinheiro limpo: dinheiro sujo − lavagem de membro − custo dos itens usados e perdidos.
+      const sujo = Math.round(valor > 0 ? valor : 0);
+      const limpo = Math.round(sujo * (100 - Number(cfg.taxa_lavagem || 0)) / 100);
+      const custo = conta.reduce((s, x) => s + x.custo, 0);
+      const bonus = Math.round((limpo - custo) * Number(cfg.percentual_p1 || 0));
+      const linha = (nome, v, classe) => `<li${classe ? ` class="${classe}"` : ''}><span>${nome}</span>${v}</li>`;
+      $('p1-divisao').innerHTML = p1 && (sujo > 0 || custo > 0) ? [
+        linha('💵 Dinheiro sujo', `<span>${formatarValor(sujo)}</span>`),
+        linha(`🫧 Lavagem de membro (${numero(cfg.taxa_lavagem || 0)}%)`, `<span>− ${formatarValor(sujo - limpo)}</span>`),
+        custo > 0 && linha('📦 Itens usados e perdidos', `<span>− ${formatarValor(custo)}</span>`),
+        linha('🧮 Base do bônus', `<span>${limpo < custo ? '− ' : ''}${formatarValor(Math.abs(limpo - custo))}</span>`),
+        bonus < 0 ? linha('⚠️ Itens custam mais que o dinheiro limpo: sai do bônus das outras entradas da semana', `<span>− ${formatarValor(-bonus)}</span>`)
+          : linha(`🎁 Bônus de ${esc(p1.nome)} (${pctTexto(cfg.percentual_p1)}), pago no fechamento${esc(metaTexto(cfg.meta_p1))}`, `<span>${formatarValor(bonus)}</span>`),
+        linha('🏦 Depositar no painel depois da lavagem (todo o dinheiro limpo)', `<strong>${formatarValor(limpo)}</strong>`, 'lavagem-painel'),
+      ].filter(Boolean).join('') : '';
     }
     resumo.textContent = texto;
     resumo.classList.toggle('passou', passou);
@@ -660,8 +694,8 @@
     $('p1-regra').textContent = retirada
       ? 'Itens que o P1 pega da facção para bater a meta. Entram como custo no relatório e ficam com ele até prestar contas.'
         + (Number(cfg.limite_itens_p1) > 0 ? ` Limite de ${formatarValor(cfg.limite_itens_p1)} por P1, por semana (segunda a domingo).` : '')
-      : `Dinheiro sujo que o P1 trouxe e quantos itens usou e perdeu. Bônus de ${pctTexto(cfg.percentual_p1)} no pagamento da semana.`
-        + (Number(cfg.meta_p1) > 0 ? ` Meta semanal de ${formatarValor(cfg.meta_p1)}: só recebe se a soma das entradas da semana atingir a meta.` : '');
+      : `Dinheiro sujo que o P1 trouxe e quantos itens usou e perdeu. Bônus de ${pctTexto(cfg.percentual_p1)}, em dinheiro limpo, sobre o que sobra depois da lavagem de membro (${numero(cfg.taxa_lavagem || 0)}%) e do custo dos itens usados e perdidos. O dinheiro sujo entra sozinho na fila de lavagem.`
+        + (Number(cfg.meta_p1) > 0 ? ` Meta semanal de ${formatarValor(cfg.meta_p1)} em dinheiro sujo: só recebe se a soma das entradas da semana atingir a meta.` : '');
     if (retirada && !$('p1-retirados').children.length) adicionarP1Item('retirados');
     erro('p1-erro', '');
     mostrarLancamentoP1();
@@ -702,7 +736,7 @@
     seletorP1.limpar();
     ajustarTipoP1();
     BD.toast(retirada ? `📦 Retirada #${data.numero} registrada: ${formatarValor(data.valor)} para ${data.p1}.`
-      : `💵 Entrada de P1 #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)} para ${data.p1}` : ''}.`, 'ok');
+      : `💵 Entrada de P1 #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)} para ${data.p1}` : ''}${Number(data.deposito) > 0 ? ` · ${data.lavagem ? `🫧 na fila de lavagem (#${data.lavagem})` : '⚠️ não entrou na fila de lavagem (nenhum serviço de lavagem ativo)'} · 🏦 depois, deposite ${formatarValor(data.deposito)} no painel` : ''}.`, 'ok');
     carregarP1Semana();
     carregar();
   });
@@ -725,14 +759,15 @@
     const soma = (k) => data.pessoas.reduce((s, x) => s + Number(x[k]), 0);
     $('p1-semana-periodo').textContent = `· ${BD.dataBR(data.inicio)} a ${BD.dataBR(data.fim)}`;
     $('p1-semana-total').innerHTML = data.pessoas.length
-      ? `💵 Dinheiro sujo ${formatarValor(soma('entregue'))} · 📦 custo dos itens ${formatarValor(soma('pego'))} · ${lucroTexto(soma('entregue') - soma('pego'))}` : '';
+      ? `💵 Dinheiro sujo ${formatarValor(soma('entregue'))} · 📦 custo dos itens ${formatarValor(soma('pego'))} · 🫧 limpo ${formatarValor(soma('limpo'))} · ${lucroTexto(soma('limpo') - soma('pego'))} · 🎁 bônus ${formatarValor(soma('bonus'))} · 🏦 depositar no painel <strong>${formatarValor(soma('limpo'))}</strong>` : '';
     $('p1-semana-lista').innerHTML = data.pessoas.length ? data.pessoas.map((x) => {
       const falta = meta - Number(x.entregue);
       return `<article class="registro-cartao">
         <header><strong>🎯 ${esc(x.nome)}</strong>${meta > 0 ? (falta <= 0 ? '<span class="etiqueta ativo">✅ Meta batida</span>' : `<span class="etiqueta pendente">falta ${formatarValor(falta)}</span>`) : ''}</header>
         <p>💵 Entregue: <strong>${formatarValor(x.entregue)}</strong>${meta > 0 ? ` de ${formatarValor(meta)}` : ''}</p>${barra(x.entregue, meta)}
         <p>📦 Itens pegos: <strong>${formatarValor(x.pego)}</strong>${limite > 0 ? ` de ${formatarValor(limite)}` : ''}</p>${barra(x.pego, limite)}
-        <p>${lucroTexto(Number(x.entregue) - Number(x.pego))}</p>
+        <p>🫧 Limpo após a lavagem: <strong>${formatarValor(x.limpo)}</strong> · ${lucroTexto(Number(x.limpo) - Number(x.pego))} · 🎁 bônus <strong>${formatarValor(x.bonus)}</strong></p>
+        <p>🏦 Depositar no painel: <strong>${formatarValor(x.limpo)}</strong></p>
         ${(x.itens || []).length ? `<div class="tabela-wrap"><table class="p1-conta"><thead><tr><th>Item</th><th class="num">Pegou</th><th class="num">Usou</th><th class="num">Perdeu</th><th class="num">Com ele</th></tr></thead>
           <tbody>${x.itens.map((i) => `<tr><td>${esc(i.nome)}</td><td class="num">${numero(i.retirados)}</td><td class="num">${numero(i.usados)}</td><td class="num">${numero(i.perdidos)}</td><td class="num"><strong>${numero(i.saldo)}</strong></td></tr>`).join('')}</tbody></table></div>
         <p>${Number(x.pendente) > 0 ? `🧾 Falta prestar contas de <strong>${formatarValor(x.pendente)}</strong> em itens` : '✅ Contas em dia'}</p>` : ''}
