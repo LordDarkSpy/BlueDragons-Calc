@@ -1313,6 +1313,9 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 .linha-item-cabecalho span:last-child { width: 34px; }
 .acao-custo { margin: 8px 0 0; font-weight: 600; }
 .acao-custo:empty { display: none; }
+/* Gestão → Bonificação semanal: um quadro para Ações e outro para P1 */
+.quadro-meta { margin-top: 14px; padding: 14px 16px 16px; border: 1px solid var(--borda); border-radius: 8px; }
+.quadro-meta h3 { margin: 0 0 6px; font-size: 1rem; }
 .acao-custo.passou { color: var(--vermelho); }
 #p1-semana-total { margin-bottom: 10px; }
 .linha-item.linha-p1-item { grid-template-columns: minmax(0, 1fr) 120px auto auto; }

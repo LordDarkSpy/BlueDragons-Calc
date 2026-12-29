@@ -7153,6 +7153,27 @@ begin
 end;
 $$;
 
+-- Exclui de vez uma entrada ('p1') ou itens pegos ('retirada') de P1 já cancelados. Só o DEV; sem como desfazer.
+create or replace function public.excluir_registro_p1(p_tipo text, p_id uuid)
+returns void
+language plpgsql volatile security definer
+set search_path = public
+as $$
+begin
+  if not public._e_dev() then raise exception 'Só o DEV pode excluir registros.'; end if;
+  if p_tipo = 'p1' then
+    delete from public.metas_p1 where id = p_id and cancelada;
+  elsif p_tipo = 'retirada' then
+    delete from public.p1_retiradas where id = p_id and cancelada;
+  else
+    raise exception 'Tipo de registro inválido.';
+  end if;
+  if not found then raise exception 'Registro não encontrado ou não cancelado. Só dá para excluir o que já foi cancelado.'; end if;
+end;
+$$;
+revoke execute on function public.excluir_registro_p1(text, uuid) from public, anon;
+grant execute on function public.excluir_registro_p1(text, uuid) to authenticated;
+
 -- Percentuais de bonificação para a página (as configurações só os admins leem).
 create or replace function public.registros_config()
 returns jsonb

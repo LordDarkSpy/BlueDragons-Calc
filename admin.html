@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Painel — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=54">
+<link rel="stylesheet" href="css/style.css?v=55">
 </head>
 <body>
 
@@ -180,17 +180,25 @@
       <div class="cartao">
         <h2>🎁 Bonificação semanal</h2>
         <p class="dica">Percentual sobre o dinheiro ganho, pago junto com a comissão no pagamento semanal (relatório). A meta é conferida por pessoa, na soma da semana: quem não atingir não recebe o bônus. Meta 0 = sem meta. O percentual vale para os próximos registros.</p>
-        <div class="grade-form">
-          <div><label class="rotulo" for="cfg-bonus-acao">⚔️ Elites de ação (%)</label><input id="cfg-bonus-acao" type="number" min="0" max="100" step="0.5"><p class="dica">Sobre o dinheiro ganho em cada ação, dividido entre o responsável e os participantes.</p></div>
-          <div><label class="rotulo" for="cfg-meta-acao">⚔️ Meta semanal de ações</label><input id="cfg-meta-acao" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem meta"><p class="dica">Soma do dinheiro das ações de que a pessoa participou na semana.</p></div>
-          <div><label class="rotulo" for="cfg-bonus-p1">🎯 Metas de P1 (%)</label><input id="cfg-bonus-p1" type="number" min="0" max="100" step="0.5"><p class="dica">Sobre o dinheiro sujo de cada entrada de P1, para o P1 informado.</p></div>
-          <div><label class="rotulo" for="cfg-meta-p1">🎯 Meta semanal de P1</label><input id="cfg-meta-p1" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem meta"><p class="dica">Dinheiro sujo que cada P1 deve entregar até fechar a semana.</p></div>
-          <div><label class="rotulo" for="cfg-limite-p1">📦 Limite semanal de itens por P1</label><input id="cfg-limite-p1" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem limite"><p class="dica">Quanto, em dinheiro, cada P1 pode pegar dos produtos abaixo por semana. Ex.: 400.000.</p></div>
-        </div>
-        <span class="rotulo">📦 Produtos que o P1 recebe da facção</span>
-        <p class="dica">O que o P1 pega para bater a meta (ex.: C4, Ticket Corrida). O valor entra como custo no relatório, para saber o lucro ou o prejuízo. Mudar o valor não altera o que já foi pego; desmarcado, o item some da aba Metas de P1.</p>
-        <div id="p1-itens" class="editor-itens"></div>
-        <button id="p1-item-novo" type="button" class="botao botao-pequeno">+ Adicionar produto</button>
+        <section class="quadro-meta" aria-labelledby="quadro-acoes-titulo">
+          <h3 id="quadro-acoes-titulo">⚔️ Ações</h3>
+          <div class="grade-form">
+            <div><label class="rotulo" for="cfg-bonus-acao">Bônus (%)</label><input id="cfg-bonus-acao" type="number" min="0" max="100" step="0.5"><p class="dica">Sobre o dinheiro ganho em cada ação, dividido entre o responsável e os participantes.</p></div>
+            <div><label class="rotulo" for="cfg-meta-acao">Meta semanal</label><input id="cfg-meta-acao" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem meta"><p class="dica">Soma do dinheiro das ações de que a pessoa participou na semana.</p></div>
+          </div>
+        </section>
+        <section class="quadro-meta" aria-labelledby="quadro-p1-titulo">
+          <h3 id="quadro-p1-titulo">🎯 Metas de P1</h3>
+          <div class="grade-form">
+            <div><label class="rotulo" for="cfg-bonus-p1">Bônus (%)</label><input id="cfg-bonus-p1" type="number" min="0" max="100" step="0.5"><p class="dica">Sobre o dinheiro sujo de cada entrada de P1, para o P1 informado.</p></div>
+            <div><label class="rotulo" for="cfg-meta-p1">Meta semanal (dinheiro sujo)</label><input id="cfg-meta-p1" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem meta"><p class="dica">Dinheiro sujo que cada P1 deve entregar até fechar a semana.</p></div>
+            <div><label class="rotulo" for="cfg-limite-p1">Limite semanal de itens por P1</label><input id="cfg-limite-p1" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem limite"><p class="dica">Quanto, em dinheiro, cada P1 pode pegar dos produtos abaixo por semana. Ex.: 400.000.</p></div>
+          </div>
+          <span class="rotulo">📦 Produtos que o P1 recebe da facção</span>
+          <p class="dica">O que o P1 pega para bater a meta (ex.: C4, Ticket Corrida). O valor entra como custo no relatório, para saber o lucro ou o prejuízo. Mudar o valor não altera o que já foi pego; desmarcado, o item some da aba Metas de P1.</p>
+          <div id="p1-itens" class="editor-itens"></div>
+          <button id="p1-item-novo" type="button" class="botao botao-pequeno">+ Adicionar produto</button>
+        </section>
       </div>
       <div class="cartao">
         <h2>🫧 Máquinas de lavagem <button type="button" class="botao-primario botao-pequeno" data-nova-maquina="lavagem">+ Máquina</button></h2>

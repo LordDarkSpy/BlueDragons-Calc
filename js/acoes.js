@@ -146,6 +146,10 @@
     desenhar(tipo);
   }
 
+  // Meta de P1 cancelada: só o DEV pode excluir de vez (o banco confere).
+  const botaoExcluir = (tipo, r) => (r.cancelada && perfil.dev
+    ? `<button type="button" class="botao-perigo botao-pequeno" data-excluir="${esc(r.id)}" data-excluir-tipo="${tipo}">🗑️ Excluir</button>` : '');
+
   function cartao(tipo, r) {
     if (tipo === 'retirada') return cartaoRetirada(r);
     const cancelar = !r.cancelada && pode('gerenciar_registros')
@@ -164,7 +168,7 @@
     return `<article class="registro-cartao${r.cancelada ? ' cancelado' : ''}">
       <header>
         <span>#${esc(r.numero)} · ${linhas}</span>
-        <span>${cancelar}</span>
+        <span>${cancelar}${tipo === 'p1' ? botaoExcluir(tipo, r) : ''}</span>
       </header>
       ${corpo}
       <p>💰 ${tipo === 'acao' ? 'Ganho' : 'Dinheiro sujo'}: <strong>${formatarValor(r.valor)}</strong> · 🎁 bônus ${formatarValor(r.bonus)} (${pctTexto(r.percentual)})${tipo === 'acao' && part.length > 1 ? ` ÷ ${part.length} = <strong>${formatarValor(parte)}</strong> cada` : ''}</p>
@@ -179,7 +183,7 @@
     return `<article class="registro-cartao${r.cancelada ? ' cancelado' : ''}">
       <header>
         <span>#${esc(r.numero)} · <strong>Itens pegos</strong> — 🎯 ${esc(r.p1_nome)}</span>
-        <span>${!r.cancelada && pode('gerenciar_registros') ? `<button type="button" class="botao-perigo botao-pequeno" data-cancelar="${esc(r.id)}" data-cancelar-tipo="retirada">✖ Cancelar</button>` : ''}</span>
+        <span>${!r.cancelada && pode('gerenciar_registros') ? `<button type="button" class="botao-perigo botao-pequeno" data-cancelar="${esc(r.id)}" data-cancelar-tipo="retirada">✖ Cancelar</button>` : ''}${botaoExcluir('retirada', r)}</span>
       </header>
       <p>📦 ${(r.itens || []).map((x) => `${Number(x.quantidade).toLocaleString('pt-BR')}× ${esc(x.nome)} (${formatarValor(x.preco)})`).join(', ')}</p>
       <p>💸 Custo: <strong>${formatarValor(r.valor)}</strong></p>
@@ -891,6 +895,31 @@
       if (aba === 'p1') carregarP1Semana();
     }
     cancelando = null;
+  });
+
+  // ---------------------------------------------------------------- excluir meta de P1 cancelada (só DEV)
+
+  let excluindo = null;
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-excluir]');
+    const r = b && registros[b.dataset.excluirTipo].find((x) => x.id === b.dataset.excluir);
+    if (!r) return;
+    excluindo = { tipo: b.dataset.excluirTipo, r };
+    $('excluir-registro-info').textContent = `${excluindo.tipo === 'p1' ? 'Entrada de P1' : 'Itens pegos'} #${r.numero} (${formatarValor(r.valor)}), de ${r.p1_nome || r.vendedor_nome}`;
+    erro('excluir-registro-erro', '');
+    BD.abrirModal($('modal-excluir-registro'));
+  });
+  $('form-excluir-registro').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!excluindo) return;
+    $('excluir-registro-confirmar').disabled = true;
+    const { error } = await db.rpc('excluir_registro_p1', { p_tipo: excluindo.tipo, p_id: excluindo.r.id });
+    $('excluir-registro-confirmar').disabled = false;
+    if (error) return erro('excluir-registro-erro', BD.mensagemErro(error));
+    BD.fecharModal($('modal-excluir-registro'));
+    BD.toast(`Registro #${excluindo.r.numero} excluído.`, 'ok');
+    excluindo = null;
+    carregar();
   });
 
   iniciar();
