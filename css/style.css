@@ -1321,9 +1321,10 @@ a.botao-discord { display: inline-flex; align-items: center; justify-content: ce
 .linha-item.linha-p1-item { grid-template-columns: minmax(0, 1fr) 120px auto auto; }
 .linha-p1-item .checkbox { margin: 0; }
 @media (max-width: 560px) { .linha-item.linha-p1-item { grid-template-columns: minmax(0, 1fr) 90px auto auto; } }
-.retirada-item { display: grid; grid-template-columns: minmax(0, 1fr) 100px; gap: 10px; align-items: center; }
-.retirada-item small { color: var(--texto-suave); }
-.retirada-item input { text-align: right; }
+.linha-item.linha-p1-lancamento { grid-template-columns: minmax(0, 1fr) 100px auto; }
+.p1-em-maos { margin: 8px 0 0; font-weight: 600; }
+.p1-em-maos:empty { display: none; }
+#rel-p1-itens h3 { margin: 18px 0 8px; font-size: 1rem; }
 .agenda-botoes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 @media (max-width: 560px) { .linha-item { grid-template-columns: minmax(0, 1fr) 60px 90px auto; } }
 .linha-item.linha-item-fechar { grid-template-columns: minmax(0, 1fr) 72px 80px 110px auto; }

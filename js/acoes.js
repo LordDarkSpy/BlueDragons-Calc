@@ -38,7 +38,6 @@
     const n = Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t.replace(/\./g, ''));
     return Number.isFinite(n) ? n : NaN;
   }
-  $('p1-valor').addEventListener('input', () => seletorP1.desenhar());
   ['fechar-valor', 'p1-valor'].forEach((id) => $(id).addEventListener('blur', (e) => {
     const n = lerValor(e.target.value);
     if (n > 0) e.target.value = n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
@@ -96,10 +95,7 @@
     if (data) cfg = data;
     $('acao-regra').textContent = `A escalação sai no Discord, com botões para os membros participarem até preencher as vagas. Ao terminar, feche a ação com o resultado. Bônus de ${pctTexto(cfg.percentual_acao)} sobre o dinheiro ganho, dividido igualmente entre os escalados, no pagamento da semana.`
       + (Number(cfg.meta_acao) > 0 ? ` Meta semanal de ${formatarValor(cfg.meta_acao)} por pessoa: cada um só recebe a sua parte se a soma das ações de que participou na semana atingir a meta.` : '');
-    $('p1-regra').textContent = `Registre cada entrada da meta de P1. O P1 é você, a não ser que indique outro. Bônus de ${pctTexto(cfg.percentual_p1)} sobre o dinheiro sujo, para o P1 informado, no pagamento da semana.`
-      + (Number(cfg.meta_p1) > 0 ? ` Meta semanal de ${formatarValor(cfg.meta_p1)}: o P1 só recebe se a soma das entradas dele na semana atingir a meta.` : '');
-    $('retirada-regra').textContent = `Produtos que o P1 recebe da facção para bater a meta. Entram como custo no relatório (lucro = dinheiro sujo − custo).`
-      + (Number(cfg.limite_itens_p1) > 0 ? ` Limite de ${formatarValor(cfg.limite_itens_p1)} por P1, por semana (segunda a domingo).` : '');
+    ajustarTipoP1();
     carregarMembros();
     desenharParticipantes();
     const pedida = location.hash.replace('#', '');
@@ -163,7 +159,7 @@
     if (tipo === 'acao' && !part.some((x) => semAcento(x.nome) === semAcento(resp))) part.unshift({ nome: resp });
     const parte = part.length ? Math.round(Number(r.bonus) / part.length) : Number(r.bonus);
     const corpo = tipo === 'p1'
-      ? `${r.itens_pegos ? `<p>📥 <strong>Pegos:</strong> ${esc(r.itens_pegos)}</p>` : ''}${r.itens_perdidos ? `<p>📤 <strong>Perdidos:</strong> ${esc(r.itens_perdidos)}</p>` : ''}`
+      ? `${r.itens_pegos ? `<p>📥 <strong>Pegos:</strong> ${esc(r.itens_pegos)}</p>` : ''}${r.itens_perdidos ? `<p>📤 <strong>Perdidos:</strong> ${esc(r.itens_perdidos)}</p>` : ''}${(r.itens || []).length ? `<p>📦 ${r.itens.map((x) => `${esc(x.nome)}: usou ${numero(x.usados)}, perdeu ${numero(x.perdidos)}`).join(' · ')}</p>` : ''}`
       : `<p>👥 <strong>Participantes (${part.length}):</strong> ${part.map((x, i) => esc(x.nome) + (i === 0 ? ' 👑' : '')).join(', ')}</p>`;
     return `<article class="registro-cartao${r.cancelada ? ' cancelado' : ''}">
       <header>
@@ -182,7 +178,7 @@
   function cartaoRetirada(r) {
     return `<article class="registro-cartao${r.cancelada ? ' cancelado' : ''}">
       <header>
-        <span>#${esc(r.numero)} · <strong>Itens pegos</strong> — 🎯 ${esc(r.p1_nome)}</span>
+        <span>#${esc(r.numero)} · <strong>Retirada de itens</strong> — 🎯 ${esc(r.p1_nome)}</span>
         <span>${!r.cancelada && pode('gerenciar_registros') ? `<button type="button" class="botao-perigo botao-pequeno" data-cancelar="${esc(r.id)}" data-cancelar-tipo="retirada">✖ Cancelar</button>` : ''}${botaoExcluir('retirada', r)}</span>
       </header>
       <p>📦 ${(r.itens || []).map((x) => `${Number(x.quantidade).toLocaleString('pt-BR')}× ${esc(x.nome)} (${formatarValor(x.preco)})`).join(', ')}</p>
@@ -546,59 +542,170 @@
     carregar();
   });
 
-  $('form-p1').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const pegos = $('p1-pegos').value.trim();
-    const perdidos = $('p1-perdidos').value.trim();
-    const valor = lerValor($('p1-valor').value);
-    const p1 = p1Escolhido();
-    if (!p1) return erro('p1-erro', 'Informe o P1 (o membro que fez a entrada).');
-    if (!(valor > 0)) return erro('p1-erro', 'Informe o dinheiro sujo ganho.');
-    erro('p1-erro', '');
-    $('p1-salvar').disabled = true;
-    const { data, error } = await db.rpc('registrar_meta_p1', {
-      p_itens_pegos: pegos || null, p_itens_perdidos: perdidos || null, p_valor: valor, p_observacao: $('p1-observacao').value.trim() || null,
-      p_p1: p1,
-    });
-    $('p1-salvar').disabled = false;
-    if (error) return erro('p1-erro', BD.mensagemErro(error));
-    $('form-p1').reset();
-    seletorP1.limpar();
-    carregarP1Semana();
-    BD.toast(`🎯 Entrada de P1 #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)} para ${data.p1}` : ''}.`, 'ok');
-    carregar();
-  });
+  // ---- P1: conta de itens. Retirada: o P1 pega produtos da facção, até o limite da semana. Entrada: o dinheiro sujo e quantos
+  // itens (dos que estão com ele) foram usados e perdidos. O que sobra fica com ele e sai no relatório como falta de prestação de contas.
+  const tipoP1 = () => document.querySelector('input[name="p1-tipo"]:checked').value;
+  const numero = (n) => Number(n).toLocaleString('pt-BR');
 
-  // ---- P1: produtos da facção pegos na semana (custo) × dinheiro sujo entregue
+  function pessoaP1() {
+    const p1 = p1Escolhido();
+    return (p1 && p1Semana && p1Semana.pessoas.find((x) => (p1.id && x.id ? x.id === p1.id : semAcento(x.nome) === semAcento(p1.nome)))) || null;
+  }
+  const emMaos = () => ((pessoaP1() || {}).itens || []).filter((x) => Number(x.saldo) > 0);
+  const opcoesP1 = (lista) => (lista === 'retirados'
+    ? p1Itens.map((x) => ({ id: x.id, texto: `${x.nome} — ${formatarValor(x.preco)}` }))
+    : emMaos().map((x) => ({ id: x.id, texto: `${x.nome} — tem ${numero(x.saldo)}` })));
+
   async function carregarP1Itens() {
     const { data, error } = await db.from('p1_itens').select('id, nome, preco').eq('ativo', true).order('ordem').order('nome');
-    if (error) { $('retirada-itens').innerHTML = `<p class="status erro">${esc(BD.mensagemErro(error))}</p>`; return; }
-    const antes = new Map(lerRetirada().map((x) => [x.id, x.quantidade])); // mantém o que já foi digitado
+    if (error) return erro('p1-erro', BD.mensagemErro(error));
     p1Itens = data || [];
-    $('retirada-itens').innerHTML = p1Itens.length ? p1Itens.map((x) => `<label class="retirada-item">
-      <span><strong>${esc(x.nome)}</strong> <small>${formatarValor(x.preco)} cada</small></span>
-      <input type="number" min="0" max="999999" step="1" inputmode="numeric" placeholder="0" value="${esc(String(antes.get(x.id) || ''))}" data-p1-item="${esc(x.id)}" autocomplete="off"></label>`).join('')
-      : '<p class="vazio">Nenhum produto cadastrado. O líder cadastra no Painel → Gestão → Bonificação semanal.</p>';
-    mostrarRetirada();
+    atualizarOpcoesP1();
   }
 
-  const lerRetirada = () => [...document.querySelectorAll('[data-p1-item]')]
-    .map((i) => ({ id: i.dataset.p1Item, quantidade: i.validity.badInput ? NaN : Number(i.value || 0) })).filter((x) => x.quantidade !== 0);
-  const totalRetirada = () => lerRetirada().reduce((s, x) => s + (x.quantidade > 0 ? x.quantidade : 0) * Number((p1Itens.find((p) => p.id === x.id) || {}).preco || 0), 0);
-
-  // Total da retirada e quanto o P1 escolhido ainda pode pegar nesta semana. O banco confere de novo ao registrar.
-  function mostrarRetirada() {
-    const total = totalRetirada();
-    const limite = Number(p1Semana && p1Semana.limite) || 0;
-    const p1 = retiradaP1();
-    const pessoa = p1 && p1Semana && p1Semana.pessoas.find((x) => (p1.id && x.id ? x.id === p1.id : semAcento(x.nome) === semAcento(p1.nome)));
-    const resta = limite - Number((pessoa && pessoa.pego) || 0);
-    const passou = limite > 0 && total > resta;
-    $('retirada-resumo').textContent = (total > 0 ? `💸 Total ${formatarValor(total)}` : '')
-      + (limite > 0 && p1 ? `${total > 0 ? ' · ' : ''}${passou ? '⛔ passa do limite: ' : ''}${p1.nome} ainda pode pegar ${formatarValor(Math.max(resta, 0))} de ${formatarValor(limite)} nesta semana` : '');
-    $('retirada-resumo').classList.toggle('passou', passou);
+  function adicionarP1Item(lista) {
+    const linha = document.createElement('div');
+    linha.className = 'linha-item linha-p1-lancamento';
+    linha.innerHTML = `<select aria-label="Item"></select>
+      <input type="number" min="1" max="999999" step="1" inputmode="numeric" placeholder="Qtd." autocomplete="off" aria-label="Quantidade">
+      <button type="button" class="botao-perigo botao-pequeno" data-p1-remover aria-label="Remover item">×</button>`;
+    $(`p1-${lista}`).appendChild(linha);
+    atualizarOpcoesP1();
+    return linha;
   }
-  $('retirada-itens').addEventListener('input', mostrarRetirada);
+
+  // Refaz as opções dos campos de seleção, mantendo o escolhido. Trocar de P1 tira os itens que não estão com o novo.
+  function atualizarOpcoesP1() {
+    ['retirados', 'usados', 'perdidos'].forEach((lista) => {
+      const opcoes = opcoesP1(lista);
+      const linhas = [...$(`p1-${lista}`).querySelectorAll('.linha-p1-lancamento')];
+      const escolhidos = linhas.map((l) => l.querySelector('select').value);
+      linhas.forEach((l, i) => {
+        const sel = l.querySelector('select');
+        const livres = opcoes.filter((o) => o.id === escolhidos[i] || !escolhidos.includes(o.id));
+        sel.innerHTML = '<option value="">Selecione o item…</option>' + livres.map((o) => `<option value="${esc(o.id)}">${esc(o.texto)}</option>`).join('');
+        sel.value = livres.some((o) => o.id === escolhidos[i]) ? escolhidos[i] : '';
+      });
+      const botao = document.querySelector(`[data-p1-adicionar="${lista}"]`);
+      botao.disabled = linhas.length >= opcoes.length;
+      botao.title = opcoes.length ? '' : lista === 'retirados' ? 'Nenhum produto cadastrado (Painel → Gestão → Bonificação semanal)' : 'Este P1 não tem itens com ele';
+    });
+    mostrarLancamentoP1();
+  }
+
+  // Linhas de um dos campos: [{ id, quantidade }]. Linha sem item e sem quantidade é ignorada.
+  function lerP1Lista(lista, conferir) {
+    const itens = [];
+    $(`p1-${lista}`).querySelectorAll('.linha-p1-lancamento').forEach((l) => {
+      const id = l.querySelector('select').value;
+      const campo = l.querySelector('input');
+      const quantidade = campo.validity.badInput ? NaN : Number(campo.value || 0);
+      if (!id && !campo.value && !campo.validity.badInput) return;
+      if (conferir && !id) throw new Error(`Selecione o item em "Itens ${lista}".`);
+      if (conferir && !(Number.isInteger(quantidade) && quantidade >= 1 && quantidade <= 999999)) throw new Error(`Informe a quantidade (número inteiro) em "Itens ${lista}".`);
+      if (id) itens.push({ id, quantidade: quantidade > 0 ? quantidade : 0 });
+    });
+    return itens;
+  }
+
+  // Junta usados e perdidos por item e confere com o que está com o P1.
+  function lerContaP1(conferir) {
+    const conta = new Map();
+    ['usados', 'perdidos'].forEach((lista) => lerP1Lista(lista, conferir).forEach((x) => {
+      conta.set(x.id, { id: x.id, usados: 0, perdidos: 0, ...conta.get(x.id), [lista]: x.quantidade });
+    }));
+    return [...conta.values()].map((x) => {
+      const tem = emMaos().find((i) => i.id === x.id) || { nome: 'Item', saldo: 0 };
+      if (conferir && x.usados + x.perdidos > Number(tem.saldo)) throw new Error(`${tem.nome}: usados + perdidos somam ${numero(x.usados + x.perdidos)}, mas só ${numero(tem.saldo)} estão com o P1.`);
+      return { ...x, nome: tem.nome, resta: Number(tem.saldo) - x.usados - x.perdidos };
+    });
+  }
+
+  // O que está com o P1 e o efeito do lançamento. O banco confere de novo ao registrar.
+  function mostrarLancamentoP1() {
+    const p1 = p1Escolhido();
+    const pessoa = pessoaP1();
+    const itens = emMaos();
+    $('p1-em-maos').textContent = !p1 || !p1Semana ? '' : itens.length
+      ? `🎒 Com ${p1.nome}: ${itens.map((x) => `${numero(x.saldo)}× ${x.nome}`).join(', ')} (${formatarValor(pessoa.pendente)})` : `🎒 ${p1.nome} não tem itens da facção com ele.`;
+    const resumo = $('p1-resumo-lancamento');
+    let texto = '';
+    let passou = false;
+    if (tipoP1() === 'retirada') {
+      const total = lerP1Lista('retirados').reduce((s, x) => s + x.quantidade * Number((p1Itens.find((p) => p.id === x.id) || {}).preco || 0), 0);
+      const limite = Number(p1Semana && p1Semana.limite) || 0;
+      const resta = limite - Number((pessoa && pessoa.pego) || 0);
+      passou = limite > 0 && total > resta;
+      texto = [total > 0 && `💸 Total ${formatarValor(total)}`,
+        limite > 0 && p1 && `${passou ? '⛔ passa do limite: ' : ''}${p1.nome} ainda pode pegar ${formatarValor(Math.max(resta, 0))} de ${formatarValor(limite)} nesta semana`].filter(Boolean).join(' · ');
+      $('p1-divisao').textContent = '';
+    } else {
+      const conta = lerContaP1();
+      passou = conta.some((x) => x.resta < 0);
+      const depois = itens.map((i) => conta.find((x) => x.id === i.id) || { nome: i.nome, resta: Number(i.saldo) }).filter((x) => x.resta !== 0);
+      texto = conta.length ? `🧾 Depois desta entrada: ${depois.length ? `fica com ${depois.map((x) => (x.resta < 0 ? `⛔ ${x.nome} (passa em ${numero(-x.resta)})` : `${numero(x.resta)}× ${x.nome}`)).join(', ')}` : '✅ contas em dia'}` : '';
+      const valor = lerValor($('p1-valor').value);
+      const bonus = Math.round(Math.round(valor > 0 ? valor : 0) * Number(cfg.percentual_p1 || 0));
+      $('p1-divisao').textContent = bonus > 0 && p1 ? `🎁 Bônus ${formatarValor(bonus)} para ${p1.nome}${metaTexto(cfg.meta_p1)}` : '';
+    }
+    resumo.textContent = texto;
+    resumo.classList.toggle('passou', passou);
+  }
+
+  function ajustarTipoP1() {
+    const retirada = tipoP1() === 'retirada';
+    $('p1-campos-retirada').hidden = !retirada;
+    $('p1-campos-entrada').hidden = retirada;
+    $('p1-salvar').textContent = retirada ? '📦 Registrar retirada' : '💵 Registrar entrada';
+    $('p1-regra').textContent = retirada
+      ? 'Itens que o P1 pega da facção para bater a meta. Entram como custo no relatório e ficam com ele até prestar contas.'
+        + (Number(cfg.limite_itens_p1) > 0 ? ` Limite de ${formatarValor(cfg.limite_itens_p1)} por P1, por semana (segunda a domingo).` : '')
+      : `Dinheiro sujo que o P1 trouxe e quantos itens usou e perdeu. Bônus de ${pctTexto(cfg.percentual_p1)} no pagamento da semana.`
+        + (Number(cfg.meta_p1) > 0 ? ` Meta semanal de ${formatarValor(cfg.meta_p1)}: só recebe se a soma das entradas da semana atingir a meta.` : '');
+    if (retirada && !$('p1-retirados').children.length) adicionarP1Item('retirados');
+    erro('p1-erro', '');
+    mostrarLancamentoP1();
+  }
+  document.querySelectorAll('input[name="p1-tipo"]').forEach((i) => i.addEventListener('change', ajustarTipoP1));
+  $('form-p1').addEventListener('click', (e) => {
+    const mais = e.target.closest('[data-p1-adicionar]');
+    if (mais) adicionarP1Item(mais.dataset.p1Adicionar).querySelector('select').focus();
+    const menos = e.target.closest('[data-p1-remover]');
+    if (menos) { menos.closest('.linha-p1-lancamento').remove(); atualizarOpcoesP1(); }
+  });
+  $('form-p1').addEventListener('input', (e) => {
+    if (e.target.matches('.linha-p1-lancamento select')) atualizarOpcoesP1();
+    else if (e.target.matches('.linha-p1-lancamento input, #p1-valor')) mostrarLancamentoP1();
+  });
+
+  $('form-p1').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const retirada = tipoP1() === 'retirada';
+    const p1 = p1Escolhido();
+    const valor = lerValor($('p1-valor').value);
+    const observacao = $('p1-observacao').value.trim() || null;
+    let itens;
+    if (!p1) return erro('p1-erro', 'Informe o P1.');
+    try { itens = retirada ? lerP1Lista('retirados', true) : lerContaP1(true).map(({ id, usados, perdidos }) => ({ id, usados, perdidos })); } catch (x) { return erro('p1-erro', x.message); }
+    if (retirada && !itens.length) return erro('p1-erro', 'Selecione pelo menos um item e a quantidade.');
+    if (!retirada && (!(valor >= 0) || (valor === 0 && !itens.length))) return erro('p1-erro', 'Informe o dinheiro sujo ganho ou os itens usados e perdidos.');
+    erro('p1-erro', '');
+    $('p1-salvar').disabled = true;
+    const { data, error } = retirada
+      ? await db.rpc('registrar_retirada_p1', { p_itens: itens, p_p1: p1, p_observacao: observacao })
+      : await db.rpc('registrar_meta_p1', { p_valor: valor, p_observacao: observacao, p_p1: p1, p_itens: itens });
+    $('p1-salvar').disabled = false;
+    if (error) return erro('p1-erro', BD.mensagemErro(error));
+    $('p1-valor').value = '';
+    $('p1-observacao').value = '';
+    ['retirados', 'usados', 'perdidos'].forEach((l) => { $(`p1-${l}`).innerHTML = ''; });
+    seletorP1.limpar();
+    ajustarTipoP1();
+    BD.toast(retirada ? `📦 Retirada #${data.numero} registrada: ${formatarValor(data.valor)} para ${data.p1}.`
+      : `💵 Entrada de P1 #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)} para ${data.p1}` : ''}.`, 'ok');
+    carregarP1Semana();
+    carregar();
+  });
 
   let semanaSeq = 0;
   async function carregarP1Semana() {
@@ -609,7 +716,7 @@
     if (n !== semanaSeq) return;
     const { data, error } = vista || atual;
     if (!atual.error) p1Semana = atual.data;
-    mostrarRetirada();
+    atualizarOpcoesP1();
     if (error) { $('p1-semana-lista').innerHTML = `<p class="status erro">${esc(BD.mensagemErro(error))}</p>`; return; }
     const meta = Number(data.meta);
     const limite = Number(data.limite);
@@ -626,29 +733,13 @@
         <p>💵 Entregue: <strong>${formatarValor(x.entregue)}</strong>${meta > 0 ? ` de ${formatarValor(meta)}` : ''}</p>${barra(x.entregue, meta)}
         <p>📦 Itens pegos: <strong>${formatarValor(x.pego)}</strong>${limite > 0 ? ` de ${formatarValor(limite)}` : ''}</p>${barra(x.pego, limite)}
         <p>${lucroTexto(Number(x.entregue) - Number(x.pego))}</p>
+        ${(x.itens || []).length ? `<div class="tabela-wrap"><table class="p1-conta"><thead><tr><th>Item</th><th class="num">Pegou</th><th class="num">Usou</th><th class="num">Perdeu</th><th class="num">Com ele</th></tr></thead>
+          <tbody>${x.itens.map((i) => `<tr><td>${esc(i.nome)}</td><td class="num">${numero(i.retirados)}</td><td class="num">${numero(i.usados)}</td><td class="num">${numero(i.perdidos)}</td><td class="num"><strong>${numero(i.saldo)}</strong></td></tr>`).join('')}</tbody></table></div>
+        <p>${Number(x.pendente) > 0 ? `🧾 Falta prestar contas de <strong>${formatarValor(x.pendente)}</strong> em itens` : '✅ Contas em dia'}</p>` : ''}
       </article>`;
     }).join('') : '<p class="vazio">Nenhuma entrada nem item pego na semana.</p>';
   }
   document.querySelectorAll('input[name="p1-semana"]').forEach((i) => i.addEventListener('change', carregarP1Semana));
-
-  $('form-retirada').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const itens = lerRetirada();
-    const p1 = retiradaP1();
-    if (!p1) return erro('retirada-erro', 'Informe o P1 (o membro que pegou os itens).');
-    if (!itens.length) return erro('retirada-erro', 'Informe a quantidade de pelo menos um item.');
-    if (itens.some((x) => !Number.isInteger(x.quantidade) || x.quantidade < 1 || x.quantidade > 999999)) return erro('retirada-erro', 'As quantidades devem ser números inteiros de 1 a 999.999.');
-    erro('retirada-erro', '');
-    $('retirada-salvar').disabled = true;
-    const { data, error } = await db.rpc('registrar_retirada_p1', { p_itens: itens, p_p1: p1, p_observacao: $('retirada-observacao').value.trim() || null });
-    $('retirada-salvar').disabled = false;
-    if (error) return erro('retirada-erro', BD.mensagemErro(error));
-    $('form-retirada').reset();
-    seletorRetirada.limpar();
-    BD.toast(`📦 Itens #${data.numero} registrados: ${formatarValor(data.valor)} para ${data.p1}.`, 'ok');
-    carregarP1Semana();
-    carregar();
-  });
 
   // ---------------------------------------------------------------- membros do Discord
   // Lista: membros do servidor do Discord (pelo apelido no servidor, lidos pelo bot) + cadastrados no site; ao digitar,
@@ -830,22 +921,7 @@
     prefixo: 'p1-membro',
     unico: true,
     padrao: () => `<button type="button" class="participante-chip participante-responsavel participante-trocar" data-editar title="Clique para escolher outro P1">🎯 ${esc((perfil && (perfil.nome || perfil.apelido)) || 'Você')} <small>✏️ trocar</small></button>`,
-    aoMudar: (sel) => {
-      const valor = lerValor($('p1-valor').value);
-      const bonus = Math.round(Math.round(valor > 0 ? valor : 0) * Number(cfg.percentual_p1 || 0));
-      const p1 = sel.lista[0] || eu();
-      $('p1-divisao').textContent = bonus > 0 && p1 ? `🎁 Bônus ${formatarValor(bonus)} para ${p1.nome}${metaTexto(cfg.meta_p1)}` : '';
-    },
-  });
-
-  // P1 que pegou os itens da facção: mesmo funcionamento do P1 da entrada.
-  let seletorRetirada = null;
-  const retiradaP1 = () => (seletorRetirada && seletorRetirada.lista[0]) || eu();
-  seletorRetirada = criarSeletor({
-    prefixo: 'retirada-membro',
-    unico: true,
-    padrao: () => `<button type="button" class="participante-chip participante-responsavel participante-trocar" data-editar title="Clique para escolher outro P1">🎯 ${esc((perfil && (perfil.nome || perfil.apelido)) || 'Você')} <small>✏️ trocar</small></button>`,
-    aoMudar: mostrarRetirada,
+    aoMudar: () => { if (perfil) atualizarOpcoesP1(); },
   });
 
   // ---------------------------------------------------------------- cancelar
@@ -858,10 +934,10 @@
     $('cancelar-registro-confirmar').textContent = $('cancelar-registro-titulo').textContent;
     $('cancelar-registro-info').textContent = tipo === 'agenda' ? `Ação #${r.numero} — ${r.nome}, de ${r.responsavel.nome}`
       : tipo === 'acao' ? `Ação #${r.numero} — ${r.nome} (${formatarValor(r.valor)}), de ${r.vendedor_nome}`
-        : tipo === 'retirada' ? `Itens pegos #${r.numero} (${formatarValor(r.valor)}), por ${r.p1_nome}`
+        : tipo === 'retirada' ? `Retirada #${r.numero} (${formatarValor(r.valor)}), por ${r.p1_nome}`
         : `Entrada de P1 #${r.numero} (${formatarValor(r.valor)}), de ${r.vendedor_nome}`;
     $('cancelar-registro-efeito').textContent = tipo === 'agenda' ? 'A mensagem do Discord mostra o cancelamento e o motivo. Nada entra no relatório.'
-      : tipo === 'retirada' ? 'O registro deixa de contar no custo e no limite da semana.'
+      : tipo === 'retirada' ? 'Deixa de contar no custo, no limite da semana e nos itens que estão com o P1.'
       : 'O registro deixa de contar no relatório e no bônus da semana.';
     $('cancelar-registro-motivo').value = '';
     erro('cancelar-registro-erro', '');
@@ -905,7 +981,7 @@
     const r = b && registros[b.dataset.excluirTipo].find((x) => x.id === b.dataset.excluir);
     if (!r) return;
     excluindo = { tipo: b.dataset.excluirTipo, r };
-    $('excluir-registro-info').textContent = `${excluindo.tipo === 'acao' ? 'Ação' : excluindo.tipo === 'p1' ? 'Entrada de P1' : 'Itens pegos'} #${r.numero}${excluindo.tipo === 'acao' ? ` — ${r.nome}` : ''} (${formatarValor(r.valor)}), de ${r.p1_nome || r.responsavel_nome || r.vendedor_nome}`;
+    $('excluir-registro-info').textContent = `${excluindo.tipo === 'acao' ? 'Ação' : excluindo.tipo === 'p1' ? 'Entrada de P1' : 'Retirada'} #${r.numero}${excluindo.tipo === 'acao' ? ` — ${r.nome}` : ''} (${formatarValor(r.valor)}), de ${r.p1_nome || r.responsavel_nome || r.vendedor_nome}`;
     erro('excluir-registro-erro', '');
     BD.abrirModal($('modal-excluir-registro'));
   });

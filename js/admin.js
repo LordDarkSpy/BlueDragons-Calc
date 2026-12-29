@@ -288,6 +288,7 @@
     renderizarVendedores(r);
     renderizarMetas('rel-acoes', r.acao_metas, r.meta_acao, ac.bonus, 'Nenhuma ação no período.');
     renderizarMetas('rel-p1', r.p1_metas, r.meta_p1, p1.bonus, 'Nenhuma meta de P1 no período.', p1);
+    renderizarContasP1(r.p1_itens, p1.pendente);
     $('kpi-a-pagar').textContent = formatarValor(r.a_pagar ?? r.comissao);
 
     renderizarPagamentos(r);
@@ -382,6 +383,17 @@
       <tfoot><tr>${custos ? `<th colspan="2">Total</th><th class="num">${formatarValor(custos.valor)}</th><th class="num">${formatarValor(custos.custo)}</th><th class="num">${resultado(custos.lucro)}</th>${m > 0 ? '<th></th>' : ''}`
         : `<th colspan="${m > 0 ? 4 : 3}">Total de bônus</th>`}<th class="num">${formatarValor(bonusTotal || 0)}</th></tr></tfoot></table>`
       : `<p class="vazio">${vazio}</p>`;
+  }
+
+  // Itens da facção com os P1: o que cada um pegou, usou e perdeu na semana e o que ficou sem prestação de contas.
+  function renderizarContasP1(lista, pendente) {
+    const n = (x) => Number(x || 0).toLocaleString('pt-BR');
+    $('rel-p1-itens').innerHTML = (lista || []).length ? `<h3>🧾 Prestação de contas dos itens</h3><table>
+      <thead><tr><th>P1</th><th>Item</th><th class="num">Pegou</th><th class="num">Usou</th><th class="num">Perdeu</th><th class="num">Falta prestar contas</th></tr></thead>
+      <tbody>${lista.map((p) => p.itens.map((i, k) => `<tr><td>${k ? '' : `<strong>${esc(p.nome)}</strong>`}</td><td>${esc(i.nome)}</td>
+        <td class="num">${n(i.retirados)}</td><td class="num">${n(i.usados)}</td><td class="num">${n(i.perdidos)}</td>
+        <td class="num">${Number(i.saldo) > 0 ? `<span class="status erro">⚠️ ${n(i.saldo)} (${formatarValor(i.valor)})</span>` : '<span class="status ok">✅</span>'}</td></tr>`).join('')).join('')}</tbody>
+      <tfoot><tr><th colspan="5">Total sem prestação de contas</th><th class="num">${formatarValor(pendente || 0)}</th></tr></tfoot></table>` : '';
   }
 
   function renderizarPagamentos(r) {
@@ -518,6 +530,8 @@
       ...(r.acao_metas || []).map((x) => [x.nome, x.quantidade, x.entregue, x.atingiu ? 'Sim' : 'Não', x.bonus]), [],
       ['P1', 'Quantidade', 'Somado', 'Itens pegos', 'Lucro', 'Atingiu a meta', 'Bônus'],
       ...(r.p1_metas || []).map((x) => [x.nome, x.quantidade, x.entregue, x.custo || 0, x.lucro || 0, x.atingiu ? 'Sim' : 'Não', x.bonus]), [],
+      ['Itens dos P1', 'Item', 'Pegou', 'Usou', 'Perdeu', 'Falta prestar contas', 'Valor'],
+      ...(r.p1_itens || []).flatMap((p) => p.itens.map((i) => [p.nome, i.nome, i.retirados, i.usados, i.perdidos, i.saldo, i.valor])), [],
       ['Pagamentos', 'Comissão', 'Bônus ações', 'Bônus P1', 'Pagamento', 'Já pago', 'Situação'],
       ...r.por_vendedor.map((x) => [x.nome, x.comissao, x.bonus_acoes || 0, x.bonus_p1 || 0, aPagar(x), x.pago || 0,
         aPagar(x) <= 0 ? 'Sem valor' : Number(x.pendente) <= 0 ? 'Pago' : 'Pendente']), [],

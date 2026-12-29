@@ -468,6 +468,9 @@ create table if not exists public.p1_retiradas (
   cancelada_por text
 );
 create index if not exists p1_retiradas_data_idx on public.p1_retiradas (criado_em);
+-- O que o P1 usou e perdeu dos itens da facção na entrada: [{id, nome, preco, usados, perdidos}]. Os textos itens_pegos e
+-- itens_perdidos são das entradas antigas.
+alter table public.metas_p1 add column if not exists itens jsonb not null default '[]'::jsonb;
 
 -- Usuários: ID usado para receber o pagamento das comissões e última vez que viu as novidades.
 alter table public.vendedores add column if not exists id_pagamento text check (id_pagamento is null or length(id_pagamento) <= 40);
@@ -2814,6 +2817,54 @@ as $$
 $$;
 revoke execute on function public._p1_retiradas_de(timestamptz, timestamptz) from public, anon, authenticated;
 
+-- Conta de itens dos P1 até p_fim: o que cada um retirou da facção menos o que declarou como usado ou perdido nas entradas.
+-- retirados, usados e perdidos são os do período; saldo é o que está com o P1 (sem prestação de contas) em p_fim, mesmo que
+-- tenha sido retirado em semanas anteriores, pelo preço médio das retiradas.
+create or replace function public._p1_itens_resumo(p_ini timestamptz, p_fim timestamptz)
+returns table (chave text, discord_id text, nome text, item text, item_nome text, retirados numeric, usados numeric, perdidos numeric,
+               saldo numeric, valor_saldo numeric)
+language sql stable security definer
+set search_path = public
+as $$
+  with mov as (
+    select x.criado_em, x.p1_discord_id as did, x.p1_nome as p1, e->>'id' as item, e->>'nome' as item_nome,
+           (e->>'quantidade')::numeric as ret, 0::numeric as uso, 0::numeric as per, (e->>'quantidade')::numeric * (e->>'preco')::numeric as valor
+    from public.p1_retiradas x cross join lateral jsonb_array_elements(x.itens) e
+    where not x.cancelada and x.criado_em < p_fim
+    union all
+    select m.criado_em, m.p1_discord_id, m.p1_nome, e->>'id', e->>'nome', 0, (e->>'usados')::numeric, (e->>'perdidos')::numeric, 0
+    from public.metas_p1 m cross join lateral jsonb_array_elements(m.itens) e
+    where not m.cancelada and m.p1_nome is not null and m.criado_em < p_fim
+  ),
+  c as (
+    select p.chave, max(p.discord_id) as discord_id, max(p.nome) as nome, mov.item, max(mov.item_nome) as item_nome,
+           coalesce(sum(ret) filter (where criado_em >= p_ini), 0) as retirados, coalesce(sum(uso) filter (where criado_em >= p_ini), 0) as usados,
+           coalesce(sum(per) filter (where criado_em >= p_ini), 0) as perdidos, sum(ret - uso - per) as saldo,
+           sum(valor) / nullif(sum(ret), 0) as medio
+    from mov cross join lateral public._acao_partes(null, null, jsonb_build_array(jsonb_build_object('id', mov.did, 'nome', mov.p1)), 0) p
+    group by p.chave, mov.item
+  )
+  select c.chave, c.discord_id, c.nome, c.item, coalesce(i.nome, c.item_nome), c.retirados, c.usados, c.perdidos, c.saldo,
+         round(greatest(c.saldo, 0) * coalesce(c.medio, 0))
+  from c left join public.p1_itens i on i.id::text = c.item
+  where c.saldo <> 0 or c.retirados > 0 or c.usados > 0 or c.perdidos > 0;
+$$;
+revoke execute on function public._p1_itens_resumo(timestamptz, timestamptz) from public, anon, authenticated;
+
+-- A mesma conta, uma linha por P1, com os itens em lista.
+create or replace function public._p1_itens_pessoas(p_ini timestamptz, p_fim timestamptz)
+returns table (chave text, discord_id text, nome text, itens jsonb, valor_saldo numeric)
+language sql stable security definer
+set search_path = public
+as $$
+  select x.chave, max(x.discord_id), max(x.nome),
+         jsonb_agg(jsonb_build_object('id', x.item, 'nome', x.item_nome, 'retirados', x.retirados, 'usados', x.usados, 'perdidos', x.perdidos,
+                                      'saldo', x.saldo, 'valor', x.valor_saldo) order by x.item_nome),
+         sum(x.valor_saldo)
+  from public._p1_itens_resumo(p_ini, p_fim) x group by x.chave;
+$$;
+revoke execute on function public._p1_itens_pessoas(timestamptz, timestamptz) from public, anon, authenticated;
+
 -- Bônus das ações entre p_ini e p_fim, por pessoa (responsável e participantes). A meta (configuracoes.meta_acao) vale
 -- para a soma do dinheiro das ações de que a pessoa participou na semana inteira: se não atingir, a parte é 0.
 create or replace function public._acoes_partes(p_ini timestamptz, p_fim timestamptz)
@@ -2876,6 +2927,9 @@ as $$
   rp as (
     select x.* from periodo cross join lateral public._p1_retiradas_de(periodo.ini, periodo.fim) x
   ),
+  ip as (
+    select x.* from periodo cross join lateral public._p1_itens_pessoas(periodo.ini, periodo.fim) x
+  ),
   -- partes do bônus de cada ação (dividido igualmente entre o responsável e os participantes; só conta para quem
   -- atingiu a meta semanal de ações)
   ap as (
@@ -2915,7 +2969,10 @@ as $$
     'metas_p1', (select jsonb_build_object('quantidade', count(*), 'valor', coalesce(sum(valor), 0), 'bonus', coalesce(sum(parte), 0),
                                            'bonus_previsto', coalesce(sum(bonus), 0),
                                            'custo', (select coalesce(sum(valor), 0) from rp),
-                                           'lucro', coalesce(sum(valor), 0) - (select coalesce(sum(valor), 0) from rp)) from mpp),
+                                           'lucro', coalesce(sum(valor), 0) - (select coalesce(sum(valor), 0) from rp),
+                                           'pendente', (select coalesce(sum(valor_saldo), 0) from ip)) from mpp),
+    -- prestação de contas dos itens: por P1, o que retirou, usou e perdeu no período e o que ainda está com ele no fim
+    'p1_itens', coalesce((select jsonb_agg(jsonb_build_object('nome', nome, 'itens', itens, 'pendente', valor_saldo) order by valor_saldo desc, nome) from ip), '[]'::jsonb),
     'meta_p1', (select meta_p1 from public.configuracoes where id = 1),
     -- quanto cada P1 entregou na semana, se atingiu a meta e o custo do que pegou (quem só pegou itens também aparece)
     'p1_metas', coalesce((select jsonb_agg(jsonb_build_object('nome', z.nome, 'semana', z.semana, 'quantidade', z.quantidade, 'entregue', z.total_semana,
@@ -3151,6 +3208,8 @@ declare
   v_itens numeric;
   v_var text := '';
   v_linhas text;
+  v_movim text;   -- itens dos P1: movimento da semana
+  v_contas text;  -- P1 com itens sem prestação de contas
   v_campos jsonb;
   v_prev jsonb := '[]'::jsonb;
   v_embeds jsonb;
@@ -3234,7 +3293,8 @@ begin
   end if;
 
   -- Metas de P1: seção própria.
-  if coalesce((r->'metas_p1'->>'quantidade')::int, 0) > 0 or coalesce((r->'metas_p1'->>'custo')::numeric, 0) > 0 then
+  if coalesce((r->'metas_p1'->>'quantidade')::int, 0) > 0 or coalesce((r->'metas_p1'->>'custo')::numeric, 0) > 0
+     or jsonb_array_length(coalesce(r->'p1_itens', '[]')) > 0 then
     -- resultado de cada P1: dinheiro sujo - produtos pegos
     select public._col('Nome', 13) || public._col('Itens', 11, true) || public._col('Resultado', 12, true) || E'\n'
            || string_agg(public._col(e->>'nome', 13) || public._col(public._num((e->>'custo')::numeric), 11, true)
@@ -3242,6 +3302,26 @@ begin
            || case when count(*) > 20 then E'\n… e mais ' || (count(*) - 20) else '' end
       into v_linhas
       from jsonb_array_elements(coalesce(r->'p1_metas', '[]')) with ordinality t (e, ord);
+    -- movimento dos itens na semana, um bloco por P1
+    select string_agg(texto, E'\n' order by n) filter (where n <= 22) || case when count(*) > 22 then E'\n…' else '' end into v_movim
+      from (
+        select row_number() over (order by ord, k) as n, texto from (
+          select ord, 0::bigint as k, '> ' || left(e->>'nome', 30) as texto from jsonb_array_elements(coalesce(r->'p1_itens', '[]')) with ordinality t (e, ord)
+          union all
+          select ord, k, public._col(i->>'nome', 14) || public._col(i->>'retirados', 6, true) || public._col(i->>'usados', 6, true)
+                 || public._col(i->>'perdidos', 6, true) || public._col(i->>'saldo', 6, true)
+          from jsonb_array_elements(coalesce(r->'p1_itens', '[]')) with ordinality t (e, ord)
+          cross join lateral jsonb_array_elements(e->'itens') with ordinality u (i, k)) x) y;
+    v_movim := public._col('Item', 14) || public._col('Pegou', 6, true) || public._col('Usou', 6, true) || public._col('Perd.', 6, true)
+      || public._col('Falta', 6, true) || E'\n' || v_movim;
+    -- quem chegou ao fim da semana com itens sem prestação de contas
+    select string_agg(texto, E'\n' order by ord) filter (where ord <= 10) || case when count(*) > 10 then E'\n… e mais ' || (count(*) - 10) else '' end
+      into v_contas
+      from (select row_number() over (order by ord) as ord,
+                   left('**' || left(e->>'nome', 30) || '** · ' || public._formatar_valor((e->>'pendente')::numeric) || ' · '
+                     || (select string_agg((i->>'saldo') || '× ' || (i->>'nome'), ', ') from jsonb_array_elements(e->'itens') i where (i->>'saldo')::numeric > 0), 95) as texto
+            from jsonb_array_elements(coalesce(r->'p1_itens', '[]')) with ordinality t (e, ord)
+            where exists (select 1 from jsonb_array_elements(e->'itens') i where (i->>'saldo')::numeric > 0)) x;
     v_embeds := v_embeds || jsonb_build_array(jsonb_build_object(
       'title', '🎯 Relatório de P1',
       'description', public._descricao_meta(v_ini, v_fim, (r->>'meta_p1')::numeric, (r->>'percentual_bonus_p1')::numeric),
@@ -3255,7 +3335,11 @@ begin
           '**' || public._formatar_valor(abs(coalesce((r->'metas_p1'->>'lucro')::numeric, 0))) || '**'))
         || public._campo_tabela('👥 P1', public._tabela_metas(r->'p1_metas', (r->>'meta_p1')::numeric))
         || case when coalesce((r->'metas_p1'->>'custo')::numeric, 0) > 0
-                then public._campo_tabela('📦 Itens pegos × resultado', v_linhas) else '[]'::jsonb end));
+                then public._campo_tabela('📦 Itens pegos × resultado', v_linhas) else '[]'::jsonb end
+        || public._campo_tabela('🧾 Prestação de contas dos itens', v_movim)
+        || case when v_movim is null then '[]'::jsonb
+                else jsonb_build_array(public._campo(case when v_contas is null then '✅ Contas em dia' else '⚠️ Não prestaram contas' end,
+                                                     coalesce(v_contas, 'Todos os itens retirados foram usados ou perdidos.'), false)) end));
   end if;
 
   -- Pagamentos: o que falta pagar a cada pessoa, somando comissão e bônus (até 20 linhas).
@@ -3406,7 +3490,12 @@ begin
     'acao_metas', jsonb_build_array(
       jsonb_build_object('nome', 'Elite Exemplo 1', 'quantidade', 3, 'entregue', 240000, 'atingiu', true, 'bonus', 12000),
       jsonb_build_object('nome', 'Elite Exemplo 2', 'quantidade', 1, 'entregue', 60000, 'atingiu', false, 'bonus', 0)),
-    'metas_p1', jsonb_build_object('quantidade', 3, 'valor', 220000, 'bonus', 9000, 'custo', 95000, 'lucro', 125000),
+    'metas_p1', jsonb_build_object('quantidade', 3, 'valor', 220000, 'bonus', 9000, 'custo', 95000, 'lucro', 125000, 'pendente', 28000),
+    'p1_itens', jsonb_build_array(
+      jsonb_build_object('nome', 'P1 Exemplo 2', 'pendente', 28000, 'itens', jsonb_build_array(
+        jsonb_build_object('nome', 'C4', 'retirados', 10, 'usados', 2, 'perdidos', 1, 'saldo', 7, 'valor', 28000))),
+      jsonb_build_object('nome', 'P1 Exemplo 1', 'pendente', 0, 'itens', jsonb_build_array(
+        jsonb_build_object('nome', 'C4', 'retirados', 10, 'usados', 9, 'perdidos', 1, 'saldo', 0, 'valor', 0)))),
     'meta_p1', 100000, 'percentual_bonus_p1', 0.05,
     'p1_metas', jsonb_build_array(
       jsonb_build_object('nome', 'P1 Exemplo 1', 'quantidade', 2, 'entregue', 180000, 'atingiu', true, 'bonus', 9000, 'custo', 45000, 'lucro', 135000),
@@ -6322,6 +6411,10 @@ begin
     if m.itens_perdidos is not null then
       v_campos := v_campos || jsonb_build_object('name', '❌ Itens perdidos', 'value', left(m.itens_perdidos, 1024));
     end if;
+    if jsonb_array_length(m.itens) > 0 then
+      v_campos := v_campos || public._campo('📦 Itens da facção', (select left(string_agg((e->>'nome') || ' · usou ' || (e->>'usados')
+        || ' · perdeu ' || (e->>'perdidos'), E'\n' order by o), 1024) from jsonb_array_elements(m.itens) with ordinality x(e, o)), false);
+    end if;
     v_campos := v_campos || jsonb_build_array(
       jsonb_build_object('name', '💵 Dinheiro sujo', 'value', '**' || public._formatar_valor(m.valor) || '**', 'inline', true),
       jsonb_build_object('name', '🎁 Bônus (' || v_pct || ')', 'value', public._formatar_valor(m.bonus)
@@ -6948,11 +7041,13 @@ grant execute on function public.acao_itens_opcoes() to authenticated;
 grant execute on function public.testar_canal_escalacoes(text) to authenticated;
 grant execute on function public.ativar_botoes_escalacao(int) to authenticated;
 
--- Registra uma entrada da meta de P1 (itens pegos, itens perdidos e dinheiro sujo ganho) em nome de quem registra.
+-- Registra uma entrada da meta de P1: o dinheiro sujo e o que o P1 usou e perdeu dos itens da facção que estão com ele.
+-- p_p1: o P1 da entrada, {id (Discord, opcional), nome}; o bônus vai para ele. p_itens: [{id, usados, perdidos}], até o saldo dele.
+-- Valor 0 só com itens (ex.: perdeu tudo). Os textos de itens pegos e perdidos são da versão antiga da página.
 drop function if exists public.registrar_meta_p1(text, text, numeric, text);
--- p_p1: o P1 da entrada, {id (Discord, opcional), nome}; o bônus vai para ele. Itens pegos e perdidos são opcionais.
-create or replace function public.registrar_meta_p1(p_itens_pegos text, p_itens_perdidos text, p_valor numeric, p_observacao text default null,
-                                                    p_p1 jsonb default null)
+drop function if exists public.registrar_meta_p1(text, text, numeric, text, jsonb);
+create or replace function public.registrar_meta_p1(p_valor numeric, p_observacao text default null, p_p1 jsonb default null, p_itens jsonb default null,
+                                                    p_itens_pegos text default null, p_itens_perdidos text default null)
 returns jsonb
 language plpgsql volatile security definer
 set search_path = public
@@ -6964,14 +7059,45 @@ declare
   v_valor numeric := round(coalesce(p_valor, 0)); -- sem centavos
   v_pct numeric := coalesce((select percentual_bonus_p1 from public.configuracoes where id = 1), 0);
   v_p1 jsonb := public._participantes_limpos(jsonb_build_array(coalesce(p_p1, '{}'::jsonb)))->0;
+  v_chave text;
+  v_usou numeric;
+  v_perdeu numeric;
+  v_ids text[] := '{}';
+  v_itens jsonb := '[]'::jsonb;
+  e jsonb;
+  x record;
   m public.metas_p1;
 begin
   v_vendedor := public._exigir_vendedor();
   if not public.tem_permissao('registrar_p1') then raise exception 'Seu perfil não registra metas de P1.'; end if;
   if v_p1 is null then raise exception 'Informe o P1 (o membro que fez a entrada).'; end if;
-  if v_valor <= 0 or v_valor > 99999999999999 then raise exception 'Informe o dinheiro sujo ganho.'; end if;
-  insert into public.metas_p1 (itens_pegos, itens_perdidos, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, p1_discord_id, p1_nome)
-  values (v_pegos, v_perdidos, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct),
+  if jsonb_typeof(coalesce(p_itens, '[]'::jsonb)) <> 'array' then raise exception 'Itens inválidos.'; end if;
+
+  -- Uma movimentação de itens por vez: duas ao mesmo tempo não passam do saldo.
+  perform pg_advisory_xact_lock(hashtext('itens_p1'));
+  select p.chave into v_chave from public._acao_partes(null, null, jsonb_build_array(v_p1), 0) p limit 1;
+  for e in select y from jsonb_array_elements(coalesce(p_itens, '[]'::jsonb)) y loop
+    if coalesce(e->>'usados', '0') !~ '^[0-9]{1,6}$' or coalesce(e->>'perdidos', '0') !~ '^[0-9]{1,6}$' then
+      raise exception 'As quantidades usadas e perdidas devem ser números inteiros.';
+    end if;
+    v_usou := coalesce(e->>'usados', '0')::numeric;
+    v_perdeu := coalesce(e->>'perdidos', '0')::numeric;
+    continue when v_usou + v_perdeu = 0;
+    if e->>'id' = any (v_ids) then raise exception 'Há um item repetido.'; end if;
+    v_ids := v_ids || (e->>'id');
+    select * into x from public._p1_itens_resumo('-infinity', 'infinity') z where z.chave = v_chave and z.item = e->>'id';
+    if not found or x.saldo <= 0 then raise exception 'Um dos itens não está com %. Registre a retirada antes.', v_p1->>'nome'; end if;
+    if v_usou + v_perdeu > x.saldo then
+      raise exception '% só tem % de "%": usados + perdidos somam %.', v_p1->>'nome', x.saldo, x.item_nome, v_usou + v_perdeu;
+    end if;
+    v_itens := v_itens || jsonb_build_object('id', x.item, 'nome', x.item_nome, 'preco', round(x.valor_saldo / x.saldo), 'usados', v_usou, 'perdidos', v_perdeu);
+  end loop;
+  if v_valor < 0 or v_valor > 99999999999999 or (v_valor = 0 and jsonb_array_length(v_itens) = 0) then
+    raise exception 'Informe o dinheiro sujo ganho ou os itens usados e perdidos.';
+  end if;
+
+  insert into public.metas_p1 (itens_pegos, itens_perdidos, itens, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, p1_discord_id, p1_nome)
+  values (v_pegos, v_perdidos, v_itens, v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct),
           v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome), v_p1->>'id', v_p1->>'nome')
   returning * into m;
   perform public._notificar_registro('p1', m.id);
@@ -7019,8 +7145,8 @@ begin
     v_lista := v_lista || jsonb_build_object('id', i.id, 'nome', i.nome, 'quantidade', v_qtd, 'preco', i.preco);
   end loop;
 
-  -- Uma retirada por vez na semana: duas ao mesmo tempo não passam do limite.
-  perform pg_advisory_xact_lock(hashtext('retirada_p1:' || v_ini::text));
+  -- Uma movimentação de itens por vez: duas ao mesmo tempo não passam do limite.
+  perform pg_advisory_xact_lock(hashtext('itens_p1'));
   select p.chave into v_chave from public._acao_partes(null, null, jsonb_build_array(v_p1), 0) p limit 1;
   select coalesce(sum(x.valor), 0) into v_usado
     from public._p1_retiradas_de(v_ini::timestamp at time zone 'America/Sao_Paulo', (v_ini + 7)::timestamp at time zone 'America/Sao_Paulo') x
@@ -7040,7 +7166,8 @@ begin
 end;
 $$;
 
--- Situação de cada P1 na semana de p_dia (vazio = a atual): dinheiro sujo entregue × meta e itens pegos × limite.
+-- Situação de cada P1 na semana de p_dia (vazio = a atual): dinheiro sujo entregue × meta, itens pegos × limite e a conta dos
+-- itens (retirados, usados, perdidos e o que ainda está com ele).
 create or replace function public.p1_semana(p_dia date default null)
 returns jsonb
 language plpgsql stable security definer
@@ -7053,16 +7180,23 @@ declare
 begin
   if not public.tem_permissao('registrar_p1') then raise exception 'Seu perfil não vê as metas de P1.'; end if;
   return (
-    with x as (
+    with ip as (select * from public._p1_itens_pessoas(v_de, v_ate)),
+    x as (
       select m.chave, m.discord_id, m.nome, m.valor as entregue, 0::numeric as pego from public._metas_p1_partes(v_de, v_ate) m
       union all
       select t.chave, t.discord_id, t.nome, 0, t.valor from public._p1_retiradas_de(v_de, v_ate) t
+      union all -- quem só tem itens de semanas anteriores também aparece
+      select i.chave, i.discord_id, i.nome, 0, 0 from ip i
     ),
     y as (
-      select chave, max(discord_id) as discord_id, max(nome) as nome, sum(entregue) as entregue, sum(pego) as pego from x group by chave
+      select x.chave, max(x.discord_id) as discord_id, max(x.nome) as nome, sum(x.entregue) as entregue, sum(x.pego) as pego,
+             coalesce((select ip.itens from ip where ip.chave = x.chave), '[]'::jsonb) as itens,
+             coalesce((select ip.valor_saldo from ip where ip.chave = x.chave), 0) as pendente
+      from x group by x.chave
     )
     select jsonb_build_object('inicio', v_ini, 'fim', v_ini + 6, 'meta', coalesce(c.meta_p1, 0), 'limite', coalesce(c.limite_itens_p1, 0),
-      'pessoas', coalesce((select jsonb_agg(jsonb_build_object('id', y.discord_id, 'nome', y.nome, 'entregue', y.entregue, 'pego', y.pego)
+      'pessoas', coalesce((select jsonb_agg(jsonb_build_object('id', y.discord_id, 'nome', y.nome, 'entregue', y.entregue, 'pego', y.pego,
+                                                              'itens', y.itens, 'pendente', y.pendente)
                                             order by y.entregue desc, y.pego desc, y.nome) from y), '[]'::jsonb))
     from public.configuracoes c where c.id = 1);
 end;
@@ -7095,11 +7229,18 @@ begin
   end if;
   if length(v_motivo) < 3 then raise exception 'Informe o motivo do cancelamento.'; end if;
   if length(v_motivo) > 300 then raise exception 'O motivo pode ter no máximo 300 caracteres.'; end if;
-  -- Retirada de P1: não entra no pagamento, então só sai do limite da semana.
+  -- Retirada de P1: não entra no pagamento; sai do custo, do limite e do que está com o P1 (só se ele ainda não usou nem perdeu).
   if p_tipo = 'retirada' then
+    perform pg_advisory_xact_lock(hashtext('itens_p1'));
     update public.p1_retiradas set cancelada = true, cancelada_em = now(), cancelada_motivo = v_motivo, cancelada_por = public._nome_logado()
       where id = p_id and not cancelada;
     if not found then raise exception 'Registro não encontrado ou já cancelado.'; end if;
+    if exists (select 1 from public.p1_retiradas t
+               cross join lateral public._acao_partes(null, null, jsonb_build_array(jsonb_build_object('id', t.p1_discord_id, 'nome', t.p1_nome)), 0) p
+               join public._p1_itens_resumo('-infinity', 'infinity') z on z.chave = p.chave and z.saldo < 0
+               where t.id = p_id) then
+      raise exception 'Parte destes itens já foi usada ou perdida em uma entrada. Cancele a entrada antes.';
+    end if;
     return;
   end if;
   if p_tipo = 'acao' then
@@ -7195,10 +7336,10 @@ as $$
 $$;
 
 revoke execute on function public._notificar_registro(text, uuid) from public, anon, authenticated;
-revoke execute on function public.registrar_meta_p1(text, text, numeric, text, jsonb) from public, anon;
+revoke execute on function public.registrar_meta_p1(numeric, text, jsonb, jsonb, text, text) from public, anon;
 revoke execute on function public.cancelar_registro(text, uuid, text) from public, anon;
 revoke execute on function public.registros_config() from public, anon;
-grant execute on function public.registrar_meta_p1(text, text, numeric, text, jsonb) to authenticated;
+grant execute on function public.registrar_meta_p1(numeric, text, jsonb, jsonb, text, text) to authenticated;
 grant execute on function public.cancelar_registro(text, uuid, text) to authenticated;
 grant execute on function public.registros_config() to authenticated;
 
