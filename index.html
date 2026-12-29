@@ -18,7 +18,6 @@
       <div class="topo-acoes">
         <button id="botao-novidades" type="button" class="botao botao-pequeno botao-novidades" aria-label="Novidades" hidden>🔔<span class="contador"></span></button>
         <a class="botao botao-pequeno" href="ranking.html" data-link-permissao="ver_ranking" hidden>🏆 Ranking</a>
-        <a class="botao botao-pequeno" href="vendas.html" data-link-permissao="ver_vendas" hidden>🧾 Vendas</a>
         <a class="botao botao-pequeno" href="lavagens.html" data-link-permissao="ver_lavagens" hidden>🏭 Fabricação</a>
         <a class="botao botao-pequeno" href="acoes.html#acao" data-link-permissao="registrar_acao" hidden>⚔️ Ações</a>
         <a class="botao botao-pequeno" href="acoes.html#p1" data-link-permissao="registrar_p1" hidden>🏎️ P1</a>
@@ -32,7 +31,8 @@
   <section id="sem-calculadora" class="cartao login-admin" hidden>
     <img class="modal-logo" src="img/logo.png" alt="" width="72" height="69">
     <h2 style="justify-content:center">Sem acesso à calculadora</h2>
-    <p class="modal-texto">O seu perfil não inclui a calculadora. Use os links acima ou peça à liderança para ajustar o seu perfil.</p>
+    <p class="modal-texto">O seu perfil não inclui a calculadora. Use os links desta página ou peça à liderança para ajustar o seu perfil.</p>
+    <a class="botao-secundario botao-bloco" href="vendas.html" data-link-permissao="ver_vendas" hidden>🧾 Histórico de vendas</a>
     <button id="sair-sem-calculadora" type="button" class="botao botao-bloco">Entrar com outra conta</button>
   </section>
 
@@ -105,6 +105,7 @@
       <p id="aviso-lavagem" class="dica aviso-lavagem" hidden></p>
       <p id="status" class="status" role="status" hidden></p>
       <button id="limpar" type="button" class="botao-secundario botao-bloco">Limpar tudo</button>
+      <a class="botao-secundario botao-bloco" href="vendas.html" data-link-permissao="ver_vendas" hidden>🧾 Histórico de vendas</a>
     </aside>
 
     <!-- Oculto por enquanto: para mostrar de novo, tire o hidden. -->

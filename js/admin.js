@@ -19,7 +19,7 @@
     { grupo: 'Páginas', itens: [
       { id: 'ver_calculadora', nome: '🧮 Calculadora (ver e simular)' },
       { id: 'ver_ranking', nome: '🏆 Ranking' },
-      { id: 'ver_vendas', nome: '🧾 Vendas (página de vendas)' },
+      { id: 'ver_vendas', nome: '🧾 Histórico de vendas (botão na calculadora)' },
       { id: 'ver_lavagens', nome: '🏭 Fabricação (filas de lavagem e de mochilas)' },
       { id: 'ver_painel', nome: '⚙️ Painel (entrar)' },
     ] },

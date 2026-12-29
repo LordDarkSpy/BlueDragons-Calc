@@ -5,10 +5,10 @@ Site estático (HTML/CSS/JS puro) hospedado no GitHub Pages, com banco de dados 
 Substitui a planilha "VENDAS MERCADO OCULTO" (abas SERRA, PENDRIVE, PAGAMENTO e Base Valores e Craft):
 
 - **Calculadora** (`index.html`): o vendedor entra com a conta do **Discord** (quem ainda não tem cadastro **pede o acesso** ali mesmo, com nome e ID para pagamento), escolhe **Pista** ou **Parceria**, monta o pedido e registra a venda (com uma tela de confirmação antes de gravar). Na parceria, o **cliente é o próprio parceiro**; na pista, o cliente é opcional. Perfis "só visualizar" simulam os valores sem registrar.
-- **Vendas** (`vendas.html`): histórico de vendas com filtros, exportação CSV e cancelamento/reativação com justificativa. Fica fora do painel: abre para os perfis com a permissão **Vendas**, e só os perfis com **Cancelar / reativar vendas** veem esses botões.
+- **Histórico de vendas** (`vendas.html`, botão **🧾 Histórico de vendas** na calculadora, embaixo de **Limpar tudo**): vendas com filtros, exportação CSV e cancelamento/reativação com justificativa. Fica fora do painel: abre para os perfis com a permissão **Histórico de vendas**, e só os perfis com **Cancelar / reativar vendas** veem esses botões.
 - **Ranking** (`ranking.html`): pódio e lista dos vendedores por total vendido, com a foto do Discord. Qualquer vendedor cadastrado vê; a comissão não aparece.
 - **Painel** (`admin.html`): relatório semanal (totais e seções separadas de **Vendedores**, **Ações**, **Metas de P1** e **Pagamentos**, que soma comissão e bônus, **craft usado**, lavagem de dinheiro e **previsão da próxima semana**: vendas esperadas de cada produto e craft previsto, pela média ponderada das últimas 4 semanas), cadastro de **usuários**, parcerias, produtos, gestão de **perfis** e do **agendamento do relatório semanal** (dia, horário e simulação, alterados pelo líder) e configuração do Discord (webhooks, bot e fórum, só o DEV).
-- **Perfis de acesso** (aba Gestão, só o líder altera): cada perfil escolhe as páginas (Calculadora, Ranking, Vendas, Painel), as abas do painel e as ações (**realizar vendas**, cadastrar/editar parcerias, encerrar, pagar, cancelar vendas, usuários, **aprovar pedidos de cadastro**, produtos). Sem **Realizar vendas**, a calculadora só simula. Cada usuário recebe um perfil no cadastro, e um perfil também pode vir de um **cargo do Discord**. O **perfil padrão** (começa como *Só calculadora (visualizar)*) vale para todo usuário cadastrado, soma com os outros e não pode ser excluído. Na primeira execução do `schema.sql`, os acessos antigos por cargo viram perfis e todos os cadastros recebem o perfil **Vendedor**.
+- **Perfis de acesso** (aba Gestão, só o líder altera): cada perfil escolhe as páginas (Calculadora, Ranking, Histórico de vendas, Painel), as abas do painel e as ações (**realizar vendas**, cadastrar/editar parcerias, encerrar, pagar, cancelar vendas, usuários, **aprovar pedidos de cadastro**, produtos). Sem **Realizar vendas**, a calculadora só simula. Cada usuário recebe um perfil no cadastro, e um perfil também pode vir de um **cargo do Discord**. O **perfil padrão** (começa como *Só calculadora (visualizar)*) vale para todo usuário cadastrado, soma com os outros e não pode ser excluído. Na primeira execução do `schema.sql`, os acessos antigos por cargo viram perfis e todos os cadastros recebem o perfil **Vendedor**.
 - **Notificações (🔔)**: ao entrar, cada usuário vê o que chegou desde a última visita. O 🔔 no topo reabre a lista dos últimos 30 dias.
   - Ao cadastrar, editar, encerrar ou reativar uma parceria, e ao cadastrar, editar ou excluir um produto, o painel pergunta **"Notificar alteração?"** (com mensagem adicional opcional). Sem confirmar, ninguém é avisado.
   - Quem recebe um pagamento de comissão recebe uma notificação só para ele.
@@ -41,7 +41,7 @@ Substitui a planilha "VENDAS MERCADO OCULTO" (abas SERRA, PENDRIVE, PAGAMENTO e 
 
 ```
 index.html           Calculadora de venda
-vendas.html          Histórico de vendas (fora do painel, pela permissão Vendas)
+vendas.html          Histórico de vendas (fora do painel, pela permissão Histórico de vendas)
 js/vendas.js         Lógica da página de vendas
 admin.html           Painel administrativo
 ranking.html         Ranking de vendedores (semana, semana passada, mês e geral)
