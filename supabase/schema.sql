@@ -438,6 +438,37 @@ create index if not exists metas_p1_data_idx on public.metas_p1 (criado_em);
 alter table public.metas_p1 add column if not exists p1_discord_id text;
 alter table public.metas_p1 add column if not exists p1_nome text check (p1_nome is null or length(p1_nome) <= 60);
 
+-- Produtos da facção que o P1 pega para bater a meta (ex.: C4 4.000, Ticket Corrida 5.500), cadastrados na Gestão
+-- (Bonificação semanal), e o limite semanal, em dinheiro, do que cada P1 pode pegar (0 = sem limite).
+alter table public.configuracoes add column if not exists limite_itens_p1 numeric(16, 0) not null default 0 check (limite_itens_p1 >= 0);
+create table if not exists public.p1_itens (
+  id uuid primary key default gen_random_uuid(),
+  nome text not null check (nome = btrim(nome) and length(nome) between 2 and 60),
+  preco numeric(16, 0) not null check (preco > 0),
+  ativo boolean not null default true,
+  ordem int not null default 0,
+  criado_em timestamptz not null default now()
+);
+create unique index if not exists p1_itens_nome_idx on public.p1_itens (lower(nome));
+-- Cada retirada guarda o nome e o preço dos itens: mudar o cadastro não altera as antigas.
+create table if not exists public.p1_retiradas (
+  id uuid primary key default gen_random_uuid(),
+  numero bigint generated always as identity,
+  p1_discord_id text,
+  p1_nome text not null check (length(p1_nome) <= 60),
+  itens jsonb not null,                                              -- [{id, nome, quantidade, preco}]
+  valor numeric(16, 0) not null check (valor > 0),                   -- soma de quantidade × preço
+  observacao text check (observacao is null or length(observacao) <= 300),
+  vendedor_id uuid references public.vendedores (id) on delete set null,
+  vendedor_nome text not null,
+  criado_em timestamptz not null default now(),
+  cancelada boolean not null default false,
+  cancelada_em timestamptz,
+  cancelada_motivo text,
+  cancelada_por text
+);
+create index if not exists p1_retiradas_data_idx on public.p1_retiradas (criado_em);
+
 -- Usuários: ID usado para receber o pagamento das comissões e última vez que viu as novidades.
 alter table public.vendedores add column if not exists id_pagamento text check (id_pagamento is null or length(id_pagamento) <= 40);
 alter table public.vendedores add column if not exists novidades_vistas_em timestamptz;
@@ -1258,6 +1289,22 @@ drop policy if exists metas_p1_leitura on public.metas_p1;
 create policy metas_p1_leitura on public.metas_p1 for select to authenticated
   using (public.tem_permissao('registrar_p1'));
 
+-- Produtos da facção: lê quem usa a aba Metas de P1 ou vê a Gestão; só o líder altera. Retiradas: gravação só pelas funções.
+alter table public.p1_itens enable row level security;
+alter table public.p1_retiradas enable row level security;
+revoke all on public.p1_itens, public.p1_retiradas from anon, authenticated;
+grant select, insert, update, delete on public.p1_itens to authenticated;
+grant select on public.p1_retiradas to authenticated;
+drop policy if exists p1_itens_leitura on public.p1_itens;
+create policy p1_itens_leitura on public.p1_itens for select to authenticated
+  using (public.tem_permissao('registrar_p1') or public.tem_permissao('ver_gestao'));
+drop policy if exists p1_itens_lider on public.p1_itens;
+create policy p1_itens_lider on public.p1_itens for all to authenticated
+  using (public._e_lider()) with check (public._e_lider());
+drop policy if exists p1_retiradas_leitura on public.p1_retiradas;
+create policy p1_retiradas_leitura on public.p1_retiradas for select to authenticated
+  using (public.tem_permissao('registrar_p1'));
+
 -- Configurações: os admins leem; só o líder altera (Discord, cargos de acesso e permissões).
 grant select, update on public.configuracoes to authenticated;
 drop policy if exists configuracoes_admin on public.configuracoes;
@@ -1275,8 +1322,8 @@ as $$
 begin
   -- Pelo site (usuário logado): fora a gestão (permissões, cargos de acesso, nome, moeda, comissão e agendamento do relatório), tudo é do DEV. (Jobs do banco não têm usuário.)
   if auth.uid() is not null and not public._e_dev()
-     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'meta_p1', 'meta_acao', 'percentual_membro', 'atualizado_em'])
-       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'meta_p1', 'meta_acao', 'percentual_membro', 'atualizado_em']) then
+     and (to_jsonb(new) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'meta_p1', 'limite_itens_p1', 'meta_acao', 'percentual_membro', 'atualizado_em'])
+       is distinct from (to_jsonb(old) - array['permissoes', 'cargos_admin', 'nome_organizacao', 'moeda', 'percentual_comissao', 'relatorio_automatico', 'relatorio_dia', 'relatorio_hora', 'lavagem_maquinas', 'lavagem_max_maquina', 'fabricacao_impressoras', 'fabricacao_max_impressora', 'fabricacao_segundos', 'fabricacao_produto_id', 'percentual_bonus_acao', 'percentual_bonus_p1', 'meta_p1', 'limite_itens_p1', 'meta_acao', 'percentual_membro', 'atualizado_em']) then
     raise exception 'Só o DEV pode alterar as configurações do Discord e do site.';
   end if;
   -- Gestão (líder): permissões, cargos que acessam o painel, nome da organização, moeda, comissão e agendamento do relatório.
@@ -1293,6 +1340,7 @@ begin
        or new.percentual_bonus_acao is distinct from old.percentual_bonus_acao
        or new.percentual_bonus_p1 is distinct from old.percentual_bonus_p1
        or new.percentual_membro is distinct from old.percentual_membro
+       or new.limite_itens_p1 is distinct from old.limite_itens_p1
        or new.meta_p1 is distinct from old.meta_p1 or new.meta_acao is distinct from old.meta_acao)
      and not public._e_lider() then
     raise exception 'Só o líder pode alterar a gestão de acessos e permissões.';
@@ -1301,7 +1349,7 @@ begin
   -- Troca de servidor: recomeça do zero. Apaga as vendas (ranking e relatórios saem delas), os pagamentos,
   -- as notificações (🔔), os webhooks e tudo do Discord antigo. Ficam produtos, parcerias, usuários e perfis.
   if new.discord_servidor_id is distinct from old.discord_servidor_id then
-    truncate public.venda_itens, public.vendas, public.pagamentos, public.novidades, public.acoes, public.metas_p1,
+    truncate public.venda_itens, public.vendas, public.pagamentos, public.novidades, public.acoes, public.metas_p1, public.p1_retiradas,
       public.acoes_agendadas, public.acoes_escalados restart identity;
     new.discord_canal_escalacoes := null;
     new.webhook_vendas := null;
@@ -2752,6 +2800,20 @@ as $$
 $$;
 revoke execute on function public._metas_p1_partes(timestamptz, timestamptz) from public, anon, authenticated;
 
+-- Retiradas de P1 entre p_ini e p_fim, com a mesma chave de pessoa das metas (cadastro, id do Discord ou nome).
+create or replace function public._p1_retiradas_de(p_ini timestamptz, p_fim timestamptz)
+returns table (chave text, discord_id text, nome text, valor numeric, semana date)
+language sql stable security definer
+set search_path = public
+as $$
+  select p.chave, p.discord_id, p.nome, x.valor,
+         public._inicio_semana((x.criado_em at time zone 'America/Sao_Paulo')::date)
+  from public.p1_retiradas x
+  cross join lateral public._acao_partes(null, null, jsonb_build_array(jsonb_build_object('id', x.p1_discord_id, 'nome', x.p1_nome)), 0) p
+  where not x.cancelada and x.criado_em >= p_ini and x.criado_em < p_fim;
+$$;
+revoke execute on function public._p1_retiradas_de(timestamptz, timestamptz) from public, anon, authenticated;
+
 -- Bônus das ações entre p_ini e p_fim, por pessoa (responsável e participantes). A meta (configuracoes.meta_acao) vale
 -- para a soma do dinheiro das ações de que a pessoa participou na semana inteira: se não atingir, a parte é 0.
 create or replace function public._acoes_partes(p_ini timestamptz, p_fim timestamptz)
@@ -2810,6 +2872,10 @@ as $$
   mpp as (
     select p.* from periodo cross join lateral public._metas_p1_partes(periodo.ini, periodo.fim) p
   ),
+  -- produtos da facção que cada P1 pegou: são o custo das metas de P1 (lucro = dinheiro sujo - custo; o bônus é à parte)
+  rp as (
+    select x.* from periodo cross join lateral public._p1_retiradas_de(periodo.ini, periodo.fim) x
+  ),
   -- partes do bônus de cada ação (dividido igualmente entre o responsável e os participantes; só conta para quem
   -- atingiu a meta semanal de ações)
   ap as (
@@ -2847,13 +2913,19 @@ as $$
                             from (select chave, semana, min(nome) nome, max(total_semana) total_semana, bool_or(atingiu) atingiu, sum(parte) parte, count(*) quantidade
                                   from ap group by chave, semana) z), '[]'::jsonb),
     'metas_p1', (select jsonb_build_object('quantidade', count(*), 'valor', coalesce(sum(valor), 0), 'bonus', coalesce(sum(parte), 0),
-                                           'bonus_previsto', coalesce(sum(bonus), 0)) from mpp),
+                                           'bonus_previsto', coalesce(sum(bonus), 0),
+                                           'custo', (select coalesce(sum(valor), 0) from rp),
+                                           'lucro', coalesce(sum(valor), 0) - (select coalesce(sum(valor), 0) from rp)) from mpp),
     'meta_p1', (select meta_p1 from public.configuracoes where id = 1),
-    -- quanto cada P1 entregou na semana e se atingiu a meta
+    -- quanto cada P1 entregou na semana, se atingiu a meta e o custo do que pegou (quem só pegou itens também aparece)
     'p1_metas', coalesce((select jsonb_agg(jsonb_build_object('nome', z.nome, 'semana', z.semana, 'quantidade', z.quantidade, 'entregue', z.total_semana,
-                                                              'atingiu', z.atingiu, 'bonus', z.parte) order by z.semana, z.total_semana desc)
-                          from (select chave, semana, min(nome) nome, max(total_semana) total_semana, bool_or(atingiu) atingiu, sum(parte) parte, count(*) quantidade
-                                from mpp group by chave, semana) z), '[]'::jsonb),
+                                                              'atingiu', z.atingiu, 'bonus', z.parte, 'custo', z.custo, 'lucro', z.total_semana - z.custo) order by z.semana, z.total_semana desc, z.custo desc)
+                          from (select chave, semana, min(nome) nome, max(total_semana) total_semana, bool_or(atingiu) atingiu, sum(parte) parte,
+                                       sum(entradas) quantidade, sum(custo) custo
+                                from (select chave, semana, nome, total_semana, atingiu, parte, 1 as entradas, 0::numeric as custo from mpp
+                                      union all
+                                      select chave, semana, nome, 0, coalesce((select meta_p1 from public.configuracoes where id = 1), 0) <= 0, 0, 0, valor from rp) u
+                                group by chave, semana) z), '[]'::jsonb),
     'percentual_bonus_acao', (select percentual_bonus_acao from public.configuracoes where id = 1),
     'percentual_bonus_p1', (select percentual_bonus_p1 from public.configuracoes where id = 1),
     'a_pagar', (select coalesce(sum(comissao), 0) from v) + (select coalesce(sum(parte), 0) from ap) + (select coalesce(sum(parte), 0) from mpp),
@@ -3162,7 +3234,14 @@ begin
   end if;
 
   -- Metas de P1: seção própria.
-  if coalesce((r->'metas_p1'->>'quantidade')::int, 0) > 0 then
+  if coalesce((r->'metas_p1'->>'quantidade')::int, 0) > 0 or coalesce((r->'metas_p1'->>'custo')::numeric, 0) > 0 then
+    -- resultado de cada P1: dinheiro sujo - produtos pegos
+    select public._col('Nome', 13) || public._col('Itens', 11, true) || public._col('Resultado', 12, true) || E'\n'
+           || string_agg(public._col(e->>'nome', 13) || public._col(public._num((e->>'custo')::numeric), 11, true)
+                || public._col(public._num((e->>'lucro')::numeric), 12, true), E'\n' order by ord) filter (where ord <= 20)
+           || case when count(*) > 20 then E'\n… e mais ' || (count(*) - 20) else '' end
+      into v_linhas
+      from jsonb_array_elements(coalesce(r->'p1_metas', '[]')) with ordinality t (e, ord);
     v_embeds := v_embeds || jsonb_build_array(jsonb_build_object(
       'title', '🎯 Relatório de P1',
       'description', public._descricao_meta(v_ini, v_fim, (r->>'meta_p1')::numeric, (r->>'percentual_bonus_p1')::numeric),
@@ -3170,8 +3249,13 @@ begin
       'fields', jsonb_build_array(
         public._campo('🎯 Entradas', '**' || (r->'metas_p1'->>'quantidade') || '**'),
         public._campo('💵 Dinheiro sujo', '**' || public._formatar_valor((r->'metas_p1'->>'valor')::numeric) || '**'),
-        public._campo('🎁 Bônus', public._formatar_valor((r->'metas_p1'->>'bonus')::numeric)))
-        || public._campo_tabela('👥 P1', public._tabela_metas(r->'p1_metas', (r->>'meta_p1')::numeric))));
+        public._campo('🎁 Bônus', public._formatar_valor((r->'metas_p1'->>'bonus')::numeric)),
+        public._campo('📦 Custo dos itens', public._formatar_valor(coalesce((r->'metas_p1'->>'custo')::numeric, 0))),
+        public._campo(case when coalesce((r->'metas_p1'->>'lucro')::numeric, 0) < 0 then '📉 Prejuízo' else '📈 Lucro' end,
+          '**' || public._formatar_valor(abs(coalesce((r->'metas_p1'->>'lucro')::numeric, 0))) || '**'))
+        || public._campo_tabela('👥 P1', public._tabela_metas(r->'p1_metas', (r->>'meta_p1')::numeric))
+        || case when coalesce((r->'metas_p1'->>'custo')::numeric, 0) > 0
+                then public._campo_tabela('📦 Itens pegos × resultado', v_linhas) else '[]'::jsonb end));
   end if;
 
   -- Pagamentos: o que falta pagar a cada pessoa, somando comissão e bônus (até 20 linhas).
@@ -3322,11 +3406,11 @@ begin
     'acao_metas', jsonb_build_array(
       jsonb_build_object('nome', 'Elite Exemplo 1', 'quantidade', 3, 'entregue', 240000, 'atingiu', true, 'bonus', 12000),
       jsonb_build_object('nome', 'Elite Exemplo 2', 'quantidade', 1, 'entregue', 60000, 'atingiu', false, 'bonus', 0)),
-    'metas_p1', jsonb_build_object('quantidade', 3, 'valor', 220000, 'bonus', 9000),
+    'metas_p1', jsonb_build_object('quantidade', 3, 'valor', 220000, 'bonus', 9000, 'custo', 95000, 'lucro', 125000),
     'meta_p1', 100000, 'percentual_bonus_p1', 0.05,
     'p1_metas', jsonb_build_array(
-      jsonb_build_object('nome', 'P1 Exemplo 1', 'quantidade', 2, 'entregue', 180000, 'atingiu', true, 'bonus', 9000),
-      jsonb_build_object('nome', 'P1 Exemplo 2', 'quantidade', 1, 'entregue', 40000, 'atingiu', false, 'bonus', 0)),
+      jsonb_build_object('nome', 'P1 Exemplo 1', 'quantidade', 2, 'entregue', 180000, 'atingiu', true, 'bonus', 9000, 'custo', 45000, 'lucro', 135000),
+      jsonb_build_object('nome', 'P1 Exemplo 2', 'quantidade', 1, 'entregue', 40000, 'atingiu', false, 'bonus', 0, 'custo', 50000, 'lucro', -10000)),
     'por_parceria', jsonb_build_array(
       jsonb_build_object('nome', 'Organização Alfa', 'quantidade', 8, 'total', round(v_total * 0.34)),
       jsonb_build_object('nome', 'Organização Beta', 'quantidade', 5, 'total', round(v_total * 0.28)),
@@ -4563,7 +4647,7 @@ begin
     'lavagens', (select count(*) from public.lavagens),
     'mochilas', (select count(*) from public.mochilas),
     'acoes', (select count(*) from public.acoes),
-    'metas_p1', (select count(*) from public.metas_p1),
+    'metas_p1', (select count(*) from public.metas_p1) + (select count(*) from public.p1_retiradas),
     'prints', (select count(*) from storage.objects where bucket_id = 'prints'),
     'imagens_parcerias', (select count(*) from storage.objects where bucket_id = 'parcerias'));
 end;
@@ -4651,6 +4735,9 @@ begin
     delete from public.metas_p1 where true;
     get diagnostics n = row_count;
     v_apagados := v_apagados || jsonb_build_object('metas_p1', n);
+    delete from public.p1_retiradas where true;
+    get diagnostics n = row_count;
+    v_apagados := v_apagados || jsonb_build_object('metas_p1', (v_apagados->>'metas_p1')::bigint + n);
   end if;
 
   return jsonb_build_object('apagados', v_apagados, 'arquivos', v_arquivos);
@@ -6157,6 +6244,7 @@ declare
   c public.configuracoes;
   a public.acoes;
   m public.metas_p1;
+  t public.p1_retiradas;
   v_url text;
   v_discord text;
   v_campos jsonb;
@@ -6204,6 +6292,24 @@ begin
       'color', case when a.vitoria then 3066993 when a.empate then 15774258 else 16735086 end,
       'fields', v_campos,
       'timestamp', to_char(a.criado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
+  elsif p_tipo = 'retirada' then
+    select * into t from public.p1_retiradas where id = p_id;
+    select discord_id into v_discord from public.vendedores where id = t.vendedor_id;
+    v_campos := jsonb_build_array(
+      public._campo('🎯 P1', coalesce('<@' || nullif(t.p1_discord_id, '') || '>', t.p1_nome)),
+      public._campo('💼 Total', '**' || public._formatar_valor(t.valor) || '**'),
+      public._campo('👤 Registrado por', coalesce('<@' || nullif(v_discord, '') || '>', t.vendedor_nome)),
+      public._campo('📦 Itens', (select left(string_agg((e->>'quantidade') || '× ' || (e->>'nome') || ' · '
+        || public._formatar_valor((e->>'quantidade')::numeric * (e->>'preco')::numeric), E'\n' order by o), 1024)
+        from jsonb_array_elements(t.itens) with ordinality x(e, o)), false));
+    if t.observacao is not null then
+      v_campos := v_campos || public._campo('📝 Observação', left(t.observacao, 1024), false);
+    end if;
+    v_corpo := jsonb_build_object(
+      'title', '📦 Retirada de P1 #' || t.numero,
+      'color', 2001151,
+      'fields', v_campos,
+      'timestamp', to_char(t.criado_em at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
   else
     select * into m from public.metas_p1 where id = p_id;
     select discord_id into v_discord from public.vendedores where id = m.vendedor_id;
@@ -6873,7 +6979,101 @@ begin
 end;
 $$;
 
--- Cancela uma ação (p_tipo 'acao') ou meta de P1 ('p1'), com motivo: sai do relatório e do pagamento.
+-- Registra os produtos da facção que o P1 pegou: p_itens [{id, quantidade}]. O preço é o do cadastro, e a soma da semana
+-- (segunda a domingo) de cada P1 não passa de configuracoes.limite_itens_p1 (0 = sem limite).
+create or replace function public.registrar_retirada_p1(p_itens jsonb, p_p1 jsonb, p_observacao text default null)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  v_vendedor public.vendedores;
+  v_p1 jsonb := public._participantes_limpos(jsonb_build_array(coalesce(p_p1, '{}'::jsonb)))->0;
+  v_ini date := public._inicio_semana((now() at time zone 'America/Sao_Paulo')::date);
+  v_limite numeric := coalesce((select limite_itens_p1 from public.configuracoes where id = 1), 0);
+  v_chave text;
+  v_usado numeric;
+  v_total numeric := 0;
+  v_qtd numeric;
+  v_lista jsonb := '[]'::jsonb;
+  v_ids uuid[] := '{}';
+  e jsonb;
+  i public.p1_itens;
+  t public.p1_retiradas;
+begin
+  v_vendedor := public._exigir_vendedor();
+  if not public.tem_permissao('registrar_p1') then raise exception 'Seu perfil não registra metas de P1.'; end if;
+  if v_p1 is null then raise exception 'Informe o P1 (o membro que pegou os itens).'; end if;
+  if jsonb_typeof(p_itens) is distinct from 'array' or jsonb_array_length(p_itens) = 0 then raise exception 'Informe a quantidade de pelo menos um item.'; end if;
+  for e in select x from jsonb_array_elements(p_itens) x loop
+    i := null;
+    select * into i from public.p1_itens where id::text = e->>'id' and ativo;
+    if i.id is null then raise exception 'Um dos itens não está mais disponível. Atualize a página.'; end if;
+    if i.id = any (v_ids) then raise exception 'O item "%" está repetido.', i.nome; end if;
+    if coalesce(e->>'quantidade', '') !~ '^[1-9][0-9]{0,5}$' then
+      raise exception 'A quantidade de "%" deve ser um número inteiro de 1 a 999.999.', i.nome;
+    end if;
+    v_qtd := (e->>'quantidade')::numeric;
+    v_ids := v_ids || i.id;
+    v_total := v_total + v_qtd * i.preco;
+    v_lista := v_lista || jsonb_build_object('id', i.id, 'nome', i.nome, 'quantidade', v_qtd, 'preco', i.preco);
+  end loop;
+
+  -- Uma retirada por vez na semana: duas ao mesmo tempo não passam do limite.
+  perform pg_advisory_xact_lock(hashtext('retirada_p1:' || v_ini::text));
+  select p.chave into v_chave from public._acao_partes(null, null, jsonb_build_array(v_p1), 0) p limit 1;
+  select coalesce(sum(x.valor), 0) into v_usado
+    from public._p1_retiradas_de(v_ini::timestamp at time zone 'America/Sao_Paulo', (v_ini + 7)::timestamp at time zone 'America/Sao_Paulo') x
+    where x.chave = v_chave;
+  if v_limite > 0 and v_usado + v_total > v_limite then
+    raise exception 'Passa do limite semanal de % em itens: % já pegou %, então ainda pode pegar %. Esta retirada soma %.',
+      public._formatar_valor(v_limite), v_p1->>'nome', public._formatar_valor(v_usado),
+      public._formatar_valor(greatest(v_limite - v_usado, 0)), public._formatar_valor(v_total);
+  end if;
+
+  insert into public.p1_retiradas (p1_discord_id, p1_nome, itens, valor, observacao, vendedor_id, vendedor_nome)
+  values (v_p1->>'id', v_p1->>'nome', v_lista, v_total, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''),
+          v_vendedor.id, coalesce(v_vendedor.nome_discord, v_vendedor.nome))
+  returning * into t;
+  perform public._notificar_registro('retirada', t.id);
+  return jsonb_build_object('id', t.id, 'numero', t.numero, 'valor', t.valor, 'p1', t.p1_nome, 'pego', v_usado + v_total, 'limite', v_limite);
+end;
+$$;
+
+-- Situação de cada P1 na semana de p_dia (vazio = a atual): dinheiro sujo entregue × meta e itens pegos × limite.
+create or replace function public.p1_semana(p_dia date default null)
+returns jsonb
+language plpgsql stable security definer
+set search_path = public
+as $$
+declare
+  v_ini date := public._inicio_semana(coalesce(p_dia, (now() at time zone 'America/Sao_Paulo')::date));
+  v_de timestamptz := v_ini::timestamp at time zone 'America/Sao_Paulo';
+  v_ate timestamptz := (v_ini + 7)::timestamp at time zone 'America/Sao_Paulo';
+begin
+  if not public.tem_permissao('registrar_p1') then raise exception 'Seu perfil não vê as metas de P1.'; end if;
+  return (
+    with x as (
+      select m.chave, m.discord_id, m.nome, m.valor as entregue, 0::numeric as pego from public._metas_p1_partes(v_de, v_ate) m
+      union all
+      select t.chave, t.discord_id, t.nome, 0, t.valor from public._p1_retiradas_de(v_de, v_ate) t
+    ),
+    y as (
+      select chave, max(discord_id) as discord_id, max(nome) as nome, sum(entregue) as entregue, sum(pego) as pego from x group by chave
+    )
+    select jsonb_build_object('inicio', v_ini, 'fim', v_ini + 6, 'meta', coalesce(c.meta_p1, 0), 'limite', coalesce(c.limite_itens_p1, 0),
+      'pessoas', coalesce((select jsonb_agg(jsonb_build_object('id', y.discord_id, 'nome', y.nome, 'entregue', y.entregue, 'pego', y.pego)
+                                            order by y.entregue desc, y.pego desc, y.nome) from y), '[]'::jsonb))
+    from public.configuracoes c where c.id = 1);
+end;
+$$;
+
+revoke execute on function public.registrar_retirada_p1(jsonb, jsonb, text) from public, anon;
+revoke execute on function public.p1_semana(date) from public, anon;
+grant execute on function public.registrar_retirada_p1(jsonb, jsonb, text) to authenticated;
+grant execute on function public.p1_semana(date) to authenticated;
+
+-- Cancela uma ação (p_tipo 'acao'), meta de P1 ('p1') ou retirada de itens de P1 ('retirada'), com motivo: sai do relatório e do pagamento.
 -- Como na venda, não dá para cancelar depois que o pagamento da semana de quem registrou foi feito.
 create or replace function public.cancelar_registro(p_tipo text, p_id uuid, p_motivo text)
 returns void
@@ -6895,6 +7095,13 @@ begin
   end if;
   if length(v_motivo) < 3 then raise exception 'Informe o motivo do cancelamento.'; end if;
   if length(v_motivo) > 300 then raise exception 'O motivo pode ter no máximo 300 caracteres.'; end if;
+  -- Retirada de P1: não entra no pagamento, então só sai do limite da semana.
+  if p_tipo = 'retirada' then
+    update public.p1_retiradas set cancelada = true, cancelada_em = now(), cancelada_motivo = v_motivo, cancelada_por = public._nome_logado()
+      where id = p_id and not cancelada;
+    if not found then raise exception 'Registro não encontrado ou já cancelado.'; end if;
+    return;
+  end if;
   if p_tipo = 'acao' then
     select vendedor_id, vendedor_nome, numero, criado_em into v_vendedor, v_nome, v_numero, v_criado from public.acoes where id = p_id and not cancelada;
   elsif p_tipo = 'p1' then
@@ -6953,7 +7160,8 @@ language sql stable security definer
 set search_path = public
 as $$
   select jsonb_build_object('percentual_acao', coalesce(c.percentual_bonus_acao, 0), 'percentual_p1', coalesce(c.percentual_bonus_p1, 0),
-                            'meta_acao', coalesce(c.meta_acao, 0), 'meta_p1', coalesce(c.meta_p1, 0))
+                            'meta_acao', coalesce(c.meta_acao, 0), 'meta_p1', coalesce(c.meta_p1, 0),
+                            'limite_itens_p1', coalesce(c.limite_itens_p1, 0))
   from (select 1) x left join public.configuracoes c on c.id = 1;
 $$;
 

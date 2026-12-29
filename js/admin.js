@@ -283,11 +283,11 @@
     $('kpi-acoes-detalhe').textContent = `${Number(ac.quantidade) || 0} ação(ões) · ${Number(ac.vitorias) || 0} vitória(s) · ${Number(ac.empates) || 0} empate(s) · custo ${formatarValor(ac.custo)} · ${Number(ac.lucro) < 0 ? 'prejuízo' : 'lucro'} ${formatarValor(Math.abs(Number(ac.lucro) || 0))} · bônus ${formatarValor(ac.bonus)} (${pctTexto(r.percentual_bonus_acao)})`
       + (Number(r.meta_acao) > 0 ? ` · meta ${formatarValor(r.meta_acao)}` : '');
     $('kpi-p1').textContent = formatarValor(p1.valor);
-    $('kpi-p1-detalhe').textContent = `${Number(p1.quantidade) || 0} entrada(s) · bônus ${formatarValor(p1.bonus)} (${pctTexto(r.percentual_bonus_p1)})`
+    $('kpi-p1-detalhe').textContent = `${Number(p1.quantidade) || 0} entrada(s) · custo ${formatarValor(p1.custo)} · ${Number(p1.lucro) < 0 ? 'prejuízo' : 'lucro'} ${formatarValor(Math.abs(Number(p1.lucro) || 0))} · bônus ${formatarValor(p1.bonus)} (${pctTexto(r.percentual_bonus_p1)})`
       + (Number(r.meta_p1) > 0 ? ` · meta ${formatarValor(r.meta_p1)}` : '');
     renderizarVendedores(r);
     renderizarMetas('rel-acoes', r.acao_metas, r.meta_acao, ac.bonus, 'Nenhuma ação no período.');
-    renderizarMetas('rel-p1', r.p1_metas, r.meta_p1, p1.bonus, 'Nenhuma meta de P1 no período.');
+    renderizarMetas('rel-p1', r.p1_metas, r.meta_p1, p1.bonus, 'Nenhuma meta de P1 no período.', p1);
     $('kpi-a-pagar').textContent = formatarValor(r.a_pagar ?? r.comissao);
 
     renderizarPagamentos(r);
@@ -367,16 +367,20 @@
   }
 
   // Ações e P1: quanto cada pessoa somou na semana e, se houver meta, se atingiu (só recebe o bônus quem atingiu).
-  function renderizarMetas(id, lista, meta, bonusTotal, vazio) {
+  // Com "custos" (P1): também o custo dos produtos pegos e o lucro ou prejuízo de cada um.
+  function renderizarMetas(id, lista, meta, bonusTotal, vazio, custos) {
+    const resultado = (v) => `<span class="status ${Number(v) < 0 ? 'erro' : 'ok'}">${Number(v) < 0 ? '📉 −' : '📈 '}${formatarValor(Math.abs(Number(v) || 0))}</span>`;
     const m = Number(meta) || 0;
     $(id).innerHTML = (lista || []).length
       ? `<table>
-      <thead><tr><th>Nome</th><th class="num">Qtd.</th><th class="num">Somado</th>${m > 0 ? '<th>Meta</th>' : ''}<th class="num">Bônus</th></tr></thead>
+      <thead><tr><th>Nome</th><th class="num">Qtd.</th><th class="num">Somado</th>${custos ? '<th class="num">Itens pegos</th><th class="num">Lucro / prejuízo</th>' : ''}${m > 0 ? '<th>Meta</th>' : ''}<th class="num">Bônus</th></tr></thead>
       <tbody>${lista.map((x) => `<tr><td><strong>${esc(x.nome)}</strong></td><td class="num">${Number(x.quantidade) || 0}</td>
         <td class="num">${formatarValor(x.entregue)}</td>
+        ${custos ? `<td class="num">${formatarValor(x.custo)}</td><td class="num">${resultado(x.lucro)}</td>` : ''}
         ${m > 0 ? `<td>${x.atingiu ? '<span class="status ok">✅ atingiu</span>' : `<span class="status erro">falta ${formatarValor(m - Number(x.entregue))}</span>`}</td>` : ''}
         <td class="num">${x.atingiu ? formatarValor(x.bonus) : '—'}</td></tr>`).join('')}</tbody>
-      <tfoot><tr><th colspan="${m > 0 ? 4 : 3}">Total de bônus</th><th class="num">${formatarValor(bonusTotal || 0)}</th></tr></tfoot></table>`
+      <tfoot><tr>${custos ? `<th colspan="2">Total</th><th class="num">${formatarValor(custos.valor)}</th><th class="num">${formatarValor(custos.custo)}</th><th class="num">${resultado(custos.lucro)}</th>${m > 0 ? '<th></th>' : ''}`
+        : `<th colspan="${m > 0 ? 4 : 3}">Total de bônus</th>`}<th class="num">${formatarValor(bonusTotal || 0)}</th></tr></tfoot></table>`
       : `<p class="vazio">${vazio}</p>`;
   }
 
@@ -507,13 +511,13 @@
       ['Total vendido', r.total], ['Vendas', r.quantidade],
       ['Com parceria', r.total_com_parceria], ['Pista', r.total_sem_parceria], ['Comissões', r.comissao],
       ['Ações (ganho)', r.acoes?.valor || 0], ['Custo dos itens perdidos nas ações', r.acoes?.custo || 0], ['Lucro das ações (ganho - custo)', r.acoes?.lucro || 0], ['Bônus de ações', r.acoes?.bonus || 0],
-      ['Metas P1 (dinheiro sujo)', r.metas_p1?.valor || 0], ['Bônus de P1', r.metas_p1?.bonus || 0], ['A pagar (comissões + bônus)', r.a_pagar ?? r.comissao], [],
+      ['Metas P1 (dinheiro sujo)', r.metas_p1?.valor || 0], ['Custo dos itens pegos pelos P1', r.metas_p1?.custo || 0], ['Lucro dos P1 (dinheiro sujo - custo)', r.metas_p1?.lucro || 0], ['Bônus de P1', r.metas_p1?.bonus || 0], ['A pagar (comissões + bônus)', r.a_pagar ?? r.comissao], [],
       ['Vendedor', 'Vendas', 'Total', 'Comissão'],
       ...r.por_vendedor.filter((x) => Number(x.quantidade) > 0).map((x) => [x.nome, x.quantidade, x.total, x.comissao]), [],
       ['Ações', 'Quantidade', 'Somado', 'Atingiu a meta', 'Bônus'],
       ...(r.acao_metas || []).map((x) => [x.nome, x.quantidade, x.entregue, x.atingiu ? 'Sim' : 'Não', x.bonus]), [],
-      ['P1', 'Quantidade', 'Somado', 'Atingiu a meta', 'Bônus'],
-      ...(r.p1_metas || []).map((x) => [x.nome, x.quantidade, x.entregue, x.atingiu ? 'Sim' : 'Não', x.bonus]), [],
+      ['P1', 'Quantidade', 'Somado', 'Itens pegos', 'Lucro', 'Atingiu a meta', 'Bônus'],
+      ...(r.p1_metas || []).map((x) => [x.nome, x.quantidade, x.entregue, x.custo || 0, x.lucro || 0, x.atingiu ? 'Sim' : 'Não', x.bonus]), [],
       ['Pagamentos', 'Comissão', 'Bônus ações', 'Bônus P1', 'Pagamento', 'Já pago', 'Situação'],
       ...r.por_vendedor.map((x) => [x.nome, x.comissao, x.bonus_acoes || 0, x.bonus_p1 || 0, aPagar(x), x.pago || 0,
         aPagar(x) <= 0 ? 'Sem valor' : Number(x.pendente) <= 0 ? 'Pago' : 'Pendente']), [],
@@ -1888,10 +1892,61 @@
     }
   }
 
+  // ---------------------------------------------------------------- produtos da facção para os P1 (Bonificação semanal)
+  let p1ItensOriginais = [];
+
+  const linhaP1Item = (x) => `<div class="linha-item linha-p1-item" data-p1-item="${esc(x.id || '')}">
+    <input type="text" class="item-nome" maxlength="60" placeholder="Produto (ex.: C4)" value="${esc(x.nome || '')}" autocomplete="off" aria-label="Produto">
+    <input type="text" class="p1-item-preco campo-valor" inputmode="numeric" maxlength="18" placeholder="Valor" value="${esc(numBR(x.preco))}" autocomplete="off" aria-label="Valor por unidade">
+    <label class="checkbox"><input type="checkbox" class="p1-item-ativo" ${x.ativo === false ? '' : 'checked'}> Ativo</label>
+    <button type="button" class="botao-perigo botao-pequeno" data-remover-p1-item aria-label="Remover produto">×</button></div>`;
+
+  async function carregarP1Itens() {
+    const { data, error } = await db.from('p1_itens').select('*').order('ordem').order('nome');
+    if (error) return erroNaTabela($('p1-itens'), error);
+    p1ItensOriginais = data || [];
+    $('p1-itens').innerHTML = p1ItensOriginais.map(linhaP1Item).join('');
+  }
+  $('p1-item-novo').addEventListener('click', () => {
+    $('p1-itens').insertAdjacentHTML('beforeend', linhaP1Item({}));
+    $('p1-itens').lastElementChild.querySelector('.item-nome').focus();
+  });
+  $('p1-itens').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-remover-p1-item]');
+    if (b) b.closest('[data-p1-item]').remove();
+  });
+
+  function lerP1Itens() {
+    const lista = [];
+    document.querySelectorAll('#p1-itens [data-p1-item]').forEach((l) => {
+      const nome = l.querySelector('.item-nome').value.replace(/\s+/g, ' ').trim();
+      const texto = l.querySelector('.p1-item-preco').value.trim();
+      if (!nome && !texto && !l.dataset.p1Item) return; // linha nova em branco
+      if (nome.length < 2) throw new Error('Dê um nome (2 letras ou mais) a cada produto dos P1.');
+      const preco = Math.round(lerValorBR(texto));
+      if (!(preco > 0)) throw new Error(`Informe o valor de "${nome}".`);
+      if (lista.some((x) => x.nome.toLowerCase() === nome.toLowerCase())) throw new Error(`O produto "${nome}" está repetido.`);
+      lista.push({ id: l.dataset.p1Item, nome, preco, ativo: l.querySelector('.p1-item-ativo').checked, ordem: (lista.length + 1) * 10 });
+    });
+    return lista;
+  }
+
+  async function salvarP1Itens(lista) {
+    const ficam = new Set(lista.map((x) => x.id));
+    for (const o of p1ItensOriginais.filter((x) => !ficam.has(x.id))) falhou(await db.from('p1_itens').delete().eq('id', o.id));
+    for (const { id, ...dados } of lista) {
+      const o = p1ItensOriginais.find((x) => x.id === id);
+      if (!o) falhou(await db.from('p1_itens').insert(dados));
+      else if (o.nome !== dados.nome || Number(o.preco) !== dados.preco || o.ativo !== dados.ativo || o.ordem !== dados.ordem) {
+        falhou(await db.from('p1_itens').update(dados).eq('id', id));
+      }
+    }
+  }
+
   async function carregarGestao() {
     const el = $('perfis-lista');
     el.innerHTML = '<p class="carregando">Carregando…</p>';
-    await Promise.all([carregarCargos(), carregarListasBase()]);
+    await Promise.all([carregarCargos(), carregarListasBase(), carregarP1Itens()]);
     await carregarMaquinas(); // depois dos produtos: as melhorias são por categoria
     mostrarMinimoMembro();
     perfisOriginais = JSON.parse(JSON.stringify(cache.perfis));
@@ -1901,8 +1956,8 @@
     $('gestao-somente-leitura').hidden = !leitura;
     $('aba-gestao').querySelectorAll('input, select, textarea').forEach((i) => { if (!i.closest('#form-notificacao')) i.disabled = leitura; });
     prepararNotificacao();
-    ['permissoes-salvar', 'perfil-novo', 'cfg-carregar-cargos', 'cfg-simulado'].forEach((id) => { $(id).hidden = leitura; });
-    document.querySelectorAll('[data-nova-maquina], [data-remover-maquina]').forEach((b) => { b.hidden = leitura; });
+    ['permissoes-salvar', 'p1-item-novo', 'perfil-novo', 'cfg-carregar-cargos', 'cfg-simulado'].forEach((id) => { $(id).hidden = leitura; });
+    document.querySelectorAll('[data-nova-maquina], [data-remover-maquina], [data-remover-p1-item]').forEach((b) => { b.hidden = leitura; });
     el.querySelectorAll('[data-remover-perfil]').forEach((btn) => { btn.hidden = leitura; });
     el.querySelectorAll('[data-perfil]').forEach((card) => aplicarRequisitos(card, leitura));
   }
@@ -2034,7 +2089,8 @@
     const metaP1 = Math.round(lerValorBR($('cfg-meta-p1').value));
     // Máquinas de lavagem e impressoras: cada uma com os seus valores.
     let maquinas;
-    try { maquinas = lerMaquinas(); } catch (erro) { return BD.toast(erro.message, 'erro'); }
+    let itensP1;
+    try { maquinas = lerMaquinas(); itensP1 = lerP1Itens(); } catch (erro) { return BD.toast(erro.message, 'erro'); }
     // Lavagem para membro: vazio = só o custo; informado, não pode ficar abaixo dele.
     const membro = $('cfg-membro').value === '' ? 0 : Number($('cfg-membro').value);
     const minimoMembro = custoMinimoMembro();
@@ -2069,6 +2125,7 @@
         }
       }
       await salvarMaquinas(maquinas);
+      await salvarP1Itens(itensP1);
       falhou(await db.from('configuracoes').update({
         nome_organizacao: $('cfg-nome').value.trim() || 'Blue Dragons',
         moeda: $('cfg-moeda').value || 'R$ ',
@@ -2081,6 +2138,7 @@
         percentual_bonus_p1: bonusP1 / 100,
         meta_acao: metaAcao,
         meta_p1: metaP1,
+        limite_itens_p1: Math.round(lerValorBR($('cfg-limite-p1').value)),
         atualizado_em: new Date().toISOString(),
       }).eq('id', 1));
       BD.moeda = $('cfg-moeda').value || 'R$ ';
@@ -2136,6 +2194,7 @@
     $('cfg-bonus-p1').value = Math.round(Number(data.percentual_bonus_p1 || 0) * 1000) / 10;
     $('cfg-meta-acao').value = Number(data.meta_acao) ? Number(data.meta_acao).toLocaleString('pt-BR') : '';
     $('cfg-meta-p1').value = Number(data.meta_p1) ? Number(data.meta_p1).toLocaleString('pt-BR') : '';
+    $('cfg-limite-p1').value = Number(data.limite_itens_p1) ? Number(data.limite_itens_p1).toLocaleString('pt-BR') : '';
     $('cfg-webhook-acoes').value = data.webhook_acoes || '';
     $('cfg-webhook-p1').value = data.webhook_p1 || '';
     $('cfg-canal-escalacoes').value = data.discord_canal_escalacoes || '';

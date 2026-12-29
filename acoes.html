@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Ações e P1 — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=53">
+<link rel="stylesheet" href="css/style.css?v=54">
 </head>
 <body>
 
@@ -106,6 +106,35 @@
     </section>
 
     <section id="registro-p1" class="painel" hidden>
+      <div class="cartao">
+        <h2>📅 Semana dos P1 <span id="p1-semana-periodo" class="dica"></span></h2>
+        <div class="seletor-parceria" role="radiogroup" aria-label="Semana">
+          <label><input type="radio" name="p1-semana" value="0" checked><span>Esta semana</span></label>
+          <label><input type="radio" name="p1-semana" value="7"><span>Semana passada</span></label>
+        </div>
+        <p id="p1-semana-total" class="acao-custo"></p>
+        <div id="p1-semana-lista" class="registro-lista"><p class="carregando">Carregando…</p></div>
+      </div>
+      <form id="form-retirada" class="cartao" novalidate>
+        <h2>📦 Registrar itens pegos da facção</h2>
+        <p class="dica" id="retirada-regra"></p>
+        <div class="participantes">
+          <label class="rotulo" for="retirada-membro-busca">🎯 P1 <span class="obrigatorio">*</span> <span class="opcional">(quem pegou os itens; clique no nome para escolher outro)</span></label>
+          <div id="retirada-membros" class="participantes-escolhidos"></div>
+          <div class="participantes-busca">
+            <input id="retirada-membro-busca" type="search" maxlength="60" autocomplete="off" placeholder="Digite para buscar o P1 no Discord…"
+              role="combobox" aria-expanded="false" aria-controls="retirada-membro-opcoes">
+            <ul id="retirada-membro-opcoes" class="participantes-opcoes" role="listbox" hidden></ul>
+          </div>
+        </div>
+        <span class="rotulo">Quantidade de cada item <span class="obrigatorio">*</span></span>
+        <div id="retirada-itens" class="editor-itens"><p class="carregando">Carregando…</p></div>
+        <label class="rotulo" for="retirada-observacao">Observação <span class="opcional">(opcional)</span></label>
+        <textarea id="retirada-observacao" maxlength="300" rows="2"></textarea>
+        <p id="retirada-resumo" class="acao-custo"></p>
+        <p id="retirada-erro" class="status erro" hidden></p>
+        <button id="retirada-salvar" type="submit" class="botao-primario botao-bloco">📦 Registrar itens pegos</button>
+      </form>
       <form id="form-p1" class="cartao" novalidate>
         <h2>🎯 Registrar entrada de P1</h2>
         <p class="dica" id="p1-regra"></p>
@@ -119,7 +148,7 @@
           </div>
           <p class="dica"><span id="p1-membros-fonte"></span> <button id="p1-membros-atualizar" type="button" class="botao botao-pequeno">🔄 Atualizar lista</button></p>
         </div>
-        <label class="rotulo" for="p1-pegos">Itens pegos <span class="opcional">(opcional)</span></label>
+        <label class="rotulo" for="p1-pegos">Itens pegos na entrada <span class="opcional">(opcional; os produtos da facção vão no formulário de cima)</span></label>
         <textarea id="p1-pegos" maxlength="500" rows="2" placeholder="Ex.: 3 Pendrive, 1 Colete…"></textarea>
         <label class="rotulo" for="p1-perdidos">Itens perdidos <span class="opcional">(opcional)</span></label>
         <textarea id="p1-perdidos" maxlength="500" rows="2" placeholder="Ex.: 1 Pistola…"></textarea>
@@ -134,8 +163,12 @@
         <button id="p1-salvar" type="submit" class="botao-primario botao-bloco">✅ Registrar entrada</button>
       </form>
       <div class="cartao">
-        <h2>Registros <span id="p1-resumo" class="dica"></span></h2>
+        <h2>🎯 Entradas <span id="p1-resumo" class="dica"></span></h2>
         <div id="p1-lista" class="registro-lista"><p class="carregando">Carregando…</p></div>
+      </div>
+      <div class="cartao">
+        <h2>📦 Itens pegos <span id="retirada-resumo-lista" class="dica"></span></h2>
+        <div id="retirada-lista" class="registro-lista"><p class="carregando">Carregando…</p></div>
       </div>
     </section>
 
@@ -217,6 +250,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/acoes.js?v=13"></script>
+<script src="js/acoes.js?v=14"></script>
 </body>
 </html>

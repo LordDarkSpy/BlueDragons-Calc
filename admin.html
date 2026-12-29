@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Painel — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=53">
+<link rel="stylesheet" href="css/style.css?v=54">
 </head>
 <body>
 
@@ -184,8 +184,13 @@
           <div><label class="rotulo" for="cfg-bonus-acao">⚔️ Elites de ação (%)</label><input id="cfg-bonus-acao" type="number" min="0" max="100" step="0.5"><p class="dica">Sobre o dinheiro ganho em cada ação, dividido entre o responsável e os participantes.</p></div>
           <div><label class="rotulo" for="cfg-meta-acao">⚔️ Meta semanal de ações</label><input id="cfg-meta-acao" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem meta"><p class="dica">Soma do dinheiro das ações de que a pessoa participou na semana.</p></div>
           <div><label class="rotulo" for="cfg-bonus-p1">🎯 Metas de P1 (%)</label><input id="cfg-bonus-p1" type="number" min="0" max="100" step="0.5"><p class="dica">Sobre o dinheiro sujo de cada entrada de P1, para o P1 informado.</p></div>
-          <div><label class="rotulo" for="cfg-meta-p1">🎯 Meta semanal de P1</label><input id="cfg-meta-p1" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem meta"><p class="dica">Soma do dinheiro sujo entregue pelo P1 na semana.</p></div>
+          <div><label class="rotulo" for="cfg-meta-p1">🎯 Meta semanal de P1</label><input id="cfg-meta-p1" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem meta"><p class="dica">Dinheiro sujo que cada P1 deve entregar até fechar a semana.</p></div>
+          <div><label class="rotulo" for="cfg-limite-p1">📦 Limite semanal de itens por P1</label><input id="cfg-limite-p1" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem limite"><p class="dica">Quanto, em dinheiro, cada P1 pode pegar dos produtos abaixo por semana. Ex.: 400.000.</p></div>
         </div>
+        <span class="rotulo">📦 Produtos que o P1 recebe da facção</span>
+        <p class="dica">O que o P1 pega para bater a meta (ex.: C4, Ticket Corrida). O valor entra como custo no relatório, para saber o lucro ou o prejuízo. Mudar o valor não altera o que já foi pego; desmarcado, o item some da aba Metas de P1.</p>
+        <div id="p1-itens" class="editor-itens"></div>
+        <button id="p1-item-novo" type="button" class="botao botao-pequeno">+ Adicionar produto</button>
       </div>
       <div class="cartao">
         <h2>🫧 Máquinas de lavagem <button type="button" class="botao-primario botao-pequeno" data-nova-maquina="lavagem">+ Máquina</button></h2>
@@ -351,7 +356,7 @@
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="lavagens"><span><strong>Fila de lavagem</strong> <span class="etiqueta" data-contagem="lavagens"></span><span class="dica">Todas as lavagens: na fila, em andamento, concluídas e canceladas.</span></span></label>
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="mochilas"><span><strong>Fila de craft</strong> <span class="etiqueta" data-contagem="mochilas"></span><span class="dica">Todos os pedidos da fila de craft (impressoras 3D).</span></span></label>
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="acoes"><span><strong>Ações</strong> <span class="etiqueta" data-contagem="acoes"></span><span class="dica">Ações registradas (e os bônus delas no relatório).</span></span></label>
-          <label class="checkbox expurgo-opcao"><input type="checkbox" value="metas_p1"><span><strong>Metas de P1</strong> <span class="etiqueta" data-contagem="metas_p1"></span><span class="dica">Entradas de P1 registradas (e os bônus delas no relatório).</span></span></label>
+          <label class="checkbox expurgo-opcao"><input type="checkbox" value="metas_p1"><span><strong>Metas de P1</strong> <span class="etiqueta" data-contagem="metas_p1"></span><span class="dica">Entradas de P1 e itens pegos da facção (com os bônus e os custos no relatório).</span></span></label>
         </div>
         <label class="rotulo" for="expurgo-confirmacao" style="margin-top:16px">Digite APAGAR para confirmar</label>
         <input id="expurgo-confirmacao" type="text" autocomplete="off" spellcheck="false" placeholder="APAGAR">
@@ -536,6 +541,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/admin.js?v=62"></script>
+<script src="js/admin.js?v=63"></script>
 </body>
 </html>
