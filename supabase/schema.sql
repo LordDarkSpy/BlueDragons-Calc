@@ -301,7 +301,7 @@ alter table public.acoes add column if not exists responsavel_nome text check (r
 alter table public.acoes add column if not exists itens jsonb not null default '[]'::jsonb;
 alter table public.acoes add column if not exists custo numeric(16, 2) not null default 0 check (custo >= 0);
 
--- Agendamento das ações: toda ação nasce aqui; ao fechar, vira um registro em public.acoes.
+-- Agendamento das ações: toda ação nasce aqui (a que já aconteceu nasce e fecha na hora); ao fechar, vira um registro em public.acoes.
 create table if not exists public.acoes_agendadas (
   id uuid primary key default gen_random_uuid(),
   numero bigint generated always as identity,
@@ -353,6 +353,8 @@ alter table public.acoes_itens add column if not exists perde text[] not null de
   check (perde <@ '{vitoria,empate,derrota}'::text[]);
 alter table public.acoes add column if not exists agendamento_id uuid references public.acoes_agendadas (id) on delete set null;
 create unique index if not exists acoes_agendamento_idx on public.acoes (agendamento_id) where agendamento_id is not null;
+-- Registrada já fechada (aconteceu sem escalação agendada): inicio_em é quando aconteceu e vale como data do registro.
+alter table public.acoes_agendadas add column if not exists ja_feita boolean not null default false;
 -- Só pelas funções (a página lê por agendamentos_lista).
 alter table public.acoes_agendadas enable row level security;
 alter table public.acoes_escalados enable row level security;
@@ -6935,10 +6937,11 @@ begin
     from public.acoes_escalados x where x.agendamento_id = g.id;
   v_outro := g.responsavel_discord_id is distinct from g.vendedor_discord_id;
   insert into public.acoes (nome, vitoria, empate, valor, observacao, percentual, bonus, vendedor_id, vendedor_nome, participantes,
-                            responsavel_discord_id, responsavel_nome, itens, custo, agendamento_id)
+                            responsavel_discord_id, responsavel_nome, itens, custo, agendamento_id, criado_em)
   values (g.nome, p_resultado = 'vitoria', p_resultado = 'empate', v_valor, nullif(left(btrim(coalesce(p_observacao, '')), 300), ''), v_pct, round(v_valor * v_pct),
           g.vendedor_id, g.vendedor_nome, v_part, case when v_outro then g.responsavel_discord_id end, case when v_outro then g.responsavel_nome end,
-          v_itens, (select coalesce(sum((e->>'perdidos')::numeric * (e->>'custo')::numeric), 0) from jsonb_array_elements(v_itens) e), g.id)
+          v_itens, (select coalesce(sum((e->>'perdidos')::numeric * (e->>'custo')::numeric), 0) from jsonb_array_elements(v_itens) e), g.id,
+          case when g.ja_feita then g.inicio_em else now() end)
   returning * into a;
   update public.acoes_agendadas set status = 'fechada', iniciada_em = coalesce(iniciada_em, now()), encerrada_em = now(), encerrada_por = public._nome_logado(),
     versao = versao + 1 where id = g.id;
@@ -6946,6 +6949,45 @@ begin
   perform public._escalacao_discord_tentar(g.id);
   return jsonb_build_object('id', a.id, 'numero', a.numero, 'bonus', a.bonus, 'custo', a.custo, 'lucro', a.valor - a.custo,
     'participantes', (select count(*) from public._acao_partes_de(a)), 'parte', (select min(parte) from public._acao_partes_de(a)));
+end;
+$$;
+
+-- Registra uma ação que já aconteceu, sem escalação agendada: cria o agendamento e já fecha com o resultado, sem postar
+-- escalação no Discord (o aviso no canal de ações sai normalmente). p_quando nulo = agora; só vale data da semana atual,
+-- porque o bônus conta na semana em que a ação aconteceu e as anteriores já fecharam. p_responsavel nulo = quem registra.
+create or replace function public.registrar_acao_feita(p_nome text, p_resultado text, p_valor numeric, p_quando timestamptz default null,
+                                                       p_itens jsonb default '[]'::jsonb, p_observacao text default null,
+                                                       p_responsavel jsonb default null, p_participantes jsonb default '[]'::jsonb)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  v public.vendedores;
+  v_nome text := regexp_replace(btrim(coalesce(p_nome, '')), '\s+', ' ', 'g');
+  v_resp jsonb := public._participantes_limpos(jsonb_build_array(coalesce(p_responsavel, '{}'::jsonb)))->0;
+  v_lista jsonb;
+  v_ini date := public._inicio_semana((now() at time zone 'America/Sao_Paulo')::date);
+  v_id uuid;
+begin
+  v := public._exigir_vendedor();
+  if not public.tem_permissao('registrar_acao') then raise exception 'Seu perfil não registra ações.'; end if;
+  if length(v_nome) not between 2 and 60 then raise exception 'Informe o nome da ação (de 2 a 60 caracteres).'; end if;
+  if p_quando > now() + interval '5 minutes' then raise exception 'A ação ainda não aconteceu: para uma data futura, agende.'; end if;
+  if (p_quando at time zone 'America/Sao_Paulo')::date < v_ini then
+    raise exception 'Só dá para registrar ações desta semana (desde %). Para contar uma mais antiga nesta semana, deixe a data vazia.', to_char(v_ini, 'DD/MM');
+  end if;
+  v_resp := coalesce(v_resp, jsonb_build_object('id', v.discord_id, 'nome', left(coalesce(v.nome_discord, v.nome), 60)));
+  v_lista := public._participantes_limpos(jsonb_build_array(v_resp) || case when jsonb_typeof(p_participantes) = 'array' then p_participantes else '[]'::jsonb end);
+  if jsonb_array_length(v_lista) > 100 then raise exception 'No máximo 100 participantes.'; end if;
+  insert into public.acoes_agendadas (nome, status, vagas, inicio_em, iniciada_em, ja_feita, vendedor_id, vendedor_nome, vendedor_discord_id,
+                                      responsavel_discord_id, responsavel_nome)
+  values (v_nome, 'andamento', jsonb_array_length(v_lista), least(coalesce(p_quando, now()), now()), least(coalesce(p_quando, now()), now()), true,
+          v.id, coalesce(v.nome_discord, v.nome), v.discord_id, v_resp->>'id', v_resp->>'nome')
+  returning id into v_id;
+  insert into public.acoes_escalados (agendamento_id, discord_id, nome, responsavel)
+  select v_id, e->>'id', e->>'nome', o = 1 from jsonb_array_elements(v_lista) with ordinality t(e, o) order by o;
+  return public.fechar_acao(v_id, p_resultado, p_valor, p_itens, p_observacao);
 end;
 $$;
 
@@ -7069,6 +7111,8 @@ grant execute on function public.escalar_pessoa(uuid, jsonb, bigint) to authenti
 grant execute on function public.iniciar_acao(uuid) to authenticated;
 grant execute on function public.cancelar_agendamento(uuid, text) to authenticated;
 grant execute on function public.fechar_acao(uuid, text, numeric, jsonb, text) to authenticated;
+revoke execute on function public.registrar_acao_feita(text, text, numeric, timestamptz, jsonb, text, jsonb, jsonb) from public, anon;
+grant execute on function public.registrar_acao_feita(text, text, numeric, timestamptz, jsonb, text, jsonb, jsonb) to authenticated;
 grant execute on function public.agendamentos_lista() to authenticated;
 grant execute on function public.acao_itens_opcoes() to authenticated;
 grant execute on function public.testar_canal_escalacoes(text) to authenticated;

@@ -57,18 +57,20 @@
           <div><label class="rotulo" for="acao-nome">Nome da ação <span class="obrigatorio">*</span></label>
             <input id="acao-nome" type="text" list="lista-nomes-acao" maxlength="60" autocomplete="off" placeholder="Ex.: Banco Central">
             <datalist id="lista-nomes-acao"></datalist></div>
-          <div><label class="rotulo" for="acao-vagas">Vagas <span class="obrigatorio">*</span> <span class="opcional">(com o responsável)</span></label>
+          <div id="acao-vagas-campo"><label class="rotulo" for="acao-vagas">Vagas <span class="obrigatorio">*</span> <span class="opcional">(com o responsável)</span></label>
             <input id="acao-vagas" type="number" min="1" max="100" step="1" autocomplete="off" placeholder="Ex.: 8"></div>
         </div>
         <span class="rotulo">Quando <span class="obrigatorio">*</span></span>
         <div class="seletor-parceria" role="radiogroup" aria-label="Quando">
           <label><input type="radio" name="acao-quando" value="agora" checked><span>⚡ Agora</span></label>
           <label><input type="radio" name="acao-quando" value="data"><span>📅 Data específica</span></label>
+          <label id="acao-quando-feita"><input type="radio" name="acao-quando" value="feita"><span>🏁 Já aconteceu</span></label>
         </div>
-        <div id="acao-data-campo" hidden><label class="rotulo" for="acao-data">Data e hora <span class="opcional">(horário de Brasília)</span></label>
+        <p id="acao-feita-dica" class="dica" hidden>Registra direto a ação que ocorreu sem escalação: escolha quem participou e, no próximo passo, informe o resultado, o dinheiro ganho e os itens. Nada é postado no canal de escalações.</p>
+        <div id="acao-data-campo" hidden><label class="rotulo" for="acao-data">Data e hora <span id="acao-data-opcional" class="opcional">(horário de Brasília)</span></label>
           <input id="acao-data" type="datetime-local"></div>
         <div class="participantes">
-          <label class="rotulo" for="acao-responsavel-busca">👑 Responsável <span class="opcional">(clique no nome para escolher outro; nesse caso quem agenda só participa se clicar em Participar no Discord)</span></label>
+          <label class="rotulo" for="acao-responsavel-busca">👑 Responsável <span id="acao-responsavel-dica" class="opcional"></span></label>
           <div id="acao-responsavels" class="participantes-escolhidos"></div>
           <div class="participantes-busca">
             <input id="acao-responsavel-busca" type="search" maxlength="60" autocomplete="off" placeholder="Digite para buscar o responsável…"
@@ -77,7 +79,7 @@
           </div>
         </div>
         <div id="acao-participantes-campo" class="participantes">
-          <label class="rotulo" for="acao-participante-busca">👥 Já escalados <span id="acao-participantes-qtd" class="etiqueta" hidden></span> <span class="opcional">(opcional; os outros entram pelo Discord)</span></label>
+          <label class="rotulo" for="acao-participante-busca">👥 <span id="acao-participantes-rotulo">Já escalados</span> <span id="acao-participantes-qtd" class="etiqueta" hidden></span> <span id="acao-participantes-dica" class="opcional"></span></label>
           <div id="acao-participantes" class="participantes-escolhidos"></div>
           <div class="participantes-busca">
             <input id="acao-participante-busca" type="search" maxlength="60" autocomplete="off" placeholder="Digite para buscar um membro do Discord…"
@@ -86,6 +88,7 @@
           </div>
           <p class="dica"><span id="acao-participantes-fonte"></span> <button id="acao-participantes-atualizar" type="button" class="botao botao-pequeno">🔄 Atualizar lista</button></p>
         </div>
+        <div id="acao-planejamento">
         <span class="rotulo">🎒 O que será usado <span class="opcional">(opcional)</span></span>
         <div class="linha-item linha-item-cabecalho" aria-hidden="true"><span>Item</span><span>Qtd.</span><span>Custo (un.)</span><span></span></div>
         <div id="acao-itens" class="editor-itens"></div>
@@ -94,6 +97,7 @@
         <p class="dica">Escolha um item já cadastrado ou digite um novo: ele fica salvo para a próxima vez. Custo 0 se não tiver. Marque em quais resultados o item é perdido (ex.: pendrive em todos; arma só na derrota): só o que for perdido conta no custo. Item de fabricação própria (🧰) conta os materiais no craft usado do relatório.</p>
         <label class="rotulo" for="acao-observacao">Observação <span class="opcional">(opcional)</span></label>
         <textarea id="acao-observacao" maxlength="300" rows="2" placeholder="Ponto de encontro, roupa…"></textarea>
+        </div>
         <p id="acao-erro" class="status erro" hidden></p>
         <button id="acao-salvar" type="submit" class="botao-primario botao-bloco">📅 Agendar ação</button>
         <button id="acao-desistir" type="button" class="botao-secundario botao-bloco" hidden>Descartar alterações</button>
@@ -254,6 +258,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/acoes.js?v=19"></script>
+<script src="js/acoes.js?v=20"></script>
 </body>
 </html>

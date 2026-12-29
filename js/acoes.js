@@ -456,14 +456,32 @@
   document.querySelectorAll('[data-fechar-modal]').forEach((b) => b.addEventListener('click', () => BD.fecharModal(b.closest('.modal-fundo'))));
 
   // ---- agendar / editar
-  const quandoData = () => document.querySelector('input[name="acao-quando"]:checked').value === 'data';
-  const ajustarQuando = () => { $('acao-data-campo').hidden = !quandoData(); };
+  const quando = () => document.querySelector('input[name="acao-quando"]:checked').value; // agora, data ou feita (já aconteceu)
+  const quandoData = () => quando() === 'data';
+  const textoSalvar = () => (agEditando ? '💾 Salvar alterações' : quando() === 'feita' ? '🏁 Continuar para o resultado' : '📅 Agendar ação');
+  // Já aconteceu: sem vagas nem planejamento; os itens e a observação vão no quadro do resultado.
+  function ajustarQuando() {
+    const feita = quando() === 'feita';
+    $('acao-data-campo').hidden = quando() === 'agora';
+    $('acao-data-opcional').textContent = feita ? '(horário de Brasília; desta semana. Vazio = agora)' : '(horário de Brasília)';
+    ['acao-vagas-campo', 'acao-planejamento'].forEach((id) => { $(id).hidden = feita; });
+    $('acao-feita-dica').hidden = !feita;
+    $('acao-regra').hidden = feita;
+    $('acao-responsavel-dica').textContent = feita ? '(clique no nome para escolher outro; se você também participou, inclua-se nos participantes)'
+      : '(clique no nome para escolher outro; nesse caso quem agenda só participa se clicar em Participar no Discord)';
+    $('acao-participantes-rotulo').textContent = feita ? 'Quem participou' : 'Já escalados';
+    $('acao-participantes-dica').textContent = feita ? '(o bônus é dividido entre todos)' : '(opcional; os outros entram pelo Discord)';
+    if (!agEditando) $('form-acao-titulo').textContent = feita ? '🏁 Registrar ação já feita' : '📅 Agendar ação';
+    $('acao-salvar').textContent = textoSalvar();
+  }
   document.querySelectorAll('input[name="acao-quando"]').forEach((r) => r.addEventListener('change', ajustarQuando));
+  ajustarQuando();
 
   function modoEdicao(a) {
     agEditando = a;
     $('form-acao-titulo').textContent = a ? `✏️ Editar ação #${a.numero}` : '📅 Agendar ação';
-    $('acao-salvar').textContent = a ? '💾 Salvar alterações' : '📅 Agendar ação';
+    $('acao-salvar').textContent = textoSalvar();
+    $('acao-quando-feita').hidden = !!a; // a já agendada se fecha pelo quadro
     $('acao-desistir').hidden = !a;
     $('acao-participantes-campo').hidden = !!a; // na edição, a escalação muda pelo quadro
   }
@@ -501,6 +519,7 @@
     const vagas = Number($('acao-vagas').value);
     let itens;
     if (nome.length < 2) return erro('acao-erro', 'Informe o nome da ação.');
+    if (quando() === 'feita') return continuarFeita(nome);
     if (!Number.isInteger(vagas) || vagas < 1 || vagas > 100) return erro('acao-erro', 'Informe de 1 a 100 vagas.');
     if (quandoData() && !$('acao-data').value) return erro('acao-erro', 'Informe a data e a hora, ou escolha "Agora".');
     try { itens = lerItens('acao-itens'); } catch (x) { return erro('acao-erro', x.message); }
@@ -524,12 +543,34 @@
     carregarItens();
   });
 
+  // ---- já aconteceu: abre o quadro do resultado sem agendamento; o registro só é feito ao confirmar
+  // Segunda-feira desta semana no horário de Brasília ("2026-12-28"), qualquer que seja o fuso do computador.
+  function segundaBR() {
+    const d = new Date(`${new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' })}T12:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+    return d.toISOString().slice(0, 10);
+  }
+  function continuarFeita(nome) {
+    const data = $('acao-data').value ? `${$('acao-data').value.slice(0, 16)}:00-03:00` : null; // horário de Brasília
+    let itens;
+    if (data && new Date(data) > new Date()) return erro('acao-erro', 'Esta data ainda não chegou. Para uma ação futura, use "Data específica".');
+    if (data && data.slice(0, 10) < segundaBR()) return erro('acao-erro', 'Só dá para registrar ações desta semana. Para contar uma mais antiga nesta semana, deixe a data vazia.');
+    try { itens = lerItens('acao-itens'); } catch (x) { return erro('acao-erro', x.message); } // digitados antes de trocar para "Já aconteceu"
+    erro('acao-erro', '');
+    const r = responsavel() || { id: meuId(), nome: perfil.nome || perfil.apelido || 'Você' };
+    const outros = seletorParticipantes.lista.filter((x) => (x.id ? x.id !== r.id : semAcento(x.nome) !== semAcento(r.nome)));
+    abrirFechar({
+      feita: { p_nome: nome, p_quando: data, p_responsavel: responsavel(), p_participantes: outros },
+      nome, itens, observacao: $('acao-observacao').value.trim(), escalados: [{ ...r, responsavel: true }, ...outros],
+    });
+  }
+
   // ---- fechar com o resultado
   function abrirFechar(a) {
     fechando = a;
     $('form-fechar-acao').reset();
     $('fechar-acao-titulo').textContent = `🏁 Fechar ${a.nome}`;
-    $('fechar-escalados').textContent = `👥 ${a.escalados.map((x) => x.nome + (x.responsavel ? ' 👑' : '')).join(', ')}. O bônus é dividido entre estas pessoas: se alguém faltou, volte e tire da escalação antes.`;
+    $('fechar-escalados').textContent = `👥 ${a.escalados.map((x) => x.nome + (x.responsavel ? ' 👑' : '')).join(', ')}. O bônus é dividido entre estas pessoas: ${a.feita ? 'se faltou alguém, volte e ajuste os participantes' : 'se alguém faltou, volte e tire da escalação antes'}.`;
     $('fechar-observacao').value = a.observacao || '';
     preencherItens('fechar-itens', a.itens);
     erro('fechar-erro', '');
@@ -547,13 +588,14 @@
     try { itens = lerItens('fechar-itens'); } catch (x) { return erro('fechar-erro', x.message); }
     erro('fechar-erro', '');
     $('fechar-confirmar').disabled = true;
-    const { data, error } = await db.rpc('fechar_acao', {
-      p_id: fechando.id, p_resultado: resultado.value, p_valor: valor, p_itens: itens, p_observacao: $('fechar-observacao').value.trim() || null,
-    });
+    const { feita } = fechando;
+    const final = { p_resultado: resultado.value, p_valor: valor, p_itens: itens, p_observacao: $('fechar-observacao').value.trim() || null };
+    const { data, error } = feita ? await db.rpc('registrar_acao_feita', { ...feita, ...final })
+      : await db.rpc('fechar_acao', { ...final, p_id: fechando.id });
     $('fechar-confirmar').disabled = false;
     if (error) return erro('fechar-erro', BD.mensagemErro(error));
     BD.fecharModal($('modal-fechar-acao'));
-    if (agEditando && agEditando.id === fechando.id) limparFormulario();
+    if (feita || (agEditando && agEditando.id === fechando.id)) limparFormulario();
     fechando = null;
     carregarNomes();
     BD.toast(`⚔️ Ação #${data.numero} registrada${Number(data.bonus) > 0 ? ` · bônus ${formatarValor(data.bonus)}${Number(data.participantes) > 1 ? ` ÷ ${data.participantes} = ${formatarValor(data.parte)} cada` : ''}` : ''}.`, 'ok');
