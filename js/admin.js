@@ -45,10 +45,10 @@
       { id: 'agendar_mochila', nome: '🖨️ Adicionar à fila de craft (impressoras 3D)', requer: 'ver_lavagens' },
       { id: 'gerenciar_mochilas', nome: '🖨️ Gerenciar a fila de craft (ordem, iniciar, concluir, editar e cancelar)', requer: 'ver_lavagens' },
     ] },
-    { grupo: 'Ações e P1', dica: 'Cada aba da página ⚔️ Ações e P1 só aparece para quem tem a permissão dela (ex.: ligue o perfil ao cargo do Discord).', itens: [
+    { grupo: 'Ações e P1', dica: 'Os botões ⚔️ Ações e 🏎️ P1 do menu só aparecem para quem tem a permissão de cada um (ex.: ligue o perfil ao cargo do Discord).', itens: [
       { id: 'registrar_acao', nome: '⚔️ Ações: ver e registrar (Elites de ação)' },
-      { id: 'registrar_p1', nome: '🎯 Metas de P1: ver e registrar' },
-      { id: 'gerenciar_registros', nome: '✖ Cancelar ações / entradas de P1 (nas abas que vê)' },
+      { id: 'registrar_p1', nome: '🏎️ P1: ver e registrar' },
+      { id: 'gerenciar_registros', nome: '✖ Cancelar ações / entradas de P1 (nas áreas que vê)' },
     ] },
   ];
   // Cada permissão com "requer" só pode ser marcada quando a outra estiver marcada (ex.: Gestão precisa do Painel).
@@ -523,7 +523,7 @@
       ['Total vendido', r.total], ['Vendas', r.quantidade],
       ['Com parceria', r.total_com_parceria], ['Pista', r.total_sem_parceria], ['Comissões', r.comissao],
       ['Ações (ganho)', r.acoes?.valor || 0], ['Custo dos itens perdidos nas ações', r.acoes?.custo || 0], ['Lucro das ações (ganho - custo)', r.acoes?.lucro || 0], ['Bônus de ações', r.acoes?.bonus || 0],
-      ['Metas P1 (dinheiro sujo)', r.metas_p1?.valor || 0], ['Custo dos itens pegos pelos P1', r.metas_p1?.custo || 0], ['Dinheiro limpo dos P1 (após a lavagem de membro)', r.metas_p1?.limpo || 0], ['Lucro dos P1 (dinheiro limpo - custo)', r.metas_p1?.lucro || 0], ['Bônus de P1', r.metas_p1?.bonus || 0], ['A pagar (comissões + bônus)', r.a_pagar ?? r.comissao], [],
+      ['P1 (dinheiro sujo)', r.metas_p1?.valor || 0], ['Custo dos itens pegos pelos P1', r.metas_p1?.custo || 0], ['Dinheiro limpo dos P1 (após a lavagem de membro)', r.metas_p1?.limpo || 0], ['Lucro dos P1 (dinheiro limpo - custo)', r.metas_p1?.lucro || 0], ['Bônus de P1', r.metas_p1?.bonus || 0], ['A pagar (comissões + bônus)', r.a_pagar ?? r.comissao], [],
       ['Vendedor', 'Vendas', 'Total', 'Comissão'],
       ...r.por_vendedor.filter((x) => Number(x.quantidade) > 0).map((x) => [x.nome, x.quantidade, x.total, x.comissao]), [],
       ['Ações', 'Quantidade', 'Somado', 'Atingiu a meta', 'Bônus'],

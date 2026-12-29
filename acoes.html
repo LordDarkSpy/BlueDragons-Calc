@@ -23,6 +23,8 @@
         <a class="botao botao-pequeno" href="ranking.html" data-link-permissao="ver_ranking" hidden>🏆 Ranking</a>
         <a class="botao botao-pequeno" href="lavagens.html" data-link-permissao="ver_lavagens" hidden>🏭 Fabricação</a>
         <a class="botao botao-pequeno" href="vendas.html" data-link-permissao="ver_vendas" hidden>🧾 Vendas</a>
+        <a class="botao botao-pequeno" href="acoes.html#acao" data-link-permissao="registrar_acao" hidden>⚔️ Ações</a>
+        <a class="botao botao-pequeno" href="acoes.html#p1" data-link-permissao="registrar_p1" hidden>🏎️ P1</a>
         <a class="botao botao-pequeno" href="admin.html" data-link-permissao="ver_painel" hidden>⚙️ Painel</a>
       </div>
   </div>
@@ -39,11 +41,6 @@
   </section>
 
   <div id="registros-app" class="painel" hidden>
-    <nav class="abas abas-setor" role="tablist" aria-label="Ações ou metas de P1">
-      <button type="button" role="tab" data-registro="acao" aria-selected="true" hidden>⚔️ Ações</button>
-      <button type="button" role="tab" data-registro="p1" aria-selected="false" hidden>🎯 Metas de P1</button>
-    </nav>
-
     <section id="registro-acao" class="painel" hidden>
       <div id="agenda-cartao" class="cartao">
         <h2>📋 Ações agendadas <button id="agenda-atualizar" type="button" class="botao botao-pequeno">🔄 Atualizar</button></h2>
@@ -127,7 +124,7 @@
         </div>
         <p class="dica" id="p1-regra"></p>
         <div class="participantes">
-          <label class="rotulo" for="p1-membro-busca">🎯 P1 <span class="obrigatorio">*</span> <span class="opcional">(clique no nome para escolher outro)</span></label>
+          <label class="rotulo" for="p1-membro-busca">🏎️ P1 <span class="obrigatorio">*</span> <span class="opcional">(clique no nome para escolher outro)</span></label>
           <div id="p1-membros" class="participantes-escolhidos"></div>
           <div class="participantes-busca">
             <input id="p1-membro-busca" type="search" maxlength="60" autocomplete="off" placeholder="Digite para buscar o P1 no Discord…"
@@ -160,7 +157,7 @@
         <button id="p1-salvar" type="submit" class="botao-primario botao-bloco"></button>
       </form>
       <div class="cartao">
-        <h2>🎯 Entradas <span id="p1-resumo" class="dica"></span></h2>
+        <h2>🏎️ Entradas <span id="p1-resumo" class="dica"></span></h2>
         <div id="p1-lista" class="registro-lista"><p class="carregando">Carregando…</p></div>
       </div>
       <div class="cartao">
@@ -258,6 +255,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/acoes.js?v=20"></script>
+<script src="js/acoes.js?v=21"></script>
 </body>
 </html>

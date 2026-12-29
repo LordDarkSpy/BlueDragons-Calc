@@ -131,7 +131,7 @@
       tempo = `✖ cancelada em ${BD.dataHoraBR(l.cancelada_em)}${l.cancelada_motivo ? ': ' + esc(l.cancelada_motivo) : ''}`;
     }
     const deP1 = l.meta_p1_numero != null;
-    const tipo = (deP1 ? `<span class="etiqueta parceria">🎯 Entrada de P1 #${esc(l.meta_p1_numero)}</span>` : l.com_parceria
+    const tipo = (deP1 ? `<span class="etiqueta parceria">🏎️ Entrada de P1 #${esc(l.meta_p1_numero)}</span>` : l.com_parceria
       ? `<span class="etiqueta parceria">🤝 Parceria${l.parceria_nome ? ' — ' + esc(l.parceria_nome) : ''}</span>`
       : l.membro ? '<span class="etiqueta parceria">🐉 Membro</span>' : '<span class="etiqueta sem-valor">🛣️ Pista</span>')
       + (l.pago_antecipado ? `<span class="etiqueta pago" title="Pago ao cliente${l.pago_por ? ' por ' + esc(l.pago_por) : ''}${l.pago_em ? ' em ' + esc(BD.dataHoraBR(l.pago_em)) : ''}">💵 PAGO</span>` : '');

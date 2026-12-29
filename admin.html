@@ -23,7 +23,8 @@
         <a class="botao botao-pequeno" href="./" data-link-permissao="ver_calculadora" hidden>🧮 Calculadora</a>
         <a class="botao botao-pequeno" href="vendas.html" data-link-permissao="ver_vendas" hidden>🧾 Vendas</a>
         <a class="botao botao-pequeno" href="lavagens.html" data-link-permissao="ver_lavagens" hidden>🏭 Fabricação</a>
-        <a class="botao botao-pequeno" href="acoes.html" data-link-permissao="registrar_acao|registrar_p1" hidden>⚔️ Ações e P1</a>
+        <a class="botao botao-pequeno" href="acoes.html#acao" data-link-permissao="registrar_acao" hidden>⚔️ Ações</a>
+        <a class="botao botao-pequeno" href="acoes.html#p1" data-link-permissao="registrar_p1" hidden>🏎️ P1</a>
         <button id="sair" type="button" class="botao botao-pequeno" hidden>Sair</button>
       </div>
   </div>
@@ -83,13 +84,13 @@
         <div class="kpi"><span>Pista</span><strong id="kpi-sem">—</strong></div>
         <div class="kpi"><span>Comissões</span><strong id="kpi-comissao">—</strong><small id="kpi-pct"></small></div>
         <div class="kpi"><span>⚔️ Ações</span><strong id="kpi-acoes">—</strong><small id="kpi-acoes-detalhe"></small></div>
-        <div class="kpi"><span>🎯 Metas P1</span><strong id="kpi-p1">—</strong><small id="kpi-p1-detalhe"></small></div>
+        <div class="kpi"><span>🏎️ P1</span><strong id="kpi-p1">—</strong><small id="kpi-p1-detalhe"></small></div>
         <div class="kpi"><span>A pagar na semana</span><strong id="kpi-a-pagar">—</strong><small>comissões + bônus</small></div>
       </div>
 
       <div class="cartao"><h2>🏆 Vendedores</h2><div id="rel-vendedores" class="tabela-wrap"></div></div>
       <div class="cartao"><h2>⚔️ Ações</h2><div id="rel-acoes" class="tabela-wrap"></div></div>
-      <div class="cartao"><h2>🎯 Metas de P1</h2><div id="rel-p1" class="tabela-wrap"></div><div id="rel-p1-itens" class="tabela-wrap"></div></div>
+      <div class="cartao"><h2>🏎️ P1</h2><div id="rel-p1" class="tabela-wrap"></div><div id="rel-p1-itens" class="tabela-wrap"></div></div>
       <div class="cartao"><h2>💸 Pagamentos <span id="rel-pagos" class="dica"></span></h2><div id="rel-pagamentos" class="tabela-wrap"></div></div>
       <div class="grade-relatorio grade-relatorio-3">
         <div class="cartao"><h2>🤝 Parcerias</h2><div id="rel-parcerias" class="tabela-wrap"></div></div>
@@ -188,14 +189,14 @@
           </div>
         </section>
         <section class="quadro-meta" aria-labelledby="quadro-p1-titulo">
-          <h3 id="quadro-p1-titulo">🎯 Metas de P1</h3>
+          <h3 id="quadro-p1-titulo">🏎️ P1</h3>
           <div class="grade-form">
             <div><label class="rotulo" for="cfg-bonus-p1">Bônus (%)</label><input id="cfg-bonus-p1" type="number" min="0" max="100" step="0.5"><p class="dica">Pago em dinheiro limpo, sobre: dinheiro sujo − lavagem de membro (percentual do cartão Organização) − custo dos itens usados e perdidos.</p></div>
             <div><label class="rotulo" for="cfg-meta-p1">Meta semanal (dinheiro sujo)</label><input id="cfg-meta-p1" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem meta"><p class="dica">Dinheiro sujo que cada P1 deve entregar até fechar a semana.</p></div>
             <div><label class="rotulo" for="cfg-limite-p1">Limite semanal de itens por P1</label><input id="cfg-limite-p1" class="campo-valor" type="text" inputmode="numeric" maxlength="22" placeholder="0 = sem limite"><p class="dica">Quanto, em dinheiro, cada P1 pode pegar dos produtos abaixo por semana. Ex.: 400.000.</p></div>
           </div>
           <span class="rotulo">📦 Produtos que o P1 recebe da facção</span>
-          <p class="dica">O que o P1 pega para bater a meta (ex.: C4, Ticket Corrida). O valor entra como custo no relatório, para saber o lucro ou o prejuízo. Mudar o valor não altera o que já foi pego; desmarcado, o item some da aba Metas de P1.</p>
+          <p class="dica">O que o P1 pega para bater a meta (ex.: C4, Ticket Corrida). O valor entra como custo no relatório, para saber o lucro ou o prejuízo. Mudar o valor não altera o que já foi pego; desmarcado, o item some da página P1.</p>
           <div id="p1-itens" class="editor-itens"></div>
           <button id="p1-item-novo" type="button" class="botao botao-pequeno">+ Adicionar produto</button>
         </section>
@@ -269,7 +270,7 @@
           <button type="button" class="botao" data-testar="cfg-webhook-lavagens">Testar</button>
         </div>
 
-        <label class="rotulo" for="cfg-webhook-acoes">Webhook de registro de ações <span class="opcional">(o resultado de cada ação fechada na página ⚔️ Ações e P1; vazio = não posta)</span></label>
+        <label class="rotulo" for="cfg-webhook-acoes">Webhook de registro de ações <span class="opcional">(o resultado de cada ação fechada na página ⚔️ Ações; vazio = não posta)</span></label>
         <div class="barra-ferramentas">
           <input id="cfg-webhook-acoes" type="url" placeholder="https://discord.com/api/webhooks/…" style="flex:1;min-width:220px">
           <button type="button" class="botao" data-testar="cfg-webhook-acoes">Testar</button>
@@ -364,7 +365,7 @@
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="lavagens"><span><strong>Fila de lavagem</strong> <span class="etiqueta" data-contagem="lavagens"></span><span class="dica">Todas as lavagens: na fila, em andamento, concluídas e canceladas.</span></span></label>
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="mochilas"><span><strong>Fila de craft</strong> <span class="etiqueta" data-contagem="mochilas"></span><span class="dica">Todos os pedidos da fila de craft (impressoras 3D).</span></span></label>
           <label class="checkbox expurgo-opcao"><input type="checkbox" value="acoes"><span><strong>Ações</strong> <span class="etiqueta" data-contagem="acoes"></span><span class="dica">Ações registradas (e os bônus delas no relatório).</span></span></label>
-          <label class="checkbox expurgo-opcao"><input type="checkbox" value="metas_p1"><span><strong>Metas de P1</strong> <span class="etiqueta" data-contagem="metas_p1"></span><span class="dica">Entradas de P1 e itens pegos da facção (com os bônus e os custos no relatório).</span></span></label>
+          <label class="checkbox expurgo-opcao"><input type="checkbox" value="metas_p1"><span><strong>P1</strong> <span class="etiqueta" data-contagem="metas_p1"></span><span class="dica">Entradas de P1 e itens pegos da facção (com os bônus e os custos no relatório).</span></span></label>
         </div>
         <label class="rotulo" for="expurgo-confirmacao" style="margin-top:16px">Digite APAGAR para confirmar</label>
         <input id="expurgo-confirmacao" type="text" autocomplete="off" spellcheck="false" placeholder="APAGAR">
@@ -549,6 +550,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/admin.js?v=65"></script>
+<script src="js/admin.js?v=66"></script>
 </body>
 </html>

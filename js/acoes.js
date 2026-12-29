@@ -1,5 +1,5 @@
 // Página ⚔️ Ações e P1: agendamento das ações dos Elites (a escalação sai no Discord, com botões para participar; ao fechar,
-// informa-se vitória, empate ou derrota, o dinheiro ganho e o que foi usado) e registro das entradas da meta de P1 (itens pegos, itens perdidos, dinheiro sujo). Cada aba só aparece para quem tem a permissão dela
+// informa-se vitória, empate ou derrota, o dinheiro ganho e o que foi usado) e registro das entradas da meta de P1 (itens pegos, itens perdidos, dinheiro sujo). Cada área tem o seu botão no menu (#acao / #p1) e só aparece para quem tem a permissão dela
 // (registrar_acao / registrar_p1, ex.: perfil ligado ao cargo do Discord); cancelar exige também gerenciar_registros.
 // O bônus (percentual da Gestão) vai para quem registrou, no pagamento semanal. O banco confere tudo.
 (function () {
@@ -85,8 +85,7 @@
         : 'Sua conta do Discord ainda não tem cadastro. Peça o acesso na calculadora (página inicial).');
     }
     const abas = ['acao', 'p1'].filter((t) => pode(permissaoDe[t]));
-    if (!abas.length) return mostrarLogin('O seu perfil não tem acesso às ações nem às metas de P1. Peça à liderança para ajustar o seu perfil.');
-    document.querySelectorAll('[data-registro]').forEach((b) => { b.hidden = !abas.includes(b.dataset.registro); });
+    if (!abas.length) return mostrarLogin('O seu perfil não tem acesso às ações nem ao P1. Peça à liderança para ajustar o seu perfil.');
     $('usuario-registros').textContent = perfil.nome || perfil.apelido || '';
     $('usuario-registros').hidden = false;
     $('registros-login').hidden = true;
@@ -99,14 +98,18 @@
     ajustarTipoP1();
     carregarMembros();
     desenharParticipantes();
-    const pedida = location.hash.replace('#', '');
-    mostrarAba(abas.includes(pedida) ? pedida : abas[0]);
+    const abrirPedida = () => { const pedida = location.hash.replace('#', ''); mostrarAba(abas.includes(pedida) ? pedida : abas[0]); };
+    window.addEventListener('hashchange', abrirPedida); // os botões ⚔️ Ações e 🏎️ P1 do menu
+    abrirPedida();
     BD.novidades(perfil);
   }
 
   function mostrarAba(tipo) {
     aba = tipo;
-    document.querySelectorAll('[data-registro]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.registro === tipo)));
+    document.title = `${tipo === 'p1' ? 'P1' : 'Ações'} — Blue Dragons`;
+    // No menu, só o botão da outra área (e só com a permissão dela).
+    document.querySelector('.topo-acoes a[href="acoes.html#acao"]').hidden = tipo === 'acao' || !pode(permissaoDe.acao);
+    document.querySelector('.topo-acoes a[href="acoes.html#p1"]').hidden = tipo === 'p1' || !pode(permissaoDe.p1);
     $('registro-acao').hidden = tipo !== 'acao';
     $('registro-p1').hidden = tipo !== 'p1';
     history.replaceState(null, '', '#' + tipo);
@@ -114,7 +117,6 @@
     if (tipo === 'acao') { carregarAgenda(); carregarItens(); carregarNomes(); }
     else { carregarP1Itens(); carregarP1Semana(); }
   }
-  document.querySelectorAll('[data-registro]').forEach((b) => b.addEventListener('click', () => mostrarAba(b.dataset.registro)));
 
   // ---------------------------------------------------------------- lista
 
@@ -163,7 +165,7 @@
       ? `<button type="button" class="botao-perigo botao-pequeno" data-cancelar="${esc(r.id)}">✖ Cancelar</button>` : '';
     const linhas = tipo === 'acao'
       ? `<strong>${esc(r.nome)}</strong> ${r.vitoria ? '<span class="etiqueta ativo">🏆 Vitória</span>' : r.empate ? '<span class="etiqueta pendente">🤝 Empate</span>' : '<span class="etiqueta inativo">💀 Derrota</span>'}`
-      : `<strong>Entrada de P1</strong>${r.p1_nome ? ` — 🎯 ${esc(r.p1_nome)}` : ''}`;
+      : `<strong>Entrada de P1</strong>${r.p1_nome ? ` — 🏎️ ${esc(r.p1_nome)}` : ''}`;
     // O responsável (o indicado, ou quem registrou) entra na divisão; nos registros novos ele já é o primeiro da lista.
     const resp = r.responsavel_nome || r.vendedor_nome;
     const part = (r.participantes || []).slice();
@@ -198,7 +200,7 @@
   function cartaoRetirada(r) {
     return `<article class="registro-cartao${r.cancelada ? ' cancelado' : ''}">
       <header>
-        <span>#${esc(r.numero)} · <strong>Retirada de itens</strong> — 🎯 ${esc(r.p1_nome)}</span>
+        <span>#${esc(r.numero)} · <strong>Retirada de itens</strong> — 🏎️ ${esc(r.p1_nome)}</span>
         <span>${!r.cancelada && pode('gerenciar_registros') ? `<button type="button" class="botao-perigo botao-pequeno" data-cancelar="${esc(r.id)}" data-cancelar-tipo="retirada">✖ Cancelar</button>` : ''}${botaoExcluir('retirada', r)}</span>
       </header>
       <p>📦 ${(r.itens || []).map((x) => `${Number(x.quantidade).toLocaleString('pt-BR')}× ${esc(x.nome)} (${formatarValor(x.preco)})`).join(', ')}</p>
@@ -805,7 +807,7 @@
     $('p1-semana-lista').innerHTML = data.pessoas.length ? data.pessoas.map((x) => {
       const falta = meta - Number(x.entregue);
       return `<article class="registro-cartao">
-        <header><strong>🎯 ${esc(x.nome)}</strong>${meta > 0 ? (falta <= 0 ? '<span class="etiqueta ativo">✅ Meta batida</span>' : `<span class="etiqueta pendente">falta ${formatarValor(falta)}</span>`) : ''}</header>
+        <header><strong>🏎️ ${esc(x.nome)}</strong>${meta > 0 ? (falta <= 0 ? '<span class="etiqueta ativo">✅ Meta batida</span>' : `<span class="etiqueta pendente">falta ${formatarValor(falta)}</span>`) : ''}</header>
         <p>💵 Entregue: <strong>${formatarValor(x.entregue)}</strong>${meta > 0 ? ` de ${formatarValor(meta)}` : ''}</p>${barra(x.entregue, meta)}
         <p>📦 Itens pegos: <strong>${formatarValor(x.pego)}</strong>${limite > 0 ? ` de ${formatarValor(limite)}` : ''}</p>${barra(x.pego, limite)}
         <p>🫧 Limpo após a lavagem: <strong>${formatarValor(x.limpo)}</strong> · ${lucroTexto(Number(x.limpo) - Number(x.pego))} · 🎁 bônus <strong>${formatarValor(x.bonus)}</strong></p>
@@ -997,7 +999,7 @@
   const seletorP1 = criarSeletor({
     prefixo: 'p1-membro',
     unico: true,
-    padrao: () => `<button type="button" class="participante-chip participante-responsavel participante-trocar" data-editar title="Clique para escolher outro P1">🎯 ${esc((perfil && (perfil.nome || perfil.apelido)) || 'Você')} <small>✏️ trocar</small></button>`,
+    padrao: () => `<button type="button" class="participante-chip participante-responsavel participante-trocar" data-editar title="Clique para escolher outro P1">🏎️ ${esc((perfil && (perfil.nome || perfil.apelido)) || 'Você')} <small>✏️ trocar</small></button>`,
     aoMudar: () => { if (perfil) atualizarOpcoesP1(); },
   });
 
