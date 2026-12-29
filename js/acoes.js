@@ -146,7 +146,7 @@
     desenhar(tipo);
   }
 
-  // Meta de P1 cancelada: só o DEV pode excluir de vez (o banco confere).
+  // Registro cancelado (ação ou P1): só o DEV pode excluir de vez (o banco confere).
   const botaoExcluir = (tipo, r) => (r.cancelada && perfil.dev
     ? `<button type="button" class="botao-perigo botao-pequeno" data-excluir="${esc(r.id)}" data-excluir-tipo="${tipo}">🗑️ Excluir</button>` : '');
 
@@ -168,7 +168,7 @@
     return `<article class="registro-cartao${r.cancelada ? ' cancelado' : ''}">
       <header>
         <span>#${esc(r.numero)} · ${linhas}</span>
-        <span>${cancelar}${tipo === 'p1' ? botaoExcluir(tipo, r) : ''}</span>
+        <span>${cancelar}${botaoExcluir(tipo, r)}</span>
       </header>
       ${corpo}
       <p>💰 ${tipo === 'acao' ? 'Ganho' : 'Dinheiro sujo'}: <strong>${formatarValor(r.valor)}</strong> · 🎁 bônus ${formatarValor(r.bonus)} (${pctTexto(r.percentual)})${tipo === 'acao' && part.length > 1 ? ` ÷ ${part.length} = <strong>${formatarValor(parte)}</strong> cada` : ''}</p>
@@ -897,7 +897,7 @@
     cancelando = null;
   });
 
-  // ---------------------------------------------------------------- excluir meta de P1 cancelada (só DEV)
+  // ---------------------------------------------------------------- excluir registro cancelado (só DEV)
 
   let excluindo = null;
   document.addEventListener('click', (e) => {
@@ -905,7 +905,7 @@
     const r = b && registros[b.dataset.excluirTipo].find((x) => x.id === b.dataset.excluir);
     if (!r) return;
     excluindo = { tipo: b.dataset.excluirTipo, r };
-    $('excluir-registro-info').textContent = `${excluindo.tipo === 'p1' ? 'Entrada de P1' : 'Itens pegos'} #${r.numero} (${formatarValor(r.valor)}), de ${r.p1_nome || r.vendedor_nome}`;
+    $('excluir-registro-info').textContent = `${excluindo.tipo === 'acao' ? 'Ação' : excluindo.tipo === 'p1' ? 'Entrada de P1' : 'Itens pegos'} #${r.numero}${excluindo.tipo === 'acao' ? ` — ${r.nome}` : ''} (${formatarValor(r.valor)}), de ${r.p1_nome || r.responsavel_nome || r.vendedor_nome}`;
     erro('excluir-registro-erro', '');
     BD.abrirModal($('modal-excluir-registro'));
   });
@@ -913,7 +913,7 @@
     e.preventDefault();
     if (!excluindo) return;
     $('excluir-registro-confirmar').disabled = true;
-    const { error } = await db.rpc('excluir_registro_p1', { p_tipo: excluindo.tipo, p_id: excluindo.r.id });
+    const { error } = await db.rpc('excluir_registro', { p_tipo: excluindo.tipo, p_id: excluindo.r.id });
     $('excluir-registro-confirmar').disabled = false;
     if (error) return erro('excluir-registro-erro', BD.mensagemErro(error));
     BD.fecharModal($('modal-excluir-registro'));

@@ -7153,26 +7153,34 @@ begin
 end;
 $$;
 
--- Exclui de vez uma entrada ('p1') ou itens pegos ('retirada') de P1 já cancelados. Só o DEV; sem como desfazer.
-create or replace function public.excluir_registro_p1(p_tipo text, p_id uuid)
+-- Exclui de vez um registro já cancelado: ação ('acao', com o agendamento e os escalados dela), entrada de P1 ('p1') ou
+-- itens pegos de P1 ('retirada'). Só o DEV; sem como desfazer.
+drop function if exists public.excluir_registro_p1(text, uuid);
+create or replace function public.excluir_registro(p_tipo text, p_id uuid)
 returns void
 language plpgsql volatile security definer
 set search_path = public
 as $$
+declare
+  v_id uuid;
+  v_agendamento uuid;
 begin
   if not public._e_dev() then raise exception 'Só o DEV pode excluir registros.'; end if;
-  if p_tipo = 'p1' then
-    delete from public.metas_p1 where id = p_id and cancelada;
+  if p_tipo = 'acao' then
+    delete from public.acoes where id = p_id and cancelada returning id, agendamento_id into v_id, v_agendamento;
+    delete from public.acoes_agendadas where id = v_agendamento;
+  elsif p_tipo = 'p1' then
+    delete from public.metas_p1 where id = p_id and cancelada returning id into v_id;
   elsif p_tipo = 'retirada' then
-    delete from public.p1_retiradas where id = p_id and cancelada;
+    delete from public.p1_retiradas where id = p_id and cancelada returning id into v_id;
   else
     raise exception 'Tipo de registro inválido.';
   end if;
-  if not found then raise exception 'Registro não encontrado ou não cancelado. Só dá para excluir o que já foi cancelado.'; end if;
+  if v_id is null then raise exception 'Registro não encontrado ou não cancelado. Só dá para excluir o que já foi cancelado.'; end if;
 end;
 $$;
-revoke execute on function public.excluir_registro_p1(text, uuid) from public, anon;
-grant execute on function public.excluir_registro_p1(text, uuid) to authenticated;
+revoke execute on function public.excluir_registro(text, uuid) from public, anon;
+grant execute on function public.excluir_registro(text, uuid) to authenticated;
 
 -- Percentuais de bonificação para a página (as configurações só os admins leem).
 create or replace function public.registros_config()
