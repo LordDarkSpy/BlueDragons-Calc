@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Histórico de vendas — Blue Dragons</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/style.css?v=51">
+<link rel="stylesheet" href="css/style.css?v=56">
 </head>
 <body>
 
@@ -44,6 +44,16 @@
     <div class="cartao">
       <h2>🧾 Histórico de vendas</h2>
       <div class="grade-form">
+        <div><label class="rotulo" for="vendas-periodo">Período</label><select id="vendas-periodo">
+          <option value="semana">Esta semana</option>
+          <option value="mes">Este mês</option>
+          <option value="1m">Último mês</option>
+          <option value="3m">Últimos 3 meses</option>
+          <option value="6m">Últimos 6 meses</option>
+          <option value="12m">Últimos 12 meses</option>
+          <option value="tudo">Todo o histórico</option>
+          <option value="personalizado">Personalizado</option>
+        </select></div>
         <div><label class="rotulo" for="vendas-de">De</label><input id="vendas-de" type="date"></div>
         <div><label class="rotulo" for="vendas-ate">Até</label><input id="vendas-ate" type="date"></div>
         <div><label class="rotulo" for="vendas-vendedor">Vendedor</label><select id="vendas-vendedor"><option value="">Todos</option></select></div>
@@ -56,6 +66,7 @@
         <button id="vendas-csv" type="button" class="botao">⬇️ Exportar CSV</button>
       </div>
     </div>
+    <div id="vendas-totais" class="painel" hidden></div>
     <div class="cartao tabela-wrap" id="vendas-tabela"><p class="carregando">Carregando…</p></div>
   </div>
 </main>
@@ -94,6 +105,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="js/config.js?v=2"></script>
 <script src="js/comum.js?v=14"></script>
-<script src="js/vendas.js?v=14"></script>
+<script src="js/vendas.js?v=15"></script>
 </body>
 </html>

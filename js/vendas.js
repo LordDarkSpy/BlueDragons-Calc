@@ -89,6 +89,28 @@
   $('vendas-ate').value = BD.dataISO(new Date());
   ['vendas-de', 'vendas-ate', 'vendas-vendedor', 'vendas-parceria', 'vendas-canceladas']
     .forEach((id) => $(id).addEventListener('change', carregarVendas));
+  ['vendas-de', 'vendas-ate'].forEach((id) => $(id).addEventListener('change', () => { $('vendas-periodo').value = 'personalizado'; }));
+
+  // Mesmo dia, N meses atrás (31/12 − 3 meses = 30/09, e não 01/10).
+  function mesesAtras(n) {
+    const hoje = new Date();
+    const ultimoDia = new Date(hoje.getFullYear(), hoje.getMonth() - n + 1, 0).getDate();
+    return new Date(hoje.getFullYear(), hoje.getMonth() - n, Math.min(hoje.getDate(), ultimoDia));
+  }
+
+  // Período pronto: preenche as datas e recarrega.
+  $('vendas-periodo').addEventListener('change', () => {
+    const periodo = $('vendas-periodo').value;
+    if (periodo === 'personalizado') return $('vendas-de').focus();
+    const hoje = new Date();
+    let de = null;
+    if (periodo === 'semana') de = BD.inicioSemana(hoje);
+    else if (periodo === 'mes') de = new Date(hoje.getFullYear(), hoje.getMonth(), 1);
+    else if (periodo !== 'tudo') de = mesesAtras(parseInt(periodo, 10));
+    $('vendas-de').value = de ? BD.dataISO(de) : '';
+    $('vendas-ate').value = de ? BD.dataISO(hoje) : '';
+    carregarVendas();
+  });
 
   // Produto do catálogo para mostrar a imagem certa (pelo id; se foi apagado, pelo nome).
   function produtoDoItem(i) {
@@ -104,47 +126,175 @@
     return `x${i.quantidade} — bruto ${formatarValor(i.valor_bruto)} · custo ${formatarValor(custo)} · painel ${formatarValor(i.subtotal)} · cliente ${formatarValor(i.valor_cliente)}`;
   }
 
+  // ---------------------------------------------------------------- totais do que foi filtrado
+
+  const numero = (n) => Number(n).toLocaleString('pt-BR');
+  const plural = (n, um, varios) => `${numero(n)} ${n === 1 ? um : varios}`;
+  const nomeParceria = (v) => v.parceria_nome || 'Parceria sem nome';
+
+  // Soma as vendas por chave: { nome, quantidade (de vendas), total }.
+  function agrupar(lista, chave, nome) {
+    const grupos = new Map();
+    lista.forEach((v) => {
+      const k = chave(v);
+      const g = grupos.get(k) || { chave: k, nome: nome(v), quantidade: 0, total: 0 };
+      g.quantidade += 1;
+      g.total += Number(v.total);
+      grupos.set(k, g);
+    });
+    return [...grupos.values()].sort((a, b) => b.total - a.total);
+  }
+
+  function agruparProdutos(lista) {
+    const grupos = new Map();
+    lista.forEach((v) => v.venda_itens.forEach((i) => {
+      const servico = i.valor_bruto != null;
+      const k = `${i.produto_id || i.produto_nome}|${servico}`;
+      const g = grupos.get(k) || { nome: i.produto_nome, item: i, servico, quantidade: 0, total: 0, bruto: 0, cliente: 0 };
+      g.quantidade += i.quantidade;
+      g.total += Number(i.subtotal);
+      g.bruto += Number(i.valor_bruto || 0);
+      g.cliente += Number(i.valor_cliente || 0);
+      grupos.set(k, g);
+    }));
+    return [...grupos.values()].sort((a, b) => b.total - a.total);
+  }
+
+  function cartaoTotais(titulo, colunaNome, colunaQtd, lista, celulaNome) {
+    const maior = Math.max(...lista.map((x) => x.total), 1);
+    return `<div class="cartao"><h2>${titulo}</h2><div class="tabela-wrap"><table>
+      <thead><tr><th>${colunaNome}</th><th class="num">${colunaQtd}</th><th class="num">Total</th></tr></thead>
+      <tbody>${lista.map((x) => `
+        <tr>
+          <td>${celulaNome ? celulaNome(x) : esc(x.nome)}
+            <div class="barra-progresso"><span style="width:${(x.total / maior) * 100}%"></span></div></td>
+          <td class="num">${numero(x.quantidade)}</td>
+          <td class="num">${formatarValor(x.total)}</td>
+        </tr>`).join('')}
+      </tbody></table></div></div>`;
+  }
+
+  // Canceladas nunca entram na soma, mesmo quando aparecem na lista.
+  function renderizarTotais(validas) {
+    const area = $('vendas-totais');
+    area.hidden = !validas.length;
+    if (!validas.length) { area.innerHTML = ''; return; }
+
+    const total = validas.reduce((s, v) => s + Number(v.total), 0);
+    const comissao = validas.reduce((s, v) => s + Number(v.comissao), 0);
+    const itens = agruparProdutos(validas);
+    const produtosVendidos = itens.filter((x) => !x.servico);
+    const unidades = produtosVendidos.reduce((s, x) => s + x.quantidade, 0);
+    const ultima = validas[0]; // a lista vem da mais recente para a mais antiga
+    const primeira = validas[validas.length - 1];
+    const dia = (v) => BD.dataBR(BD.dataISO(new Date(v.criado_em)));
+
+    const filtroParceria = $('vendas-parceria').value;
+    const quebras = [cartaoTotais('📦 O que foi comprado', 'Produto', 'Qtd.', itens, (x) =>
+      `<span class="rel-produto"><span class="produto-tabela-icone">${BD.iconeProduto(produtoDoItem(x.item), 'produto-img-pequena')}</span>${esc(x.nome)}</span>${x.servico
+        ? `<div class="dica">bruto ${formatarValor(x.bruto)} · devolvido ao cliente ${formatarValor(x.cliente)}</div>` : ''}`)];
+    // Só mostra a quebra que o filtro ainda não fixou.
+    if (!filtroParceria) {
+      quebras.push(cartaoTotais('🤝 Quem comprou', 'Cliente', 'Vendas', agrupar(validas,
+        (v) => (v.com_parceria ? v.parceria_id || nomeParceria(v) : 'pista'),
+        (v) => (v.com_parceria ? nomeParceria(v) : 'Pista (sem parceria)'))));
+    } else if (filtroParceria === 'sem') {
+      quebras.push(cartaoTotais('🤝 Quem comprou', 'Cliente', 'Vendas', agrupar(validas,
+        (v) => (v.cliente || '').trim().toLowerCase(),
+        (v) => (v.cliente || '').trim() || 'Sem nome informado')));
+    }
+    if (!$('vendas-vendedor').value) {
+      quebras.push(cartaoTotais('🏆 Quem vendeu', 'Vendedor', 'Vendas', agrupar(validas, (v) => v.vendedor_id, (v) => v.vendedor_nome)));
+    }
+    const mes = (v) => BD.dataISO(new Date(v.criado_em)).slice(0, 7);
+    const meses = agrupar(validas, mes, (v) => mes(v).split('-').reverse().join('/')).sort((a, b) => b.chave.localeCompare(a.chave));
+    if (meses.length > 1) quebras.push(cartaoTotais('📅 Mês a mês', 'Mês', 'Vendas', meses));
+
+    area.innerHTML = `
+      <div class="kpis">
+        <div class="kpi"><span>Valor total</span><strong>${formatarValor(total)}</strong></div>
+        <div class="kpi"><span>Vendas</span><strong>${numero(validas.length)}</strong></div>
+        <div class="kpi"><span>Média por venda</span><strong>${formatarValor(Math.round(total / validas.length))}</strong></div>
+        <div class="kpi"><span>Itens vendidos</span><strong>${numero(unidades)}</strong><small>${plural(produtosVendidos.length, 'produto diferente', 'produtos diferentes')}${itens.length > produtosVendidos.length ? ' · sem contar serviços' : ''}</small></div>
+        <div class="kpi"><span>Comissões</span><strong>${formatarValor(comissao)}</strong></div>
+        <div class="kpi"><span>Última venda</span><strong>${dia(ultima)}</strong><small>primeira do filtro: ${dia(primeira)}</small></div>
+      </div>
+      <div class="grade-relatorio">${quebras.join('')}</div>`;
+  }
+
   // ---------------------------------------------------------------- lista
+
+  // O banco devolve no máximo 1000 linhas por consulta: busca todas as páginas, senão os totais sairiam incompletos.
+  async function buscarTudo(montarConsulta, aindaVale) {
+    const todas = new Map(); // por id: uma venda registrada no meio da busca desloca as páginas
+    for (let inicio = 0; ;) {
+      const { data, error, count } = await montarConsulta().range(inicio, inicio + 999);
+      if (error) return { error };
+      data.forEach((v) => todas.set(v.id, v));
+      inicio += data.length;
+      if (!data.length || inicio >= count || !aindaVale()) return { data: [...todas.values()] };
+    }
+  }
+
+  const LINHAS_POR_VEZ = 200;
+  let linhasVisiveis = LINHAS_POR_VEZ;
 
   async function carregarVendas() {
     const container = $('vendas-tabela');
+    $('vendas-totais').hidden = true;
+    $('vendas-resumo').textContent = '';
+    $('vendas-csv').disabled = true;
     container.innerHTML = '<p class="carregando">Carregando…</p>';
     const de = $('vendas-de').value;
     const ate = $('vendas-ate').value;
 
-    let consulta = db.from('vendas')
-      .select('id, numero, criado_em, vendedor_id, vendedor_nome, parceria_id, parceria_nome, com_parceria, cliente, total, comissao, observacao, cancelada, cancelada_em, cancelada_motivo, cancelada_por, refeita_como_numero, refeita_de_numero, venda_itens(produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, valor_bruto, valor_maquina, valor_secagem, valor_cliente)')
-      .order('criado_em', { ascending: false })
-      .limit(1000);
-    if (de) consulta = consulta.gte('criado_em', new Date(`${de}T00:00:00`).toISOString());
-    if (ate) consulta = consulta.lt('criado_em', new Date(`${BD.dataISO(BD.somarDias(`${ate}T12:00:00`, 1))}T00:00:00`).toISOString());
-    if ($('vendas-vendedor').value) consulta = consulta.eq('vendedor_id', $('vendas-vendedor').value);
+    const vendedor = $('vendas-vendedor').value;
     const parceria = $('vendas-parceria').value;
-    if (parceria === 'sem') consulta = consulta.eq('com_parceria', false);
-    else if (parceria) consulta = consulta.eq('parceria_id', parceria);
-    if (!$('vendas-canceladas').checked) consulta = consulta.eq('cancelada', false);
+    const canceladas = $('vendas-canceladas').checked;
+    const montarConsulta = () => {
+      let consulta = db.from('vendas')
+        .select('id, numero, criado_em, vendedor_id, vendedor_nome, parceria_id, parceria_nome, com_parceria, membro, cliente, total, comissao, observacao, cancelada, cancelada_em, cancelada_motivo, cancelada_por, refeita_como_numero, refeita_de_numero, venda_itens(produto_id, produto_nome, icone, quantidade, preco_unitario, subtotal, valor_bruto, taxa_maquina, valor_maquina, valor_secagem, valor_cliente)', { count: 'exact' })
+        .order('criado_em', { ascending: false })
+        .order('id');
+      if (de) consulta = consulta.gte('criado_em', new Date(`${de}T00:00:00`).toISOString());
+      if (ate) consulta = consulta.lt('criado_em', new Date(`${BD.dataISO(BD.somarDias(`${ate}T12:00:00`, 1))}T00:00:00`).toISOString());
+      if (vendedor) consulta = consulta.eq('vendedor_id', vendedor);
+      if (parceria === 'sem') consulta = consulta.eq('com_parceria', false);
+      else if (parceria) consulta = consulta.eq('parceria_id', parceria);
+      if (!canceladas) consulta = consulta.eq('cancelada', false);
+      return consulta;
+    };
 
     const minha = ++carregando;
-    const { data, error } = await consulta;
+    const { data, error } = await buscarTudo(montarConsulta, () => minha === carregando);
     if (minha !== carregando) return; // o filtro mudou enquanto carregava
     if (error) {
+      vendas = [];
       container.innerHTML = `<p class="status erro">${esc(BD.mensagemErro(error))}</p>`;
       return;
     }
     vendas = data;
+    linhasVisiveis = LINHAS_POR_VEZ;
+    $('vendas-csv').disabled = !data.length;
 
     const validas = data.filter((v) => !v.cancelada);
-    const soma = validas.reduce((s, v) => s + Number(v.total), 0);
-    $('vendas-resumo').textContent = `${validas.length} venda${validas.length === 1 ? '' : 's'} · ${formatarValor(soma)}`;
+    const foraDaSoma = data.length - validas.length;
+    $('vendas-resumo').textContent = plural(validas.length, 'venda', 'vendas')
+      + (foraDaSoma ? ` · ${plural(foraDaSoma, 'cancelada', 'canceladas')} fora dos totais` : '');
+    renderizarTotais(validas);
+    renderizarLista();
+  }
 
-    if (!data.length) {
+  function renderizarLista() {
+    const container = $('vendas-tabela');
+    if (!vendas.length) {
       container.innerHTML = '<p class="vazio">Nenhuma venda encontrada no período.</p>';
       return;
     }
     const acoes = pode('cancelar_venda');
     container.innerHTML = `<table>
       <thead><tr><th>#</th><th>Data</th><th>Vendedor</th><th>Cliente</th><th>Tipo</th><th>Itens</th><th class="num">Total</th><th class="num">Comissão</th>${acoes ? '<th></th>' : ''}</tr></thead>
-      <tbody>${data.map((v) => `
+      <tbody>${vendas.slice(0, linhasVisiveis).map((v) => `
         <tr class="${v.cancelada ? 'cancelada' : ''}">
           <td>${v.numero}</td>
           <td style="white-space:nowrap">${BD.dataHoraBR(v.criado_em)}</td>
@@ -161,12 +311,18 @@
             ? (v.refeita_como_numero ? '' : `<button type="button" class="botao botao-pequeno" data-reativar="${esc(v.id)}">Reativar</button>`)
             : `<button type="button" class="botao-perigo botao-pequeno" data-cancelar="${esc(v.id)}">Cancelar</button>`}</td>` : ''}
         </tr>`).join('')}
-      </tbody></table>`;
+      </tbody></table>
+      ${vendas.length > linhasVisiveis ? `<button type="button" class="botao-secundario botao-bloco" data-mostrar-mais>Mostrar mais (${numero(vendas.length - linhasVisiveis)} restantes)</button>` : ''}`;
   }
 
   // ---------------------------------------------------------------- cancelar / reativar
 
   $('vendas-tabela').addEventListener('click', async (e) => {
+    if (e.target.closest('[data-mostrar-mais]')) {
+      linhasVisiveis += LINHAS_POR_VEZ;
+      renderizarLista();
+      return;
+    }
     const botao = e.target.closest('[data-cancelar], [data-reativar]');
     if (!botao) return;
     if (botao.dataset.cancelar) return abrirCancelarVenda(botao.dataset.cancelar);
@@ -177,6 +333,25 @@
   let vendaRefazendo = null;
   let percentualComissao = 0.15;
   let percentualMembro = 0; // % descontado na lavagem para membro (no mínimo o custo)
+
+  // Mesma conta do banco (refazer_venda / _calculo_servico): no serviço, tudo em reais inteiros e com o percentual
+  // da lavagem da venda original (o das máquinas que lavaram); membro paga no mínimo o custo e não gera comissão.
+  function contaRefazer(p, i, v) {
+    const inteiro = (n) => Math.round(Math.round(n * 1e6) / 1e6); // o 1e6 evita 0,4999… do ponto flutuante
+    const parceria = v.com_parceria && p.permite_parceria !== false;
+    const valor = Math.round(i.quantidade * Number(parceria ? p.preco_com_parceria : p.preco_sem_parceria) * 100) / 100;
+    let subtotal = valor;
+    if (p.servico) {
+      const lavagem = inteiro(valor * Number(i.taxa_maquina ?? p.taxa_maquina ?? 0) / 100);
+      const secagem = inteiro((valor - lavagem) * Number(p.taxa_secagem || 0) / 100);
+      const taxa = v.membro ? percentualMembro : Number((parceria ? p.taxa_parceria : p.taxa_pista) || 0);
+      let cliente = inteiro(valor - valor * taxa / 100);
+      if (v.membro) cliente = Math.min(cliente, valor - lavagem - secagem);
+      subtotal = inteiro(valor - lavagem - secagem - cliente);
+    }
+    return { subtotal, comissao: v.membro ? 0 : inteiro(subtotal * percentualComissao) };
+  }
+
   function abrirRefazer(id) {
     const v = vendas.find((x) => x.id === id);
     if (!v) return;
@@ -189,30 +364,16 @@
     const linhas = v.venda_itens.map((i) => {
       const p = produtos.find((x) => x.id === i.produto_id);
       if (!p || !p.ativo) { fora.push(i.produto_nome); return `<li>${BD.iconeProduto(produtoDoItem(i), 'chip-img')} ${esc(i.produto_nome)} x${i.quantidade} — <span class="status erro">fora da calculadora</span></li>`; }
-      let sub;
-      if (p.servico) {
-        // mesma quantidade, com o preço bruto (pista ou parceria) e os percentuais atuais do serviço:
-        // organização = bruto − lavagem − secagem − o que volta ao cliente (bruto − taxa cobrada)
-        const parceria = v.com_parceria && p.permite_parceria !== false;
-        const bruto = Math.round(i.quantidade * Number(parceria ? p.preco_com_parceria : p.preco_sem_parceria) * 100) / 100;
-        const lavagem = Math.round(bruto * Number(p.taxa_maquina || 0)) / 100;
-        const secagem = Math.round((bruto - lavagem) * Number(p.taxa_secagem || 0)) / 100;
-        const taxa = v.membro ? percentualMembro : Number((parceria ? p.taxa_parceria : p.taxa_pista) || 0);
-        let cliente = bruto - Math.round(bruto * taxa) / 100;
-        if (v.membro) cliente = Math.min(cliente, bruto - lavagem - secagem); // membro paga no mínimo o custo
-        sub = Math.round((bruto - lavagem - secagem - cliente) * 100) / 100;
-        comissao += v.membro ? 0 : Math.round(sub * percentualComissao); // sem centavos; membro não tem comissão
-      } else {
-        sub = i.quantidade * Number(v.com_parceria && p.permite_parceria !== false ? p.preco_com_parceria : p.preco_sem_parceria);
-        comissao += Math.round(sub * percentualComissao); // sobre o valor vendido, sem centavos
-      }
+      const conta = contaRefazer(p, i, v);
+      const sub = conta.subtotal;
+      comissao += conta.comissao;
       total += sub;
       const mudou = Math.abs(sub - Number(i.subtotal)) > 0.004;
       return `<li>${BD.iconeProduto(p, 'chip-img')} ${esc(p.nome)} x${i.quantidade} — ${mudou ? `<s>${formatarValor(i.subtotal)}</s> → ` : ''}<strong>${formatarValor(sub)}</strong></li>`;
     });
     const totalMudou = !fora.length && Math.abs(total - Number(v.total)) > 0.004;
     $('refazer-resumo').innerHTML = `
-      <p><strong>${esc(v.vendedor_nome)}</strong> · ${v.com_parceria ? 'Parceria' : 'Pista'}${v.cliente || v.parceria_nome ? ' · ' + esc(v.cliente || v.parceria_nome) : ''}</p>
+      <p><strong>${esc(v.vendedor_nome)}</strong> · ${v.membro ? 'Membro' : v.com_parceria ? 'Parceria' : 'Pista'}${v.cliente || v.parceria_nome ? ' · ' + esc(v.cliente || v.parceria_nome) : ''}</p>
       <ul class="itens-venda">${linhas.join('')}</ul>
       ${fora.length
         ? `<p class="status erro">Não dá para refazer: ${esc(fora.join(', '))} não está(ão) mais à venda na calculadora.</p>`
