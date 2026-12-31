@@ -2015,7 +2015,8 @@ begin
              ve.vendedor_id = v_eu as eu
       from public.vendas ve
       left join public.vendedores vd on vd.id = ve.vendedor_id
-      left join lateral (select sum(i.quantidade) as qtd from public.venda_itens i where i.venda_id = ve.id) it on true
+      -- itens: só produtos; no serviço de lavagem (valor_bruto preenchido) a quantidade é dinheiro, não item
+      left join lateral (select sum(i.quantidade) as qtd from public.venda_itens i where i.venda_id = ve.id and i.valor_bruto is null) it on true
       where not ve.cancelada and ve.criado_em >= v_ini and ve.criado_em < v_fim
       group by ve.vendedor_id
     ) x), '[]'::jsonb);

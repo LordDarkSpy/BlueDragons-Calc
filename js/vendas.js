@@ -185,6 +185,9 @@
     const itens = agruparProdutos(validas);
     const produtosVendidos = itens.filter((x) => !x.servico);
     const unidades = produtosVendidos.reduce((s, x) => s + x.quantidade, 0);
+    // Serviço de lavagem: total lavado = dinheiro bruto; o custo é lavagem + secagem e o painel é a parte da organização.
+    const lavagens = validas.flatMap((v) => v.venda_itens).filter((i) => i.valor_bruto != null);
+    const somaLavagens = (...campos) => lavagens.reduce((s, i) => s + campos.reduce((c, campo) => c + Number(i[campo] || 0), 0), 0);
     const ultima = validas[0]; // a lista vem da mais recente para a mais antiga
     const primeira = validas[validas.length - 1];
     const dia = (v) => BD.dataBR(BD.dataISO(new Date(v.criado_em)));
@@ -216,6 +219,7 @@
         <div class="kpi"><span>Vendas</span><strong>${numero(validas.length)}</strong></div>
         <div class="kpi"><span>Média por venda</span><strong>${formatarValor(Math.round(total / validas.length))}</strong></div>
         <div class="kpi"><span>Itens vendidos</span><strong>${numero(unidades)}</strong><small>${plural(produtosVendidos.length, 'produto diferente', 'produtos diferentes')}${itens.length > produtosVendidos.length ? ' · sem contar serviços' : ''}</small></div>
+        ${lavagens.length ? `<div class="kpi"><span>🫧 Total lavado</span><strong>${formatarValor(somaLavagens('valor_bruto'))}</strong><small>${plural(lavagens.length, 'lavagem', 'lavagens')} · cliente ${formatarValor(somaLavagens('valor_cliente'))} · custo ${formatarValor(somaLavagens('valor_maquina', 'valor_secagem'))} · painel ${formatarValor(somaLavagens('subtotal'))}</small></div>` : ''}
         <div class="kpi"><span>Comissões</span><strong>${formatarValor(comissao)}</strong></div>
         <div class="kpi"><span>Última venda</span><strong>${dia(ultima)}</strong><small>primeira do filtro: ${dia(primeira)}</small></div>
       </div>
